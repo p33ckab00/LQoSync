@@ -116,10 +116,13 @@ pub(crate) fn follow(c: Ctx, saved: Saved) {
     c.saved.set(Some(saved));
     leptos::task::spawn_local(async move {
         for _ in 0..30 {
-            c.refresh.update(|n| *n = n.wrapping_add(1));
+            if c.refresh.try_update(|n| *n = n.wrapping_add(1)).is_none() {
+                break;
+            }
             gloo_timers::future::TimeoutFuture::new(2000).await;
             if c.inventory
-                .with_untracked(|i| i.as_ref().is_some_and(|i| i.config_digest == digest))
+                .try_with_untracked(|i| i.as_ref().is_some_and(|i| i.config_digest == digest))
+                .unwrap_or(true)
             {
                 break;
             }
@@ -387,11 +390,14 @@ pub(crate) fn NewRouter(
     #[prop(optional)] on_added: Option<Callback<String>>,
     #[prop(optional)] on_closed: Option<Callback<()>>,
     #[prop(default = false)] studio: bool,
+    #[prop(default = false)] inline: bool,
+    #[prop(optional)] fields_visible: Option<Signal<bool>>,
+    #[prop(optional)] busy_state: Option<RwSignal<bool>>,
     #[prop(default = false)] draft_test: bool,
 ) -> impl IntoView {
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     Effect::new(move |_| {
-        if let Some(d) = dialog.get() {
+        if !inline && let Some(d) = dialog.get() {
             let _ = d.show_modal();
         }
     });
@@ -400,8 +406,17 @@ pub(crate) fn NewRouter(
     let form = RwSignal::new(Form::new_router());
     let step = RwSignal::new(0usize);
     let errors = RwSignal::new(Vec::new());
-    let busy = RwSignal::new(false);
+    let busy = busy_state.unwrap_or_else(|| RwSignal::new(false));
+    let fields_visible = fields_visible.unwrap_or_else(|| Signal::derive(|| true));
+    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let end = alive.clone();
+    on_cleanup(move || {
+        end.store(false, std::sync::atomic::Ordering::Relaxed);
+        form.try_update(|f| f.password.clear());
+        busy.try_set(false);
+    });
     let failure = RwSignal::new(String::new());
+    let saving = RwSignal::new(false);
     let digest = Memo::new(move |_| {
         c.inventory
             .with(|i| i.as_ref().map(|i| i.config_digest.clone()))
@@ -429,15 +444,26 @@ pub(crate) fn NewRouter(
             request_animation_frame(move || errors.with_untracked(|e| focus_first(e)));
         }
     };
-    let submit = move || {
+    let submit = Callback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
+        if inline {
+            let found = form.with_untracked(|f| check(f, true, Section::Connection));
+            if !found.is_empty() {
+                errors.set(found);
+                request_animation_frame(move || errors.with_untracked(|e| focus_first(e)));
+                return;
+            }
+        }
         let edit = form.with_untracked(|f| create(f, &digest.get_untracked()));
         busy.set(true);
+        saving.set(true);
         failure.set(String::new());
+        let alive = alive.clone();
+        let actor = c.session.get_untracked().map(|p| (p.username, p.csrf));
         leptos::task::spawn_local(async move {
-            match send(
+            let result = send(
                 c,
                 None,
                 RouterEditForm {
@@ -445,8 +471,17 @@ pub(crate) fn NewRouter(
                     current_password: None,
                 },
             )
-            .await
-            {
+            .await;
+            if !alive.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            if actor != c.session.get_untracked().map(|p| (p.username, p.csrf)) {
+                form.update(|f| f.password.clear());
+                busy.set(false);
+                saving.set(false);
+                return;
+            }
+            match result {
                 Ok(reply) => {
                     let href = router_href(&reply.router_id, Tab::Overview);
                     let id = reply.router_id.clone();
@@ -471,41 +506,66 @@ pub(crate) fn NewRouter(
                 Err(f) => failure.set(f.message),
             }
             busy.try_set(false);
+            saving.try_set(false);
         });
-    };
-    view! {
-      <dialog node_ref=dialog class=if studio{"topology-dialog add-router-dialog"}else{"add-router-dialog"} data-panel="studio-add" aria-labelledby="add-router-title" aria-describedby="add-router-help"
-        on:cancel=move|ev: web_sys::Event|{if busy.get_untracked(){ev.prevent_default();}}
-        on:close=move|_|{
-          form.update(|f|f.password.clear());
-          if let Some(done)=on_closed{done.run(());}
-          else if nav.get_untracked()==crate::route_model::Page::NewRouter {
-            go_to(nav,"/routers");
+    });
+    let finish_close = move || {
+        form.update(|f| f.password.clear());
+        if let Some(done) = on_closed {
+            done.run(());
+        } else if nav.get_untracked() == crate::route_model::Page::NewRouter {
+            go_to(nav, "/routers");
             request_animation_frame(|| {
-              if let Some(button)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("add-router")) {
-                use wasm_bindgen::JsCast;
-                if let Ok(button)=button.dyn_into::<web_sys::HtmlElement>() {let _=button.focus();}
-              }
+                if let Some(button) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("add-router"))
+                {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(button) = button.dyn_into::<web_sys::HtmlElement>() {
+                        let _ = button.focus();
+                    }
+                }
             });
-          }
-        }>
+        }
+    };
+    let close = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        if inline {
+            finish_close();
+        } else if let Some(d) = dialog.get_untracked() {
+            d.close();
+        }
+    };
+    let content = view! {
+      {(!inline).then(||view!{
       <header class="add-router-heading">
         <div><h2 id="add-router-title" tabindex="-1" autofocus>"Add router"</h2>
           <p id="add-router-help">"The router is saved disabled. LQoSync makes no connection to it until you enable it."</p></div>
         <button type="button" class="router-icon quiet" aria-label="Close Add router" title="Close" disabled=move||busy.get()
-          on:click=move|_|{if let Some(d)=dialog.get(){d.close();}}>
+          on:click=move|_|close()>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </header>
+      })}
+      {inline.then(||view!{<Show when=move||fields_visible.get()><p class="field-help">"The router is saved disabled. Test connects only when you select Test draft connection."</p></Show>})}
       <Show when=move||digest.with(String::is_empty)>
         <div class="notice" role="status">"Router editing needs the updated LQoSync service. Install the new lqosync3 binary, then load this page again."</div>
       </Show>
+      {(!inline).then(||view!{
       <ol class="steps" aria-label="Steps">
         {STEPS.iter().enumerate().map(|(i,label)|view!{
           <li class:done=move||{step.get()>i} aria-current=move||(step.get()==i).then_some("step")><span>{i+1}</span>{*label}</li>
         }).collect_view()}
       </ol>
-      <form class="panel router-form" novalidate on:submit=move|ev|{ev.prevent_default(); if step.get_untracked()<2 {next()} else {submit()}}>
+      })}
+      <form class=if inline{"router-form inline-registration"}else{"panel router-form"} novalidate on:submit=move|ev|{ev.prevent_default(); if !inline && step.get_untracked()<2 {next()} else {submit.run(())}}>
+        {inline.then(||view!{
+          <Show when=move||fields_visible.get()><fieldset><legend>"Connection"</legend><ConnectionFields form errors new=true icons=true/></fieldset></Show>
+          <DraftConnectionTest form supported=draft_test busy visible=fields_visible/>
+        })}
+        <Show when=move||!inline>
         {move||match step.get() {
           0=>view!{<fieldset><legend>"Connection"</legend><ConnectionFields form errors new=true icons=studio/>
             {studio.then(||view!{<DraftConnectionTest form supported=draft_test busy/>})}
@@ -527,16 +587,25 @@ pub(crate) fn NewRouter(
             </fieldset>}.into_any()
           }),
         }}
+        </Show>
+        <Show when=move||fields_visible.get()>
         <Show when=move||!failure.get().is_empty()><p class="form-failure" role="alert">{move||failure.get()}</p></Show>
         <div class="form-actions">
-          <Show when=move||{step.get()>0}><button type="button" class="quiet" class:canvas-tool=studio on:click=move|_|{errors.set(Vec::new());step.update(|s|*s-=1);} aria-label="Back" title="Back">{if studio{crate::topology_canvas::icon("M15 5l-7 7 7 7").into_any()}else{"Back".into_any()}}</button></Show>
-          <button type="button" class="quiet" class:canvas-tool=studio disabled=move||busy.get() on:click=move|_|{if let Some(d)=dialog.get(){d.close();}} aria-label="Cancel" title="Cancel">{if studio{crate::topology_canvas::icon("M6 6l12 12M18 6 6 18").into_any()}else{"Cancel".into_any()}}</button>
-          <button type="submit" class="primary" class:canvas-tool=studio disabled=move||busy.get()||digest.with(String::is_empty) aria-label=move||if step.get()==2{"Add router"}else{"Next"} title=move||if step.get()==2{"Add router"}else{"Next"}>
-            {if studio{view!{<span>{move||crate::topology_canvas::icon(if step.get()==2{"M5 12l4 4L19 6"}else{"M9 5l7 7-7 7"})}</span>}.into_any()}else{view!{<span>{move||match (step.get(),busy.get()) {(2,true)=>"Adding…",(2,false)=>"Add router",_=>"Next"}}</span>}.into_any()}}
+          <Show when=move||{step.get()>0}><button type="button" class="quiet" class:canvas-tool=studio&&!inline on:click=move|_|{errors.set(Vec::new());step.update(|s|*s-=1);} aria-label="Back" title="Back">{if studio&&!inline{crate::topology_canvas::icon("M15 5l-7 7 7 7").into_any()}else{"Back".into_any()}}</button></Show>
+          <button type="button" class="quiet" class:canvas-tool=studio&&!inline disabled=move||busy.get() on:click=move|_|close() aria-label="Cancel" title="Cancel">{if studio&&!inline{crate::topology_canvas::icon("M6 6l12 12M18 6 6 18").into_any()}else{"Cancel".into_any()}}</button>
+          <button type="submit" class="primary" class:canvas-tool=studio&&!inline disabled=move||busy.get()||digest.with(String::is_empty) aria-label=move||if inline||step.get()==2{"Add router"}else{"Next"} title=move||if inline||step.get()==2{"Add router"}else{"Next"}>
+            {if studio&&!inline{view!{<span>{move||crate::topology_canvas::icon(if inline||step.get()==2{"M5 12l4 4L19 6"}else{"M9 5l7 7-7 7"})}</span>}.into_any()}else{view!{<span>{move||match (if inline{2}else{step.get()},saving.get()) {(2,true)=>"Adding…",(2,false)=>"Add router",_=>"Next"}}</span>}.into_any()}}
           </button>
         </div>
+        </Show>
       </form>
-      </dialog>
+    };
+    if inline {
+        content.into_any()
+    } else {
+        view!{<dialog node_ref=dialog class=if studio{"topology-dialog add-router-dialog"}else{"add-router-dialog"} data-panel="studio-add" aria-labelledby="add-router-title" aria-describedby="add-router-help"
+          on:cancel=move|ev:web_sys::Event|{if busy.get_untracked(){ev.prevent_default();}}
+          on:close=move|_|finish_close()>{content}</dialog>}.into_any()
     }
 }
 
@@ -1116,10 +1185,13 @@ fn DraftConnectionTest(
     form: RwSignal<Form>,
     supported: bool,
     busy: RwSignal<bool>,
+    #[prop(optional)] visible: Option<Signal<bool>>,
 ) -> impl IntoView {
     use web_contract::source_studio::*;
+    let visible = visible.unwrap_or_else(|| Signal::derive(|| true));
     let c = ctx();
     let message = RwSignal::new(String::new());
+    let testing = RwSignal::new(false);
     let report = RwSignal::new(None::<(String, DraftTestReport)>);
     let epoch = RwSignal::new(0u64);
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1155,7 +1227,7 @@ fn DraftConnectionTest(
             message.set(String::new());
         }
     });
-    let test = move || {
+    let test = Callback::new(move |()| {
         if busy.get_untracked() || !supported {
             return;
         }
@@ -1194,6 +1266,7 @@ fn DraftConnectionTest(
         let sig = signature();
         let actor = c.session.get_untracked().map(|p| p.username);
         busy.set(true);
+        testing.set(true);
         message.set(String::new());
         report.set(None);
         let alive = alive.clone();
@@ -1217,6 +1290,7 @@ fn DraftConnectionTest(
                 && actor == c.session.get_untracked().map(|p| p.username);
             form.update(|f| f.password.clear());
             busy.set(false);
+            testing.set(false);
             if !current {
                 message.set("The connection changed. Test the current draft again.".into());
                 return;
@@ -1237,11 +1311,11 @@ fn DraftConnectionTest(
                 ),
             }
         });
-    };
-    view! {<div class="studio-draft-test">
-        <button type="button" class="router-icon secondary" aria-label="Test draft connection" title="Test draft connection" disabled=move||busy.get()||!supported on:click=move|_|test()>{crate::topology_canvas::icon("M5 3v5h14V3M5 16v5M19 16v5M3 8h18v8H3M12 11v2")}</button>
+    });
+    view! {<Show when=move||visible.get()><div class="studio-draft-test">
+        <button type="button" class="router-icon secondary" aria-label="Test draft connection" title="Test draft connection" disabled=move||busy.get()||!supported on:click=move|_|test.run(())>{crate::topology_canvas::icon("M5 3v5h14V3M5 16v5M19 16v5M3 8h18v8H3M12 11v2")}</button>
         <p class="field-help">{if supported{"Explicit one-shot test. It saves no router and enables no periodic collection."}else{"Draft testing is unavailable on this backend."}}</p>
-        <p role="status">{move||if busy.get(){"Testing draft connection…".into()}else{message.get()}}</p>
+        <p role="status">{move||if testing.get(){"Testing draft connection…".into()}else{message.get()}}</p>
         {move||report.get().map(|(_,r)|view!{<ul>{r.checks.into_iter().map(|check|view!{<li>{format!("{}: {} ({})",crate::topology_studio_model::key(&check.stage),crate::topology_studio_model::key(&check.state),check.code)}</li>}).collect_view()}</ul>})}
-    </div>}
+    </div></Show>}
 }

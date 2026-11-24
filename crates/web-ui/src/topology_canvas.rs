@@ -154,7 +154,10 @@ pub(crate) fn Canvas(
     let pan = RwSignal::new([0.0_f64; 2]);
     let auto_fit = StoredValue::new(true);
     let before_editor = StoredValue::new(None::<(f64, [f64; 2], bool)>);
-    let inline_card = RwSignal::new(None::<String>);
+    let inline_card = RwSignal::new(None::<CanvasEditor>);
+    let router_workspace = crate::topology_router_cards::workspace(session);
+    let router_busy = RwSignal::new(false);
+    let fields_visible = Signal::derive(move || zoom.get() >= 0.6);
     let inline_at = RwSignal::new([0.0_f64; 2]);
     let inline_size = RwSignal::new([520.0_f64, 720.0]);
     let inline_host = NodeRef::<leptos::html::Section>::new();
@@ -366,6 +369,54 @@ pub(crate) fn Canvas(
     });
     let point_of =
         move |id: &str| points.with(|p| p.iter().find(|(n, _)| n == id).map(|(_, x)| *x));
+    let router_points = Memo::new(move |_| {
+        let bottom = sk.with(|k| {
+            k.as_ref()
+                .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
+        });
+        router_workspace.ctx.inventory.with(|i| {
+            i.as_ref()
+                .map(|i| nodes.with(|n| router_card_points(i, n, bottom)))
+                .unwrap_or_default()
+        })
+    });
+    let add_at = move || {
+        let bottom = sk.with(|k| {
+            k.as_ref()
+                .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
+        });
+        [
+            MARGIN + CARD_W + crate::sankey::COL_GAP,
+            router_points.with(|p| p.last().map_or(bottom, |(_, at)| at[1] + CARD_H + 24.0)),
+        ]
+    };
+    let open_editor = move |editor: CanvasEditor, at: [f64; 2]| {
+        if router_busy.get_untracked() {
+            return;
+        }
+        if inline_card.with_untracked(Option::is_none) {
+            before_editor.set_value(Some((
+                zoom.get_untracked(),
+                pan.get_untracked(),
+                auto_fit.get_value(),
+            )));
+        }
+        if !matches!(&editor, CanvasEditor::Node(_)) {
+            selected.set(None);
+            selected_link.set(None);
+            router_workspace
+                .ctx
+                .refresh
+                .update(|n| *n = n.wrapping_add(1));
+        }
+        opener.set_value(document().active_element().and_then(|e| e.dyn_into().ok()));
+        measure();
+        inline_at.set(at);
+        inline_card.set(Some(editor));
+        popover.set(false);
+        edit_camera();
+        focus_editor();
+    };
     let locked = move || structural_blocked(data).is_some() || projection.with(Option::is_some);
     let topology_writer = move || {
         data.with_untracked(|d| {
@@ -484,6 +535,9 @@ pub(crate) fn Canvas(
     };
 
     let open = move |p: Panel| {
+        if router_busy.get_untracked() {
+            return;
+        }
         if p == Panel::Node {
             let Some(id) = selected.get_untracked() else {
                 return;
@@ -504,19 +558,8 @@ pub(crate) fn Canvas(
         panel.set(Some(p));
         if p == Panel::Node {
             if let Some(id) = selected.get_untracked() {
-                if inline_card.with_untracked(Option::is_none) {
-                    before_editor.set_value(Some((
-                        zoom.get_untracked(),
-                        pan.get_untracked(),
-                        auto_fit.get_value(),
-                    )));
-                }
-                opener.set_value(document().active_element().and_then(|e| e.dyn_into().ok()));
-                inline_at.set(point_of(&id).unwrap_or([MARGIN, SANKEY_TOP]));
-                inline_card.set(Some(id));
-                popover.set(false);
-                edit_camera();
-                focus_editor();
+                let at = point_of(&id).unwrap_or([MARGIN, SANKEY_TOP]);
+                open_editor(CanvasEditor::Node(id), at);
             }
         } else {
             inline_card.set(None);
@@ -551,8 +594,14 @@ pub(crate) fn Canvas(
     };
 
     let close = move || {
-        if let Some(id) = inline_card.get_untracked() {
-            flush();
+        if router_busy.get_untracked() {
+            return;
+        }
+        if let Some(editor) = inline_card.get_untracked() {
+            let node_id = editor.node_id().map(str::to_owned);
+            if node_id.is_some() {
+                flush();
+            }
             inline_card.set(None);
             panel.set(None);
             restore_camera();
@@ -566,7 +615,9 @@ pub(crate) fn Canvas(
                             (0..cards.length())
                                 .filter_map(|i| cards.item(i))
                                 .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
-                                .find(|e| e.get_attribute("data-node-id").as_deref() == Some(&id))
+                                .find(|e| {
+                                    e.get_attribute("data-node-id").as_deref() == node_id.as_deref()
+                                })
                         })
                 };
                 if let Some(e) = saved.or_else(fallback) {
@@ -581,9 +632,11 @@ pub(crate) fn Canvas(
     let card_escape = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape"
             && inline_card.get_untracked().is_some()
-            && !dialog.get_untracked().is_some_and(|d| d.open())
-            && !help_open.get_untracked()
-            && !studio_open.get_untracked()
+            && document()
+                .query_selector("dialog[open]")
+                .ok()
+                .flatten()
+                .is_none()
         {
             ev.prevent_default();
             close();
@@ -954,6 +1007,15 @@ pub(crate) fn Canvas(
             );
             at.extend(extra);
         }
+        at.extend(
+            router_points
+                .get()
+                .into_iter()
+                .map(|(id, p)| (format!("router:{id}"), p)),
+        );
+        if router_workspace.ctx.inventory.with(Option::is_some) {
+            at.push(("add-router".into(), add_at()));
+        }
         at
     });
     // The canvas size: the cards with their Sankey heights, and room around them.
@@ -1021,7 +1083,10 @@ pub(crate) fn Canvas(
         let [top, right, bottom, left] = FIT_PAD;
         let (z, x, y) = fit(b, [w - left - right, h - top - bottom]);
         zoom.set(z);
-        pan.set([x + left, y + top]);
+        pan.set([
+            (x + left).max(left - b[0] * z),
+            (y + top).max(top - b[1] * z),
+        ]);
         auto_fit.set_value(true);
     };
     let refit = window_event_listener(leptos::ev::resize, move |_| {
@@ -1032,11 +1097,13 @@ pub(crate) fn Canvas(
         }
     });
     on_cleanup(move || refit.remove());
-    // Fit once, when the first layout is ready.
-    let fitted = StoredValue::new(false);
+    // Saved router cards can arrive after the topology. Refit only the automatic view.
     Effect::new(move |_| {
-        if sk.with(Option::is_some) && !fitted.get_value() {
-            fitted.set_value(true);
+        world_points.track();
+        let ready = data.with(Option::is_some)
+            && (router_workspace.ctx.inventory.with(Option::is_some)
+                || !router_workspace.error.get().is_empty());
+        if ready && inline_card.with(Option::is_none) && auto_fit.get_value() {
             request_animation_frame(fit_view);
         }
     });
@@ -1088,7 +1155,7 @@ pub(crate) fn Canvas(
     let tool = move |p: Panel, label: &'static str, path: &'static str| {
         view! {
           <button type="button" class="canvas-tool" aria-label=label title=label
-            aria-haspopup="dialog" disabled=move||projection.with(Option::is_some) on:click=move|_|open(p)>{icon(path)}</button>
+            aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) on:click=move|_|open(p)>{icon(path)}</button>
         }
     };
     let wan_field = move |f: fn(&mut Draft) -> &mut String, v: String| {
@@ -1256,7 +1323,7 @@ pub(crate) fn Canvas(
             on:focusin=move|ev: web_sys::FocusEvent|{
               // A card that gets focus outside the view comes to the center of the view.
               let Some(e)=ev.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok()) else {return};
-              let Some(card)=e.closest(".sankey-card, .canvas-candidate").ok().flatten() else {return};
+              let Some(card)=e.closest(".sankey-card, .canvas-candidate, .canvas-router-card, .canvas-add-router").ok().flatten() else {return};
               let (Some(v),r)=(viewport.get_untracked(),card.get_bounding_client_rect()) else {return};
               let b=v.get_bounding_client_rect();
               let inside=r.left()>=b.left()&&r.right()<=b.right()&&r.top()>=b.top()&&r.bottom()<=b.bottom();
@@ -1290,6 +1357,22 @@ pub(crate) fn Canvas(
                 <For each=move||card_list.get() key=|c|{let n=&c.node; format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",c.id,n.name,n.kind,n.geo,n.capacity,n.exported_mbps,c.members,n.router_id,(n.auto_members,&n.wan_health,n.routed,n.tree_excluded))} children=card/>
                 {move||tiers().1.into_iter().filter(|c|tier_name(&c.id).is_some()).map(tier_card).collect_view()}
                 <For each=move||candidate_cards(&candidates.get()) key=|c|c.0.clone() children=candidate/>
+                <For each=move||router_points.get() key=|p|p.0.clone() children=move|(id,_)|{
+                  let id=StoredValue::new(id);
+                  let current=move||router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id.get_value()).cloned()));
+                  let at=move||router_points.with(|p|p.iter().find(|(r,_)|r==&id.get_value()).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
+                  view!{<button type="button" class="canvas-router-card" aria-label=move||current().map(|r|format!("{}, Router settings",r.name)).unwrap_or_default()
+                    style:left=move||format!("{}px",at()[0]) style:top=move||format!("{}px",at()[1]) on:click=move|_|open_editor(CanvasEditor::Router(id.get_value()),at())>
+                    <span class="canvas-node-kind">"Router"</span><strong>{move||current().map(|r|r.name).unwrap_or_default()}</strong>
+                    <span>{move||current().map(|r|if r.enabled{"Configured"}else{"Disabled"}).unwrap_or("Loading")}</span>
+                  </button>}
+                }/>
+                <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>
+                  <button type="button" class="canvas-add-router" aria-label="Add router" title="Add router"
+                    style:left=move||format!("{}px",add_at()[0]) style:top=move||format!("{}px",add_at()[1]) on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>
+                    {icon(ICON_PLUS)}<strong>"Add router"</strong>
+                  </button>
+                </Show>
                 </div>
                 <crate::topology_studio_preview::CandidateOverlay projection saved=data points direction/>
                 {details}
@@ -1310,36 +1393,44 @@ pub(crate) fn Canvas(
                         if let Some(next)=if ev.shift_key(){fields.last()}else{fields.first()}{let _=next.focus();}
                       }
                     }>
-                    <header><h2 id="canvas-inline-title">{move||selected_node().map(|n|n.name).unwrap_or_else(||"Card settings".into())}</h2>
-                      <span class="canvas-chip">"Editing"</span>
+                    <header><h2 id="canvas-inline-title">{move||match inline_card.get(){
+                        Some(CanvasEditor::AddRouter)=>"Add router".into(),
+                        Some(CanvasEditor::Router(id))=>router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||"Router saved".into()),
+                        _=>selected_node().map(|n|n.name).unwrap_or_else(||"Card settings".into()),
+                      }}</h2>
+                      <span class="canvas-chip">{move||match inline_card.get(){Some(CanvasEditor::AddRouter)=>"Local draft",Some(CanvasEditor::Router(id)) if router_workspace.ctx.inventory.with(|i|i.as_ref().is_some_and(|i|i.routers.iter().any(|r|r.id==id&&!r.enabled)))=>"Disabled",_=>"Editing"}}</span>
                     </header>
-                    <Show when={move||zoom.get()>=0.6} fallback=move||view!{
+                    <Show when={move||zoom.get()<0.6}>
                       <button type="button" class="canvas-tool" aria-label="Zoom to edit" title="Zoom to edit" on:click=move|_|{edit_camera();focus_editor();}>{icon(ICON_ACTUAL)}</button>
-                    }>
-                      <div class="canvas-inline-body">
+                    </Show>
+                    {move||match inline_card.get(){
+                      Some(CanvasEditor::AddRouter)=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx>
+                        <crate::router_form::NewRouter inline=true studio=true fields_visible busy_state=router_busy
+                          draft_test=router_workspace.caps.with_untracked(|c|c.as_ref().is_some_and(|c|c.features.contains(&web_contract::source_studio::StudioFeature::DraftTest)))
+                          on_closed=Callback::new(move|()|close()) on_added=Callback::new(move|id:String|{router_busy.set(false);inline_card.set(Some(CanvasEditor::Router(id)));focus_editor();})/>
+                      </leptos::context::Provider></div>}.into_any(),
+                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible/></leptos::context::Provider></div>}.into_any(),
+                      _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>
-                      </div>
-                    </Show>
-                    <button type="button" class="canvas-tool" aria-label="Close card" title="Close card" on:click=move|_|close()>{icon("m6 6 12 12M18 6 6 18")}</button>
+                      </div></Show>}.into_any(),
+                    }}
+                    <button type="button" class="canvas-tool" aria-label="Close card" title="Close card" disabled=move||router_busy.get() on:click=move|_|close()>{icon("m6 6 12 12M18 6 6 18")}</button>
                   </section>
                 </Show>
 
               </div>
             </div>
-            <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|s.nodes.is_empty()))>
-              <div class="canvas-empty">
-                <p>"The canvas is empty. Open Router inventory to add WANs and subscriber sources."</p>
-                <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|!s.frontend_initialized && !s.enrolled && s.writer=="legacy" && s.sources.is_empty()))>
-                  <button type="button" class="primary" on:click=move|_|act(Change::Initialize,Draft::default())>"Start empty topology"</button>
-                </Show>
+            <Show when=move||router_workspace.ctx.inventory.with(Option::is_none)>
+              <div class="canvas-empty"><p role="status">{move||if router_workspace.error.get().is_empty(){"Loading saved routers…".to_string()}else{router_workspace.error.get()}}</p>
+                <Show when=move||!router_workspace.error.get().is_empty()><button type="button" class="quiet" on:click=move|_|router_workspace.ctx.refresh.update(|n|*n=n.wrapping_add(1))>"Reload routers"</button></Show>
               </div>
             </Show>
           </div>
           <div class="canvas-dock" role="toolbar" aria-label="Topology tools" aria-orientation="vertical">
             {tool(Panel::Inventory,"Router inventory",ICON_INVENTORY)}
             {tool(Panel::Settings,"Topology settings",ICON_SETTINGS)}
-            <button type="button" class="canvas-tool" aria-label="Router source configuration" title="Router source configuration" on:click=move|_|{measure();studio_open.set(true);}>{icon("M4 4h16v16H4zM8 8h8M8 12h5M8 16h8")}</button>
+            <button type="button" class="canvas-tool" aria-label="Router source configuration" title="Router source configuration" disabled=move||inline_card.with(Option::is_some) on:click=move|_|{measure();studio_open.set(true);}>{icon("M4 4h16v16H4zM8 8h8M8 12h5M8 16h8")}</button>
             {tool(Panel::Allocation,"Subscriber allocation",ICON_ALLOCATION)}
             {tool(Panel::Preview,"Preview and evidence",ICON_PREVIEW)}
             {tool(Panel::Excluded,"Excluded sources",ICON_EXCLUDED)}
@@ -1347,7 +1438,7 @@ pub(crate) fn Canvas(
             <button type="button" class="canvas-tool" aria-label="List view" title="List view" disabled=move||projection.with(Option::is_some) aria-pressed=move||list_view.get().to_string() on:click=move|_|list_view.set(!list_view.get_untracked())>{icon(ICON_LIST)}</button>
             <Show when=move||selected.get().is_some()>
               <span class="canvas-zoom-sep" aria-hidden="true"></span>
-              <button type="button" class="canvas-tool" aria-label="Card settings" title="Card settings" disabled=move||projection.with(Option::is_some) on:click=move|_|open(Panel::Node)>{icon(ICON_SETTINGS)}</button>
+              <button type="button" class="canvas-tool" aria-label="Card settings" title="Card settings" disabled=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) on:click=move|_|open(Panel::Node)>{icon(ICON_SETTINGS)}</button>
             </Show>
 
           </div>
@@ -1458,6 +1549,9 @@ pub(crate) fn Canvas(
                   send=Callback::new(submit)/>
               }.into_any(),
               Some(Panel::Settings)=>view!{
+                <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|!s.frontend_initialized && !s.enrolled && s.writer=="legacy" && s.sources.is_empty()))>
+                  <button type="button" class="primary" on:click=move|_|act(Change::Initialize,Draft::default())>"Start empty topology"</button>
+                </Show>
                 <p class="field-help">"Plans, speed rules, group factors, and fallback keep their reviewed editors in Policies for now."</p>
                 <dl class="router-facts">
                   {move||data.with(|d|d.as_ref().and_then(|s|s.speed.clone()).map(|sp|{

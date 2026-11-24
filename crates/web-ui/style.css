@@ -1224,3 +1224,13 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 @media(max-width:1024px){.topology-canvas-page:has(.canvas-inline-card) :is(.canvas-dock,.canvas-evidence,.sankey-toolbar,.sankey-minimap){visibility:hidden}}
 .canvas-list[hidden]{display:none}
 @media(max-height:500px){.topology-canvas-page:has(.canvas-inline-card) :is(.canvas-zoom,.canvas-appearance,.canvas-status){visibility:hidden}}
+
+/* Router registration uses the same world layer as topology edits. */
+.canvas-router-card,.canvas-add-router{position:absolute;box-sizing:border-box;inline-size:232px;min-block-size:84px;display:grid;align-content:center;gap:5px;padding:12px 16px;text-align:start;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);font:inherit;touch-action:none}
+.canvas-add-router{border-style:dashed;grid-template-columns:24px 1fr;align-items:center;gap:12px;color:var(--accent)}
+.canvas-add-router svg{inline-size:24px;block-size:24px}
+.canvas-router-card:focus-visible,.canvas-add-router:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.inline-registration{display:grid;gap:12px;min-inline-size:0}
+.inline-registration .field-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.inline-registration :is(.field-row,.field){min-inline-size:0}
+@media(max-width:640px){.inline-registration .field-row{grid-template-columns:1fr}}

@@ -28,12 +28,13 @@ const out=process.env.TOPOLOGY_EVIDENCE_DIR||'/tmp/lqosync-topology-initializati
   await page.getByLabel('Password',{exact:true}).fill(process.env.BROWSER_TEST_PASSWORD);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Topology',exact:true}).click();
-  const start=page.getByRole('button',{name:'Start empty topology',exact:true});await start.waitFor();
+  const start=page.getByRole('button',{name:'Start empty topology',exact:true});
   const canvas=page.getByRole('region',{name:/^Topology canvas\./});
   assert.equal(await canvas.locator('.canvas-node').count(),0);
   assert.equal(requests.length,0,'page entry cannot initialize');
   await page.screenshot({path:`${out}/empty-topology.png`,fullPage:true});
-  // One click starts the empty draft automatically; there is no review step.
+  // The explicit legacy action remains in settings; Add router is the canvas entry point.
+  await page.getByRole('button',{name:'Topology settings',exact:true}).click();await start.waitFor();
   await start.click();
   await page.getByText('Saved revision 43.',{exact:false}).first().waitFor();
   assert.equal(requests.filter(r=>r.url.includes('/proposals')).length,0,'no review request');
@@ -41,10 +42,11 @@ const out=process.env.TOPOLOGY_EVIDENCE_DIR||'/tmp/lqosync-topology-initializati
   assert.deepEqual(init.edit,{kind:'topology.initialize'});assert.equal(init.expected_revision,0);
   await start.waitFor({state:'detached'});
   assert.equal(await canvas.locator('.canvas-node').count(),0,'saved draft has no default nodes');
+  await page.keyboard.press('Escape');
   empty=false;await page.getByRole('button',{name:'Reload view',exact:true}).click();
   const ppp=canvas.getByRole('button',{name:/^PPPoE access,/});
   await ppp.click();await ppp.press('Enter');
-  const dialog=page.getByRole('dialog',{name:'PPPoE access',exact:true});await dialog.waitFor();
+  const dialog=page.getByRole('group',{name:'PPPoE access',exact:true});await dialog.waitFor();
   assert.equal(await dialog.getByText('Add another',{exact:false}).count(),0,'no Add another parent field');
   const select=dialog.getByLabel('Add link from');assert.equal(await select.inputValue(),'');
   assert.equal(await select.locator('option[value="tm-node-wan-north"]').count(),0,'the current parent is not offered');

@@ -9,6 +9,23 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T00:14:31+08:00 (Asia/Manila) — Topology Studio C1 complete
+
+- Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `a9897c0`.
+- Head: the commit that contains this entry, `feat(web): add routers from inline canvas cards`.
+- Changed: router form, canvas host/model, metadata module, CSS, module registration, three browser checks, plan, evidence, and notes.
+- C1 reuses registration, draft test, connection controls, and save transport. The standalone wizard stays.
+- The empty canvas opens Add router inline. Save creates a disabled router and opens its Connection card.
+- The form and test result survive zoom changes. Pending registration blocks close. Close and save clear registration secrets.
+- Scoped providers isolate card contexts. Fit keeps the first row below fixed navigation at minimum zoom.
+- Checks: 110 UI tests passed. Native and Wasm Clippy passed. Format and whitespace passed.
+- Both builds and all eight selected browser checks passed. Logs: `/tmp/lqosync-checks.XoCxlb/`.
+- Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c1/` (eight screenshots and hashes).
+- No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.
+- Unfinished: C2–C7 and real service integration. Next: C2, Connection, Access, and Sources settings on router cards.
+- Backend limits remain: default read profile only; enabled policy writes blocked. Phase 2 needs its own owner go.
+- See [[2026-11-25-topology-studio-add-router]] and `docs/handoffs/2026-11-24-codex-studio-canvas-cards.md`.
+
 ## 2026-11-24T23:11:01+08:00 (Asia/Manila) — Topology Studio C0 complete
 
 - Last agent: Codex. Goal: C0 from the canvas-cards handoff.

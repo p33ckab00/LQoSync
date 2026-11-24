@@ -48,3 +48,5 @@ The full workspace suite and the optional design inspector did not run.
 The inspector is unavailable. Playwright supplied the rendered checks.
 No backend, fixture source, router, or production service changed.
 No push or deploy occurred.
+
+C1 evidence: [inline router registration](c1/README.md).

@@ -130,3 +130,55 @@ C0 needs no backend change. For C2, v1 reads use the default profile only.
 Enabled policy writes remain blocked. Separate credential metadata does not enable writes.
 For C4, clearing a discovery decision does not delete a WAN node or check its children.
 Keep these limits in the frontend until the backend lane supplies a contract change.
+
+## C1 return packet
+
+Status: C1 complete. C2–C7 remain unfinished.
+Timestamp: 2026-11-25T00:14:31+08:00 (Asia/Manila). Last agent: Codex.
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `a9897c0`.
+Head: the C1 commit that adds this packet.
+Resolve it with `git log --format=%H --grep='add routers from inline canvas cards' -1`.
+
+The canvas shows an Add router launcher and saved routers without a mapped Sankey node.
+These cards use the free space below the current graph. Mapped node cards stay.
+The inline registration form reuses `NewRouter`, its fields, draft test, and save transport.
+It saves no source policy and creates a disabled router.
+The saved card shows service metadata and the current Connection controls.
+Enable, registered test, and edit keep their current shared behavior.
+
+The new card uses a scoped `Provider` for its router `Ctx`.
+The older Studio context must not supply the inline form's digest or credentials.
+The form and test controller stay mounted at low zoom, while their fields do not render.
+Pending operations block close. Close clears registration secrets.
+Cached metadata refreshes when a router editor opens. Old reads cannot replace newer replies.
+Fit keeps the first row clear of fixed navigation when minimum zoom limits the fit.
+The legacy initialization action moved to Topology settings.
+
+Owned files: `topology_router_cards.rs`, `topology_canvas.rs`, `topology_canvas_model.rs`,
+`router_form.rs`, `main.rs`, and `style.css` under `crates/web-ui/`.
+Browser changes: `studio-add-card-check.cjs`, `topology-canvas-check.cjs`,
+and `topology-initialization-check.cjs` under `tools/frontend/`.
+The C1 plan, evidence, and project notes accompany them.
+
+### Checks
+
+- PASS: `cargo test --locked -p web-ui`: 110 passed, zero failed.
+- PASS: `cargo clippy --locked -p web-ui --all-targets -- -D warnings`.
+- PASS: `cargo clippy --locked -p web-ui --target wasm32-unknown-unknown -- -D warnings`.
+- PASS: `cargo fmt --all --check` and `git diff --check`.
+- PASS: both builds and all eight selected browser checks. See the evidence README for the exact command.
+
+The new native and browser tests failed before implementation.
+The first implementation run found context shadowing and a short-viewport overlap.
+The scoped provider and Fit limit corrected these failures. The final regressions passed.
+The minimap check now counts router and launcher cards too.
+
+Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c1/` (eight screenshots and hashes).
+Logs: `/tmp/lqosync-checks.XoCxlb/` and `/tmp/lqosync-c1-{native,clippy,wasm}-final.log`.
+The full workspace suite, optional inspector, and real service integration did not run.
+No backend, contract, fixture source, router, or production service changed.
+No push or deploy occurred. Private settings and credentials remain outside Git.
+
+Next: C2, the router card's Connection, Access, and Sources sections.
+Keep v1 reads on the default profile. Enabled policy writes remain blocked.
+C1 needs no backend change. Phase 2 gaps remain with the backend lane.

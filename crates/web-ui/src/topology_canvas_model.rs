@@ -2,6 +2,49 @@
 use crate::canvas_layout::Tier;
 use web_contract::topology::{BuilderEdit, Direction, DiscoveredRouter, Flow, Location, Node};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CanvasEditor {
+    Node(String),
+    AddRouter,
+    Router(String),
+}
+
+impl CanvasEditor {
+    pub(crate) fn node_id(&self) -> Option<&str> {
+        match self {
+            Self::Node(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Routers without a Sankey card occupy the free space below the current graph.
+pub(crate) fn router_card_points(
+    inventory: &web_contract::routers::RouterInventory,
+    nodes: &[Node],
+    bottom: f64,
+) -> Vec<(String, [f64; 2])> {
+    let represented: std::collections::HashSet<_> = nodes
+        .iter()
+        .filter_map(|n| n.router_id.as_deref())
+        .collect();
+    inventory
+        .routers
+        .iter()
+        .filter(|r| !represented.contains(r.id.as_str()))
+        .enumerate()
+        .map(|(i, r)| {
+            (
+                r.id.clone(),
+                [
+                    MARGIN + CARD_W + crate::sankey::COL_GAP,
+                    bottom + i as f64 * (CARD_H + 24.0),
+                ],
+            )
+        })
+        .collect()
+}
+
 /// Form controls and editable ancestors consume their own camera gestures.
 pub(crate) fn canvas_control(tag: &str, editable: bool) -> bool {
     editable
@@ -1009,5 +1052,34 @@ mod tests {
         assert!(size[1] >= 120.0);
         assert!(400.0 + pan[1] >= 0.0);
         assert!(400.0 + pan[1] + size[1] <= 175.0);
+    }
+    #[test]
+    fn router_forms_cannot_flush_a_topology_node() {
+        assert_eq!(CanvasEditor::Node("n1".into()).node_id(), Some("n1"));
+        assert_eq!(CanvasEditor::AddRouter.node_id(), None);
+        assert_eq!(CanvasEditor::Router("r1".into()).node_id(), None);
+    }
+
+    #[test]
+    fn router_cards_skip_routers_already_on_the_sankey() {
+        let inventory = web_contract::routers::RouterInventory {
+            routers: vec!["r1", "r2", "r3"]
+                .into_iter()
+                .map(|id| web_contract::routers::RouterSummary {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut n = node("n1", None, None);
+        n.router_id = Some("r1".into());
+        let cards = router_card_points(&inventory, &[n], 500.0);
+        assert_eq!(
+            cards.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["r2", "r3"]
+        );
+        assert!(cards[0].1[1] >= 500.0);
+        assert!(cards[1].1[1] >= cards[0].1[1] + CARD_H);
     }
 }
