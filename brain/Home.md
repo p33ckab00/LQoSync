@@ -9,6 +9,7 @@ tags: [moc]
 This vault is the long-term memory of LQoSync3. Start here.
 Read [[HANDOFF]] first for the current state.
 
+- [[2026-11-25-topology-studio-router-settings]] — C2 inline router settings
 - [[2026-11-25-topology-studio-add-router]] — C1 inline registration
 - [[2026-11-24-topology-studio-card-host]] — C0 canvas editor and input guards
 

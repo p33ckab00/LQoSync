@@ -1,5 +1,7 @@
 //! Router Studio shell. Cached reads and non-secret drafts stay separate from connection forms.
-use crate::router_form::{CredentialFields, Ctx, EditableSection, NewRouter, SavedNotice};
+use crate::router_form::{
+    AdminAction, CredentialFields, Ctx, EditableSection, NewRouter, SavedNotice,
+};
 use crate::router_form_model::{Form, Section};
 use crate::topology_studio_model::*;
 use leptos::prelude::*;
@@ -18,13 +20,24 @@ pub(crate) fn Studio(
     data: RwSignal<Option<TopologySummary>>,
     projection: RwSignal<Option<CandidateSummary>>,
     load_saved: Callback<()>,
+    #[prop(default = false)] inline: bool,
+    #[prop(optional)] fields_visible: Option<Signal<bool>>,
+    #[prop(optional)] shared_context: Option<Ctx>,
+    #[prop(optional)] busy_state: Option<RwSignal<bool>>,
+    #[prop(optional)] on_closed: Option<Callback<()>>,
 ) -> impl IntoView {
+    let fields_visible = fields_visible.unwrap_or_else(|| Signal::derive(|| true));
+    let connection_busy = RwSignal::new(false);
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     let help = NodeRef::<leptos::html::Dialog>::new();
     let help_open = RwSignal::new(false);
-    let inventory = RwSignal::new(None::<RouterInventory>);
+    let inventory = shared_context
+        .map(|c| c.inventory)
+        .unwrap_or_else(|| RwSignal::new(None::<RouterInventory>));
     let refresh = RwSignal::new(0u32);
-    let saved = RwSignal::new(None);
+    let saved = shared_context
+        .map(|c| c.saved)
+        .unwrap_or_else(|| RwSignal::new(None));
     provide_context(Ctx {
         inventory,
         refresh,
@@ -48,6 +61,12 @@ pub(crate) fn Studio(
             memory.update(|m| {
                 m.remember(&p.username, d);
             });
+        }
+    });
+    let load_saved = Callback::new(move |()| {
+        load_saved.run(());
+        if inline && let Some(done) = on_closed {
+            done.run(());
         }
     });
     let preview =
@@ -78,6 +97,33 @@ pub(crate) fn Studio(
         load_saved,
         clock: preview.clock,
     });
+    if let Some(external) = busy_state {
+        Effect::new(move |_| {
+            external.set(save.busy.get() || preview.busy.get() || connection_busy.get())
+        });
+    }
+    on_cleanup(move || {
+        credentials.try_update(|f| {
+            f.password.clear();
+            f.replace_password = false;
+        });
+        if let Some(external) = busy_state {
+            external.try_set(false);
+        }
+    });
+    if inline {
+        Effect::new(move |_| {
+            let loaded = config.with(|c| c.as_ref().map(|c| c.loaded_config_digest.clone()));
+            if let (Some(shared), Some(digest)) = (shared_context, loaded)
+                && shared.inventory.with_untracked(|i| {
+                    i.as_ref()
+                        .is_some_and(|i| !digest.is_empty() && i.config_digest != digest)
+                })
+            {
+                shared.refresh.update(|n| *n = n.wrapping_add(1));
+            }
+        });
+    }
     let actor = StoredValue::new(session.get_untracked().map(|p| p.username));
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let end = alive.clone();
@@ -94,7 +140,7 @@ pub(crate) fn Studio(
         }
     });
     Effect::new(move |_| {
-        if let Some(d) = dialog.get() {
+        if !inline && let Some(d) = dialog.get() {
             if open.get() {
                 if !d.open() {
                     let _ = d.show_modal();
@@ -294,15 +340,16 @@ pub(crate) fn Studio(
             f.replace_password = false;
         });
     };
-    view! {
-      <dialog node_ref=dialog class="topology-dialog canvas-dialog studio-router-dialog" data-panel="studio" aria-labelledby="studio-router-title"
-        on:close=move|_|{if dialog.get_untracked().is_some_and(|d|d.open()){return;}close();}>
+    let content = view! {
+        {(!inline).then(||view!{
         <header class="add-router-heading"><div><h2 id="studio-router-title">"Router source configuration"</h2><p class="field-help">{move||router().map(|r|r.name).unwrap_or("Select a router".into())}</p></div>
           <button type="button" class="canvas-tool" aria-label="Configuration information" title="Configuration information" on:click=move|_|{help_open.set(true);if let Some(d)=help.get_untracked(){let _=d.show_modal();}}>{crate::topology_canvas::icon("M12 11v6M12 7v1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0")}</button>
           <button type="button" class="canvas-tool" aria-label="Close router configuration" title="Close router configuration" on:click=move|_|close()>{crate::topology_canvas::icon("M6 6l12 12M18 6 6 18")}</button>
         </header>
+        })}
         <Show when=move||open.get()&&!adding.get()>
         <div class="studio-router-body">
+          {(!inline).then(||view!{
           <aside class="studio-router-list" aria-label="Registered routers">
             <div class="studio-inline"><button type="button" class="canvas-tool" aria-label="Add router" title="Add router" disabled=move||inventory.with(|i|i.as_ref().is_none_or(|i|i.config_digest.is_empty())) on:click=move|_|{credentials.update(|f|{f.password.clear();f.replace_password=false;});adding.set(true);}>{crate::topology_canvas::icon("M12 5v14M5 12h14")}</button>
               <button type="button" class="canvas-tool" aria-label="Reload router configuration" title="Reload router configuration" on:click=move|_|refresh.update(|n|*n=n.wrapping_add(1))>{crate::topology_canvas::icon("M20 11a8 8 0 1 0-2 6M20 4v7h-7")}</button></div>
@@ -310,11 +357,14 @@ pub(crate) fn Studio(
               on:click=move|_|{credentials.set(Form::default());section.set(StudioSection::Connection);profile.set(0);router_id.set(Some(id.clone()));}><strong>{r.name.clone()}</strong><small>{if r.enabled{"Enabled"}else{"Disabled · no connections"}}</small></button>}}).collect_view()))}
             <Show when=move||inventory.with(|i|i.as_ref().is_some_and(|i|i.truncated))><p class="notice">"The inventory is incomplete. Use Routers to inspect the full list."</p></Show>
           </aside>
+          })}
           <div class="studio-router-content">
+            <Show when=move||fields_visible.get()>
             <nav class="studio-section-tabs" aria-label="Router configuration sections">
-              {[(StudioSection::Connection,"Connection","M5 3v5h14V3M3 8h18v8H3M5 16v5M19 16v5"),(StudioSection::Access,"Access profiles","M14 7a4 4 0 1 1 0 6l-7 7H3v-4l7-7"),(StudioSection::Sources,"Source policies","M4 5h16M4 12h16M4 19h16M8 3v4M16 10v4M10 17v4")].into_iter().map(move|(part,label,path)|view!{
-                <button type="button" class="canvas-tool" aria-label=label title=move||reason(part).unwrap_or(label) aria-pressed=move||(section.get()==part).to_string() disabled=move||loading.get()||reason(part).is_some()
-                  on:click=move|_|{credentials.update(|f|{f.password.clear();f.replace_password=false;});if part==StudioSection::Access{select_profile(profile.get_untracked());}section.set(part);}>{crate::topology_canvas::icon(path)}</button>
+              {[(StudioSection::Connection,"Connection","M5 3v5h14V3M3 8h18v8H3M5 16v5M19 16v5"),(StudioSection::Access,"Access profiles","M14 7a4 4 0 1 1 0 6l-7 7H3v-4l7-7"),(StudioSection::Sources,"Source policies","M4 5h16M4 12h16M4 19h16M8 3v4M16 10v4M10 17v4")].into_iter().map(move|(part,label,path)|{
+                let label=if inline{match part{StudioSection::Connection=>"Connection",StudioSection::Access=>"Access",StudioSection::Sources=>"Sources"}}else{label};
+                view!{<button type="button" class=if inline{"quiet studio-card-tab"}else{"canvas-tool"} aria-label=label title=move||reason(part).unwrap_or(label) aria-pressed=move||(section.get()==part).to_string() disabled=move||loading.get()||reason(part).is_some()||save.busy.get()||preview.busy.get()||connection_busy.get()
+                  on:click=move|_|{credentials.update(|f|{f.password.clear();f.replace_password=false;});if part==StudioSection::Access{select_profile(profile.get_untracked());}section.set(part);}>{crate::topology_canvas::icon(path)}{inline.then(||view!{<span>{label}</span>})}</button>}
               }).collect_view()}
             </nav>
             <Show when=move||loading.get()><p role="status">"Loading cached router configuration…"</p></Show>
@@ -322,13 +372,17 @@ pub(crate) fn Studio(
             <Show when=move||caps.get().is_none()&&!loading.get()><p class="notice">"This backend does not support Studio version 1. The connection editor remains available."</p></Show>
             {move||router().map(|r|{let id=r.id.clone();view!{<SavedNotice router_id=id icons=true/>}})}
             <Show when=move||draft.with(|d|d.as_ref().is_some_and(|d|d.config_digest!=d.loaded_config_digest))><p class="notice">"The service has not loaded the saved access configuration. Policy save remains unavailable."</p></Show>
+            </Show>
             {move||match section.get(){
-              StudioSection::Connection=>view!{<h3>"Connection"</h3>{move||router().map(|r|view!{<EditableSection router=r section=Section::Connection icons=true/>})}}.into_any(),
-              StudioSection::Sources=>view!{<p class="studio-draft-note" role="note">"Local draft. Preview is optional. Save configuration sends the complete source-policy set through the current service."</p>
-                {move||caps.get().filter(|_|source_ready.get()).map(|caps|view!{<crate::topology_source_editor::SourceEditor draft caps data/>})}
-                <crate::topology_studio_preview::EvidencePane state=preview/>
+              StudioSection::Connection=>view!{<Show when=move||fields_visible.get()><h3>"Connection"</h3></Show>{move||router().map(|r|{let no_sources=r.roles.is_empty();let admin=r.clone();view!{
+                <Show when=move||fields_visible.get()>{(inline&&no_sources).then(||view!{<p class="field-help">"No sources"</p>})}{inline.then(||view!{<AdminAction router=admin.clone()/>})}</Show>
+                <EditableSection router=r section=Section::Connection icons=true visible=fields_visible busy_state=connection_busy/>
+              }})}}.into_any(),
+              StudioSection::Sources=>view!{<Show when=move||fields_visible.get()><p class="studio-draft-note" role="note">"Local draft. Preview is optional. Save configuration sends the complete source-policy set through the current service."</p>
+                {move||caps.get().filter(|_|source_ready.get()).map(|caps|view!{<crate::topology_source_editor::SourceEditor draft caps data read_switches=inline/>})}
+                <crate::topology_studio_preview::EvidencePane state=preview/></Show>
               }.into_any(),
-              StudioSection::Access=>view!{
+              StudioSection::Access=>view!{<Show when=move||fields_visible.get()>
                 <h3>"Access profiles"</h3><p class="field-help">"One profile can serve reads and explicit supported writes. Stored passwords never return to this page. Enter every profile username before saving the complete set. Save new profiles one at a time."</p>
                 <label>"Access profile"<select aria-label="Access profile" prop:value=move||profile.get().to_string() on:change={move|ev|if let Ok(i)=event_target_value(&ev).parse::<usize>(){select_profile(i);}}>
                   {move||draft.with(|d|d.as_ref().map(|d|d.profiles.iter().enumerate().map(|(i,p)|view!{<option value=i.to_string()>{p.label.clone()}</option>}).collect_view()))}
@@ -344,23 +398,30 @@ pub(crate) fn Studio(
                 <Show when=move||credential_new.get() fallback=move||view!{<CredentialFields form=credentials errors=credential_errors new=false icons=true/>}><CredentialFields form=credentials errors=credential_errors new=true icons=true/></Show>
                 <Show when=move||selected_profile().is_some_and(|p|p.needs_confirmation)><label class="check"><input type="checkbox" aria-label="Confirm displayed RouterOS user" on:change=move|ev|{let confirmed=event_target_checked(&ev);draft.update(|d|if let Some(d)=d&&let Some(p)=d.profiles.get_mut(profile.get_untracked()){p.needs_confirmation = !confirmed;d.epoch=d.epoch.wrapping_add(1);});}/>"Confirm this displayed username after the configuration change. The API omits explicit-profile usernames."</label></Show>
                 <label class="check"><input type="checkbox" aria-label="Allow WAN address-list writes" disabled=move||selected_profile().is_some_and(|p|p.id=="default") prop:checked=move||selected_profile().is_some_and(|p|p.supported_writes.contains(&WriteScope::WanAddressLists))
-                  on:change=move|ev|{let on=event_target_checked(&ev);draft.update(|d|if let Some(d)=d&&let Some(p)=d.profiles.get_mut(profile.get_untracked()){p.supported_writes=if on{vec![WriteScope::WanAddressLists]}else{vec![]};d.epoch=d.epoch.wrapping_add(1);});}/>"Allow WAN address-list writes"</label>
+                  on:change=move|ev|{let on=event_target_checked(&ev);draft.update(|d|if let Some(d)=d&&let Some(p)=d.profiles.get_mut(profile.get_untracked()){p.supported_writes=if on{vec![WriteScope::WanAddressLists]}else{vec![]};d.epoch=d.epoch.wrapping_add(1);});}/>"Allow WAN address-list writes"</label></Show>
               }.into_any(),
             }}
-            <crate::topology_studio_save::SaveUi state=save/>
+            <Show when=move||fields_visible.get()><crate::topology_studio_save::SaveUi state=save/></Show>
           </div>
         </div>
-        <footer class="canvas-dialog-footer"><p role="status">{move||if section.get()==StudioSection::Connection{"Connection edits use the current service.".to_string()}else{save.footer_status()}}</p>
+        <Show when=move||fields_visible.get()><footer class=if inline{"studio-card-footer"}else{"canvas-dialog-footer"}><p role="status">{move||if section.get()==StudioSection::Connection{"Connection edits use the current service.".to_string()}else{save.footer_status()}}</p>
           <button type="button" class="canvas-tool" aria-label="Preview draft" title=move||preview.reason(true).unwrap_or("Preview draft".into()) disabled=move||section.get()!=StudioSection::Sources||preview.reason(true).is_some() on:click=move|_|preview.evaluate()>{crate::topology_canvas::icon("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")}</button>
           <button type="button" class="canvas-tool" aria-label="Save configuration" title=move||save.reason().unwrap_or("Save configuration".into()) disabled=move||save.reason().is_some() on:click=move|_|save.save()>{crate::topology_canvas::icon("M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-8h9v8")}</button>
-        </footer>
+        </footer></Show>
         </Show>
         <Show when=move||adding.get()>
           <NewRouter studio=true draft_test=caps.with(|c|c.as_ref().is_some_and(|c|c.features.contains(&StudioFeature::DraftTest)))
             on_closed=Callback::new(move|()|adding.set(false)) on_added=Callback::new(move|id:String|{section.set(StudioSection::Connection);profile.set(0);credentials.set(Form::default());adding.set(false);router_id.set(Some(id));refresh.update(|n|*n=n.wrapping_add(1));})/>
         </Show>
-      </dialog>
-      <crate::topology_studio_preview::PreviewUi state=preview/>
+    };
+    view! {
+      {if inline{view!{<section class="studio-inline-card" data-panel="studio-card" data-open=move||open.get().to_string()>{content}</section>}.into_any()}else{
+        view!{<dialog node_ref=dialog class="topology-dialog canvas-dialog studio-router-dialog" data-panel="studio" aria-labelledby="studio-router-title"
+          on:close=move|_|{if dialog.get_untracked().is_some_and(|d|d.open()){return;}close();}>{content}</dialog>}.into_any()
+      }}
+      {if inline {
+        view!{<leptos::portal::Portal mount=document().query_selector(".canvas-frame").expect("canvas query").expect("canvas frame")><crate::topology_studio_preview::PreviewUi state=preview/></leptos::portal::Portal>}.into_any()
+      } else {view!{<crate::topology_studio_preview::PreviewUi state=preview/>}.into_any()}}
       <dialog node_ref=help class="topology-dialog canvas-dialog" data-panel="help" aria-labelledby="studio-router-help-title" on:close=move|_|help_open.set(false)>
         <header class="add-router-heading"><h2 id="studio-router-help-title">"Configuration workflow"</h2><button type="button" class="canvas-tool" aria-label="Close" title="Close" on:click=move|_|if let Some(d)=help.get_untracked(){d.close();}>{crate::topology_canvas::icon("M6 6l12 12M18 6 6 18")}</button></header>
         <div class="canvas-dialog-body"><Show when=move||help_open.get()><crate::topology_studio_help::StudioHelp selected=None/></Show></div>

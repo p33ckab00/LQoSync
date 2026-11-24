@@ -1234,3 +1234,28 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .inline-registration .field-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .inline-registration :is(.field-row,.field){min-inline-size:0}
 @media(max-width:640px){.inline-registration .field-row{grid-template-columns:1fr}}
+
+/* Router settings share the canvas card's single scroll area. */
+.studio-inline-card .studio-router-body{display:block;overflow:visible;padding:0}
+.studio-inline-card .studio-router-content{overflow:visible;padding:0;min-inline-size:0}
+.studio-inline-card .studio-section-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-block:0 14px}
+.studio-card-tab{display:flex;align-items:center;gap:6px;min-block-size:44px;padding:8px}
+.studio-card-tab svg{inline-size:18px;block-size:18px}
+.studio-card-tab[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--accent)}
+.studio-inline-card label:not(.check){display:grid;gap:6px;margin-block:10px}
+.studio-inline-card select{max-inline-size:100%;min-inline-size:0;min-block-size:44px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit}
+.studio-inline-card .studio-source-editor{display:block}
+.studio-inline-card .studio-source-rail{display:flex;flex-direction:row;position:static;flex-wrap:wrap;gap:6px;margin-block:12px}
+.studio-read-sources{border:0;padding:0;margin:0}
+.studio-read-sources legend{font-weight:600}
+.studio-read-source{padding-block:8px;border-block-end:1px solid var(--border)}
+.studio-table-chips{display:flex;gap:4px;flex-wrap:wrap;margin-block-start:6px}
+.studio-table-chips code{font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:5px;color:var(--muted)}
+.studio-card-footer{display:flex;align-items:center;gap:8px;border-block-start:1px solid var(--border);padding-block-start:12px;margin-block-start:12px}
+.studio-card-footer p{flex:1;min-inline-size:0;font-size:12px;color:var(--muted)}
+.studio-inline-card .studio-policy-form{min-inline-size:0}
+
+/* Keep preview controllers alive while their canvas card is hidden. */
+.canvas-inline-card:has(.studio-inline-card[data-open=false]){visibility:hidden;pointer-events:none}
+
+.studio-inline-card .canvas-tool{display:inline-grid;vertical-align:middle}

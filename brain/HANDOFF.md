@@ -9,6 +9,24 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T00:58:39+08:00 (Asia/Manila) — Topology Studio C2 complete
+
+- Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `7d99ae7`.
+- Head: the commit that contains this entry, `feat(web): configure routers from canvas cards`.
+- Changed: router cards, Studio, source editor/model, shared connection form, canvas/model, CSS, two browser checks, plan, evidence, and notes.
+- Connection, Access, and Sources reuse the Studio controllers. All registered routers have settings cards.
+- Source switches retain full policy rows. Version 1 uses default reads and disabled policy writes. Explicit WAN writer scopes can be stored.
+- The browser proves different read/write usernames and access-before-policy save order.
+- Connection drafts survive zoom. Close clears credential input. Pending work blocks close.
+- Preview retains the hidden card controllers. Its controls use a Portal in the canvas frame. Edit and Load saved topology both pass.
+- Checks: 113 UI tests, native/Wasm Clippy, format, and whitespace passed.
+- Both builds and all 13 selected browser checks passed across the gate and focused reruns.
+- Logs: `/tmp/lqosync-checks.2sODUu/`, `/tmp/lqosync-checks.74fqE8/`, and `/tmp/lqosync-checks.nG0hKQ/`.
+- Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c2/` (seven screenshots and hashes).
+- No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.
+- Unfinished: C3–C7 and real service integration. Next: C3, Discover and tray.
+- Backend Phase 2 still needs an owner go. See [[2026-11-25-topology-studio-router-settings]].
+
 ## 2026-11-25T00:14:31+08:00 (Asia/Manila) — Topology Studio C1 complete
 
 - Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `a9897c0`.

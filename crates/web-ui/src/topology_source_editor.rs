@@ -151,12 +151,24 @@ fn RateRow(
     </li>}
 }
 
+fn read_tables(source: SourceKind) -> &'static [web_contract::source_studio::TableId] {
+    use web_contract::source_studio::TableId::*;
+    match source {
+        SourceKind::Wan => &[Interfaces, Routes],
+        SourceKind::Ppp => &[PppSecrets, PppProfiles, PppActive],
+        SourceKind::Dhcp => &[DhcpServers, DhcpLeases],
+        SourceKind::Hotspot => &[HotspotUsers, HotspotServers, HotspotProfiles, HotspotActive],
+    }
+}
+
 #[component]
 pub(crate) fn SourceEditor(
     draft: RwSignal<Option<StudioDraft>>,
     caps: StudioCapabilities,
     data: RwSignal<Option<TopologySummary>>,
+    #[prop(default = false)] read_switches: bool,
 ) -> impl IntoView {
+    let source_error = RwSignal::new(String::new());
     let caps = StoredValue::new(caps);
     let selection = Memo::new(move |_| {
         draft.with(|d| {
@@ -167,6 +179,19 @@ pub(crate) fn SourceEditor(
         })
     });
     view! {<div class="studio-source-editor">
+      {read_switches.then(||view!{
+        <fieldset class="studio-read-sources"><legend>"Read sources"</legend>
+          <p class="field-help">"Version 1 reads use the default router credential. These switches change the local policy draft."</p>
+          {SOURCES.into_iter().map(move|(kind,label)|view!{<div class="studio-read-source">
+            <label class="check"><input type="checkbox" aria-label=format!("Read {label}") disabled=caps.with_value(|c|fields(c,kind,false).is_empty())
+              prop:checked=move||draft.with(|d|d.as_ref().is_some_and(|d|d.policies.iter().any(|p|p.policy.source==kind&&p.policy.enabled)))
+              on:change=move|ev|{let enabled=event_target_checked(&ev);source_error.set(String::new());draft.update(|d|if let Some(d)=d&&!d.set_source_enabled(kind,enabled,&caps.get_value()){source_error.set("The source cannot be added: the policy limit is reached.".into());});}/>{label}</label>
+            <div class="studio-table-chips" aria-label=format!("{label} read tables")>{read_tables(kind).iter().map(|t|view!{<code>{key(t)}</code>}).collect_view()}</div>
+          </div>}).collect_view()}
+          <p role="alert">{move||source_error.get()}</p>
+        </fieldset>
+      })}
+
       <nav class="studio-source-rail" aria-label="Source type">
         {SOURCES.into_iter().enumerate().map(move|(i,(kind,label))|view!{
           <button type="button" class="canvas-tool" aria-label=label title=if caps.with_value(|c|fields(c,kind,false).is_empty()){format!("{label}: no query fields advertised")}else{label.to_string()} aria-pressed=move||selection.get().is_some_and(|(_,_,s)|s==kind).to_string()
@@ -215,11 +240,11 @@ pub(crate) fn SourceEditor(
             view!{<div class="studio-capacity">{labels.into_iter().enumerate().map(move|(i,label)|view!{<label>{label}<input aria-label=label inputmode="decimal" prop:value=move||current(draft).map(|p|match p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>[down_bps,up_bps].get(i).cloned().unwrap_or_default(),CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>[down_factor,up_factor,minimum_down_bps,minimum_up_bps].get(i).cloned().unwrap_or_default()}).unwrap_or_default()
               on:input=move|ev|{let v=event_target_value(&ev);edit(draft,|p|match &mut p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>{if i==0{*down_bps=v}else{*up_bps=v}},CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>{let target=match i{0=>down_factor,1=>up_factor,2=>minimum_down_bps,_=>minimum_up_bps};*target=v;}});}/></label>}).collect_view()}</div>}
           }}
-          <h4>"Explicit writes"</h4><p class="field-help">"Read credentials do not enable writes. The only version 1 scope is WAN address lists."</p>
+          <h4>"Explicit writes"</h4><p class="field-help">"Read credentials do not enable writes. WAN address-list grants can be stored. Policy writes stay disabled in version 1."</p>
           <Show when=move||source==SourceKind::Wan>
             <label>"Write access profile"<select aria-label="Write access profile" prop:value=move||current(draft).and_then(|p|p.policy.writes.first().map(|w|w.access_ref.clone())).unwrap_or_default() on:change=move|ev|{let access_ref=event_target_value(&ev);edit(draft,|p|p.policy.writes=if access_ref.is_empty(){vec![]}else{vec![WriteGrant{access_ref,scope:WriteScope::WanAddressLists,enabled:false}]});}>
               <option value="">"No writes"</option>{move||draft.with(|d|d.as_ref().map(|d|d.profiles.iter().filter(|p|p.supported_writes.contains(&WriteScope::WanAddressLists)).map(|p|view!{<option value=p.id.clone()>{p.label.clone()}</option>}).collect_view()))}
-            </select></label><label class="check"><input type="checkbox" aria-label="Enable WAN list writes" disabled=move||current(draft).is_none_or(|p|p.policy.writes.is_empty()) prop:checked=move||current(draft).is_some_and(|p|p.policy.writes.first().is_some_and(|w|w.enabled)) on:change=move|ev|{let enabled=event_target_checked(&ev);edit(draft,|p|if let Some(w)=p.policy.writes.first_mut(){w.enabled=enabled;});}/>"Enable WAN list writes"</label>
+            </select></label><label class="check"><input type="checkbox" aria-label="Enable WAN list writes" disabled=move||current(draft).is_none_or(|p|!p.policy.writes.iter().any(|w|w.enabled)) prop:checked=move||current(draft).is_some_and(|p|p.policy.writes.first().is_some_and(|w|w.enabled)) on:change=move|ev|{let enabled=event_target_checked(&ev);edit(draft,|p|if let Some(w)=p.policy.writes.first_mut(){w.enabled=enabled;});}/>"Enable WAN list writes"</label>
           </Show>
           <p class="field-help">"Identity uses the service registry. A dynamic lease needs no comment on the router. These are local drafts until the save task is available."</p>
         </div>}

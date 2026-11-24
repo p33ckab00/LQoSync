@@ -677,26 +677,40 @@ pub(crate) fn EditableSection(
     router: RouterSummary,
     section: Section,
     #[prop(default = false)] icons: bool,
+    #[prop(optional)] visible: Option<Signal<bool>>,
+    #[prop(optional)] busy_state: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let c = ctx();
+    let visible = visible.unwrap_or_else(|| Signal::derive(|| true));
     let editing = RwSignal::new(false);
     let form = RwSignal::new(Form::from(&router));
     let errors = RwSignal::new(Vec::new());
-    let busy = RwSignal::new(false);
+    let busy = busy_state.unwrap_or_else(|| RwSignal::new(false));
+    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let end = alive.clone();
+    on_cleanup(move || {
+        end.store(false, std::sync::atomic::Ordering::Relaxed);
+        form.try_update(|f| {
+            f.password.clear();
+            f.replace_password = false;
+        });
+        busy.try_set(false);
+    });
     let failure = RwSignal::new(String::new());
     let digest = RwSignal::new(String::new());
     let reauth = RwSignal::new(false);
     let reauth_error = RwSignal::new(String::new());
     let r = StoredValue::new(router.clone());
     clear_fixed(form, errors, false, move || section);
-    let save = move |current_password: Option<String>| {
+    let save = Callback::new(move |current_password: Option<String>| {
         let edit =
             form.with_untracked(|f| update(f, &r.get_value(), section, &digest.get_untracked()));
         busy.set(true);
         failure.set(String::new());
         let id = r.with_value(|r| r.id.clone());
+        let alive = alive.clone();
         leptos::task::spawn_local(async move {
-            match send(
+            let result = send(
                 c,
                 Some(id.clone()),
                 RouterEditForm {
@@ -704,8 +718,11 @@ pub(crate) fn EditableSection(
                     current_password,
                 },
             )
-            .await
-            {
+            .await;
+            if !alive.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            match result {
                 Ok(reply) => {
                     reauth.set(false);
                     form.update(|f| {
@@ -736,7 +753,7 @@ pub(crate) fn EditableSection(
             }
             busy.try_set(false);
         });
-    };
+    });
     let submit = move || {
         if busy.get_untracked() {
             return;
@@ -758,7 +775,7 @@ pub(crate) fn EditableSection(
             reauth_error.set(String::new());
             reauth.set(true);
         } else {
-            save(None);
+            save.run(None);
         }
     };
     let label = match section {
@@ -768,7 +785,7 @@ pub(crate) fn EditableSection(
     let edit_button = move || {
         view! {
           <button type="button" class=if section==Section::Connection{"router-icon secondary"}else{"secondary"}
-            aria-label=label disabled=move||c.inventory.with(|i|i.as_ref().is_none_or(|i|i.config_digest.is_empty()))
+            aria-label=label disabled=move||busy.get()||c.inventory.with(|i|i.as_ref().is_none_or(|i|i.config_digest.is_empty()))
             on:click=move|_|{form.set(Form::from(&r.get_value()));errors.set(Vec::new());failure.set(String::new());digest.set(loaded_digest(c));editing.set(true);}>
             {if section==Section::Connection {
               view!{<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5"/></svg>}.into_any()
@@ -780,17 +797,17 @@ pub(crate) fn EditableSection(
       <Show when=move||editing.get() fallback=move||view!{
         {if section==Section::Connection {
           view!{
-            <TestConnection router=r.get_value()><ActionHint label="Edit connection">{edit_button()}</ActionHint></TestConnection>
-            {connection_facts(&r.get_value()).into_any()}
+            <TestConnection router=r.get_value() visible busy_state=busy><ActionHint label="Edit connection">{edit_button()}</ActionHint></TestConnection>
+            <Show when=move||visible.get()>{connection_facts(&r.get_value()).into_any()}</Show>
           }.into_any()
         }else{
           view!{
-            {sources_facts(&r.get_value()).into_any()}
-            <div class="form-actions start">{edit_button()}</div>
+            <Show when=move||visible.get()>{sources_facts(&r.get_value()).into_any()}
+            <div class="form-actions start">{edit_button()}</div></Show>
           }.into_any()
         }}
       }>
-        <form class="router-form inline" novalidate on:submit=move|ev|{ev.prevent_default();submit();}>
+        <Show when=move||visible.get()><form class="router-form inline" novalidate on:submit=move|ev|{ev.prevent_default();submit();}>
           {match section {
             Section::Connection=>view!{<ConnectionFields form errors new=false icons/>}.into_any(),
             Section::Sources=>view!{<SourceFields form errors/>}.into_any(),
@@ -804,7 +821,8 @@ pub(crate) fn EditableSection(
             <button type="button" class="quiet" class:canvas-tool=icons aria-label="Cancel" title="Cancel" on:click=move|_|{form.update(|f|{f.password.clear();f.replace_password=false;});editing.set(false);}>{if icons{crate::topology_canvas::icon("M6 6l12 12M18 6 6 18").into_any()}else{"Cancel".into_any()}}</button>
           </div>
         </form>
-        <Reauth open=reauth error=reauth_error on_confirm=Callback::new(move|pw:String|save(Some(pw))) studio=icons/>
+        <Reauth open=reauth error=reauth_error on_confirm=Callback::new(move|pw:String|save.run(Some(pw))) studio=icons/>
+        </Show>
       </Show>
     }
 }
@@ -1082,20 +1100,42 @@ async fn post(c: Ctx, url: &str, limit_ms: u32) -> Result<gloo_net::http::Respon
 /// Test connection: the service connects, signs in, and reads the identity of this router only.
 /// A disabled router has no test: LQoSync makes no connection to it.
 #[component]
-fn TestConnection(router: RouterSummary, children: Children) -> impl IntoView {
+fn TestConnection(
+    router: RouterSummary,
+    children: ChildrenFn,
+    #[prop(optional)] visible: Option<Signal<bool>>,
+    #[prop(optional)] busy_state: Option<RwSignal<bool>>,
+) -> impl IntoView {
     let c = ctx();
+    let visible = visible.unwrap_or_else(|| Signal::derive(|| true));
     let result = RwSignal::new(None::<(String, &'static str, String)>);
     let busy = RwSignal::new(false);
+    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let end = alive.clone();
+    on_cleanup(move || {
+        end.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(flag) = busy_state {
+            flag.try_set(false);
+        }
+    });
+    if let Some(flag) = busy_state {
+        Effect::new(move |_| flag.set(busy.get()));
+    }
     let r = StoredValue::new(router);
     let enabled = r.with_value(|r| r.enabled);
-    let run = move |_| {
+    let run = Callback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         let id = r.with_value(|r| r.id.clone());
+        let alive = alive.clone();
         leptos::task::spawn_local(async move {
-            let out = match post(c, &format!("/api/v1/routers/{id}/test"), 75_000).await {
+            let response = post(c, &format!("/api/v1/routers/{id}/test"), 75_000).await;
+            if !alive.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let out = match response {
                 Ok(resp) if resp.ok() => {
                     match resp.json::<web_contract::routers::RouterTestResult>().await {
                         Ok(t) => {
@@ -1119,13 +1159,13 @@ fn TestConnection(router: RouterSummary, children: Children) -> impl IntoView {
             result.try_set(Some(out));
             busy.try_set(false);
         });
-    };
+    });
     view! {
-      <div class="test-connection">
+      <Show when=move||visible.get()><div class="test-connection">
         <div class="connection-actions" role="group" aria-label="Connection actions">
           <ActionHint label="Test connection">
             <button type="button" class="router-icon secondary" aria-label="Test connection" aria-describedby="connection-test-help"
-              aria-busy=move||busy.get().to_string() disabled=move||busy.get()||!enabled on:click=run>
+              aria-busy=move||busy.get().to_string() disabled=move||busy.get()||!enabled on:click=move|_|run.run(())>
               <svg class:connection-testing=move||busy.get() viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0ZM12 16v5"/>
               </svg>
@@ -1139,7 +1179,7 @@ fn TestConnection(router: RouterSummary, children: Children) -> impl IntoView {
             <div class=format!("test-result {tone}")><p><b>{text}</b></p><p class="field-help">{when}</p></div>
           })}
         </div>
-      </div>
+      </div></Show>
     }
 }
 

@@ -182,3 +182,54 @@ No push or deploy occurred. Private settings and credentials remain outside Git.
 Next: C2, the router card's Connection, Access, and Sources sections.
 Keep v1 reads on the default profile. Enabled policy writes remain blocked.
 C1 needs no backend change. Phase 2 gaps remain with the backend lane.
+
+## C2 return packet
+
+Status: C2 complete. C3–C7 remain unfinished.
+Timestamp: 2026-11-25T00:58:39+08:00 (Asia/Manila). Last agent: Codex.
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`.
+Base: `7d99ae7`. Head: the C2 commit that adds this packet.
+Resolve its hash with `git log --format=%H --grep='configure routers from canvas cards' -1`.
+
+Registered router cards contain Connection, Access, and Sources.
+They reuse the Studio draft, preview, save, and recovery controllers.
+Source switches keep the complete policy set. Table chips name source tables.
+The browser proves different read/write usernames and access-before-policy save order.
+Version 1 uses default read credentials. Enabled policy writes stay blocked.
+An explicit profile can store WAN address-list write scope.
+
+The connection draft survives zoom. Pending work blocks close. Close clears credential input.
+Preview retains hidden card controllers and places controls in the canvas frame.
+Edit source draft and Load saved topology both pass.
+
+Owned files:
+
+- `crates/web-ui/src/router_form.rs`, `topology_canvas.rs`, and `topology_canvas_model.rs`.
+- `crates/web-ui/src/topology_router_cards.rs`, `topology_source_editor.rs`,
+  `topology_studio.rs`, and `topology_studio_model.rs`.
+- `crates/web-ui/style.css`.
+- `tools/frontend/studio-router-card-check.cjs` and `studio-preview-check.cjs`.
+- The C2 plan, evidence, this packet, and project notes.
+
+Checks:
+
+- PASS: `cargo test --locked -p web-ui`: 113 passed, zero failed.
+- PASS: `cargo clippy --locked -p web-ui --all-targets -- -D warnings`.
+- PASS: `cargo clippy --locked -p web-ui --target wasm32-unknown-unknown -- -D warnings`.
+- PASS: `cargo fmt --all --check` and `git diff --check`.
+- PASS across the gate and focused reruns: `CHECKS='studio-router-card-check studio-preview-check studio-add-card-check studio-card-host-check topology-canvas-check studio-shell-check studio-shell-edge-check studio-router-check routers-check topology-initialization-check studio-apply-check studio-apply-edge-check studio-apply-review-check' STAGES=browser tools/frontend/check-all.sh`.
+- Both builds passed. Twelve checks passed in `/tmp/lqosync-checks.2sODUu/`.
+  The corrected preview check passed in `/tmp/lqosync-checks.74fqE8/`.
+  The final C2 layout/evidence check passed in `/tmp/lqosync-checks.nG0hKQ/`.
+- Focused retry commands: `CHECKS=studio-preview-check STAGES=browser tools/frontend/check-all.sh`
+  and `CHECKS=studio-router-card-check STAGES=browser tools/frontend/check-all.sh`.
+
+Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c2/`.
+The seven screenshots cover Connection, Access, three Sources widths, and dark/light themes.
+The evidence README records the initial test-adapter failures and their corrections.
+
+Remaining gaps: C3–C7, owner screenshot review, and real service integration.
+Next: C3, Discover and tray. No new backend contract is required for C2.
+Phase 2 read-profile support, more write scopes, and the unpin rule remain separate owner decisions.
+No backend, contract, fixture source, router, or production service changed.
+No push or deploy occurred.

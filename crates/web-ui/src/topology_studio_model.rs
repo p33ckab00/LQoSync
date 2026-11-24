@@ -159,6 +159,40 @@ impl StudioDraft {
             self.epoch = self.epoch.wrapping_add(1);
         }
     }
+    pub fn set_source_enabled(
+        &mut self,
+        source: SourceKind,
+        enabled: bool,
+        caps: &StudioCapabilities,
+    ) -> bool {
+        if enabled {
+            if self
+                .policies
+                .iter()
+                .any(|p| p.policy.source == source && p.policy.enabled)
+            {
+                return true;
+            }
+            if let Some(p) = self.policies.iter_mut().find(|p| p.policy.source == source) {
+                p.policy.enabled = true;
+            } else {
+                if !self.add_policy(source, caps) {
+                    return false;
+                }
+                self.policies.last_mut().unwrap().policy.enabled = true;
+            }
+        } else {
+            for p in self
+                .policies
+                .iter_mut()
+                .filter(|p| p.policy.source == source)
+            {
+                p.policy.enabled = false;
+            }
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        true
+    }
     pub fn select_source(&mut self, source: SourceKind, caps: &StudioCapabilities) {
         if let Some(i) = self.policies.iter().position(|p| p.policy.source == source) {
             self.selected = Some(i);
@@ -833,6 +867,12 @@ pub(crate) fn evaluation_policies(d: &StudioDraft) -> Result<Vec<SourcePolicyDra
             if policy.name.is_empty() || policy.name.len() > MAX_POLICY_NAME {
                 return Err("Set each policy name from 1 to 128 UTF-8 bytes.".into());
             }
+            if !read_profile_supported(&policy.read_access_ref) {
+                return Err("Version 1 reads use the default router credential only.".into());
+            }
+            if policy.writes.iter().any(|w| w.enabled) {
+                return Err("Version 1 policy writes must stay disabled.".into());
+            }
             Ok(policy)
         })
         .collect()
@@ -850,6 +890,65 @@ mod tests {
             serde_json::from_value(v["source_configs"]["lq3-00000000000000a1"].clone()).unwrap(),
         )
     }
+
+    #[test]
+    fn read_source_switch_keeps_other_sources_and_disabled_policy_values() {
+        let (caps, config) = fixture();
+        let mut d = StudioDraft::from(config);
+        let before = d.policies.clone();
+        assert!(d.set_source_enabled(SourceKind::Ppp, false, &caps));
+        assert!(
+            d.policies
+                .iter()
+                .filter(|p| p.policy.source == SourceKind::Ppp)
+                .all(|p| !p.policy.enabled)
+        );
+        assert!(
+            d.policies
+                .iter()
+                .filter(|p| p.policy.source != SourceKind::Ppp)
+                .cloned()
+                .collect::<Vec<_>>()
+                == before
+                    .iter()
+                    .filter(|p| p.policy.source != SourceKind::Ppp)
+                    .cloned()
+                    .collect::<Vec<_>>()
+        );
+        assert!(d.set_source_enabled(SourceKind::Ppp, true, &caps));
+        assert_eq!(d.policies.len(), before.len());
+        assert_eq!(d.policies[0].policy.filter, before[0].policy.filter);
+    }
+
+    #[test]
+    fn source_switch_respects_the_policy_limit_without_losing_rows() {
+        let (mut caps, config) = fixture();
+        let mut d = StudioDraft::from(config);
+        caps.limits.policies_per_router = d.policies.len() as u64;
+        let before = d.clone();
+        assert!(!d.set_source_enabled(SourceKind::Hotspot, true, &caps));
+        assert!(d == before);
+    }
+
+    #[test]
+    fn v1_policy_requests_refuse_custom_read_credentials_and_enabled_writes() {
+        let (caps, config) = fixture();
+        let mut d = StudioDraft::from(config);
+        d.policies[0].policy.read_access_ref = "wan-writer".into();
+        assert!(evaluation_policies(&d).unwrap_err().contains("default"));
+        d.policies[0].policy.read_access_ref = READ_PROFILE.into();
+        d.policies[0].policy.writes = vec![WriteGrant {
+            access_ref: "wan-writer".into(),
+            scope: WriteScope::WanAddressLists,
+            enabled: true,
+        }];
+        assert!(
+            policy_edit(&d, &caps, "v1-guard".into())
+                .unwrap_err()
+                .contains("writes")
+        );
+    }
+
     #[test]
     fn unsupported_field_is_not_selectable() {
         let (caps, _) = fixture();

@@ -50,3 +50,5 @@ No backend, fixture source, router, or production service changed.
 No push or deploy occurred.
 
 C1 evidence: [inline router registration](c1/README.md).
+
+C2 router settings evidence: [C2 results and screenshots](c2/README.md).

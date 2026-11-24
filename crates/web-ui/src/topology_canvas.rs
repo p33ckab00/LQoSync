@@ -376,7 +376,7 @@ pub(crate) fn Canvas(
         });
         router_workspace.ctx.inventory.with(|i| {
             i.as_ref()
-                .map(|i| nodes.with(|n| router_card_points(i, n, bottom)))
+                .map(|i| router_card_points(i, bottom))
                 .unwrap_or_default()
         })
     });
@@ -594,7 +594,7 @@ pub(crate) fn Canvas(
     };
 
     let close = move || {
-        if router_busy.get_untracked() {
+        if router_busy.get_untracked() || projection.with_untracked(Option::is_some) {
             return;
         }
         if let Some(editor) = inline_card.get_untracked() {
@@ -1119,8 +1119,16 @@ pub(crate) fn Canvas(
         })
     };
     Effect::new(move |_| {
-        if projection.with(Option::is_some) {
+        let preview = projection.with(Option::is_some);
+        if preview {
             list_view.set(false);
+        }
+        if matches!(inline_card.get_untracked(), Some(CanvasEditor::Router(_))) {
+            if preview {
+                request_animation_frame(fit_view);
+            } else {
+                request_animation_frame(edit_camera);
+            }
         }
     });
     let selected_node = move || {
@@ -1409,7 +1417,7 @@ pub(crate) fn Canvas(
                           draft_test=router_workspace.caps.with_untracked(|c|c.as_ref().is_some_and(|c|c.features.contains(&web_contract::source_studio::StudioFeature::DraftTest)))
                           on_closed=Callback::new(move|()|close()) on_added=Callback::new(move|id:String|{router_busy.set(false);inline_card.set(Some(CanvasEditor::Router(id)));focus_editor();})/>
                       </leptos::context::Provider></div>}.into_any(),
-                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible/></leptos::context::Provider></div>}.into_any(),
+                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>

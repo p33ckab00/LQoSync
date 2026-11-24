@@ -18,20 +18,14 @@ impl CanvasEditor {
     }
 }
 
-/// Routers without a Sankey card occupy the free space below the current graph.
+/// Registered routers occupy the free space below the current graph.
 pub(crate) fn router_card_points(
     inventory: &web_contract::routers::RouterInventory,
-    nodes: &[Node],
     bottom: f64,
 ) -> Vec<(String, [f64; 2])> {
-    let represented: std::collections::HashSet<_> = nodes
-        .iter()
-        .filter_map(|n| n.router_id.as_deref())
-        .collect();
     inventory
         .routers
         .iter()
-        .filter(|r| !represented.contains(r.id.as_str()))
         .enumerate()
         .map(|(i, r)| {
             (
@@ -1061,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn router_cards_skip_routers_already_on_the_sankey() {
+    fn every_registered_router_has_a_settings_card() {
         let inventory = web_contract::routers::RouterInventory {
             routers: vec!["r1", "r2", "r3"]
                 .into_iter()
@@ -1072,12 +1066,10 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let mut n = node("n1", None, None);
-        n.router_id = Some("r1".into());
-        let cards = router_card_points(&inventory, &[n], 500.0);
+        let cards = router_card_points(&inventory, 500.0);
         assert_eq!(
             cards.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-            vec!["r2", "r3"]
+            vec!["r1", "r2", "r3"]
         );
         assert!(cards[0].1[1] >= 500.0);
         assert!(cards[1].1[1] >= cards[0].1[1] + CARD_H);
