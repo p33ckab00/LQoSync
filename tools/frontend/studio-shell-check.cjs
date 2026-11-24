@@ -45,8 +45,8 @@ const fs=require('node:fs');
       const evidence=await page.locator('.canvas-evidence').boundingBox();
       for(const overlay of [heading,evidence])assert.ok(card.y>=overlay.y+overlay.height,'viewport cards stay below fixed navigation and evidence');
     }
-    async function modal_stays_inside_canvas(name){
-      const dialog=page.getByRole('dialog',{name,exact:true});await dialog.waitFor();await inside(dialog,name);
+    async function modal_stays_inside_canvas(name,role='dialog'){
+      const dialog=page.getByRole(role,{name,exact:true});await dialog.waitFor();await inside(dialog,name);
       const bounds=await dialog.boundingBox();
       assert.ok(bounds.width>200&&bounds.height>120,'dialog retains usable content space');
       assert.equal(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1),true,'modal has no horizontal overflow');
@@ -78,12 +78,12 @@ const fs=require('node:fs');
     // Opening a card, using zoom, or switching themes must retain backend card data.
     await page.setViewportSize({width:1440,height:1000});
     const north=canvas.getByRole('button',{name:/^WAN North,/});await north.click();await page.keyboard.press('Enter');
-    let node=await modal_stays_inside_canvas('WAN North');
+    let node=await modal_stays_inside_canvas('WAN North','group');
     const name=node.getByLabel('Name',{exact:true});await name.fill('');await name.blur();
     await page.keyboard.press('Escape');
     await help.click();await modal_stays_inside_canvas('Configuration workflow');await page.keyboard.press('Escape');
     await north.focus();await page.keyboard.press('Enter');
-    node=await modal_stays_inside_canvas('WAN North');assert.equal(await node.getByLabel('Name',{exact:true}).inputValue(),'','invalid card draft survives help');
+    node=await modal_stays_inside_canvas('WAN North','group');assert.equal(await node.getByLabel('Name',{exact:true}).inputValue(),'','invalid card draft survives help');
     await page.keyboard.press('Escape');
     const appearance=page.getByRole('button',{name:'Canvas appearance',exact:true});
     for(const mode of ['light','dark','system']){

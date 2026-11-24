@@ -8,6 +8,23 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 
 # Handoff
 
+
+## 2026-11-24T23:11:01+08:00 (Asia/Manila) — Topology Studio C0 complete
+
+- Last agent: Codex. Goal: C0 from the canvas-cards handoff.
+- Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `fcc6ab5`.
+- Head: the commit that contains this entry, `feat(web): host topology editors on the canvas`.
+- Changed: canvas host and model, CSS, the web-sys NodeList feature, four browser checks, plan, evidence, and notes.
+- Checks: 108 UI tests passed. Native and Wasm Clippy passed. Format and whitespace passed.
+- Final browser gate: both builds and all four affected checks passed. Logs: `/tmp/lqosync-checks.S8mWdV/`.
+- The host adds input guards, focus return, the zoom rule, camera restoration, resize support, list editing, and native touch scroll.
+- The node form, edit queue, validation, and backend contract stay.
+- Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/`. The seven screenshots include a short screen.
+- No backend, fixture source, router, or production service changed. No push or deploy occurred.
+- Unfinished: C1–C7 and real service integration. Next: C1, inline Add router with the current controllers.
+- Backend limits remain: default read profile only; enabled policy writes blocked; clear WAN decision does not delete a WAN node.
+- See [[2026-11-24-topology-studio-card-host]] and `docs/handoffs/2026-11-24-codex-studio-canvas-cards.md`.
+
 ## 2026-11-24 (Asia/Manila) — Topology Studio canvas cards: handoff to Codex
 
 - Last agent: Claude Code (design only, no code change). Next agent: Codex (frontend, phase 1).

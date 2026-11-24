@@ -112,6 +112,20 @@ pub(crate) fn icon(path: &'static str) -> impl IntoView {
     view! {<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path/></svg>}
 }
 
+fn camera_control(target: Option<web_sys::EventTarget>) -> bool {
+    let mut element = target.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    while let Some(e) = element {
+        if canvas_control(&e.tag_name(), e.has_attribute("contenteditable"))
+            || e.matches(".canvas-inline-card, .sankey-popover, path.sankey-ribbon")
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        element = e.parent_element();
+    }
+    false
+}
+
 const ICON_INVENTORY: &str = "M4 7h16v12H4zM8 7V4h8v3M8 12h8M8 15h5";
 const ICON_SETTINGS: &str = "M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4";
 const ICON_ALLOCATION: &str = "M12 4v6M6 20v-4h12v4M12 10l-6 6M12 10l6 6";
@@ -138,6 +152,24 @@ pub(crate) fn Canvas(
     let zoom = RwSignal::new(1.0_f64);
     // The camera of the infinite canvas: screen point = world point × zoom + pan.
     let pan = RwSignal::new([0.0_f64; 2]);
+    let auto_fit = StoredValue::new(true);
+    let before_editor = StoredValue::new(None::<(f64, [f64; 2], bool)>);
+    let inline_card = RwSignal::new(None::<String>);
+    let inline_at = RwSignal::new([0.0_f64; 2]);
+    let inline_size = RwSignal::new([520.0_f64, 720.0]);
+    let inline_host = NodeRef::<leptos::html::Section>::new();
+    let opener = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let focus_editor = move || {
+        request_animation_frame(move || {
+            if inline_card.get_untracked().is_some()
+                && let Some(host) = inline_host.get_untracked()
+                && let Ok(Some(field)) = host.query_selector("input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)")
+                && let Ok(field) = field.dyn_into::<web_sys::HtmlElement>()
+            {
+                let _ = field.focus();
+            }
+        })
+    };
     let forms = RwSignal::new(HashMap::<String, NodeForm>::new());
     let queue = StoredValue::new(VecDeque::<BuilderEdit>::new());
     let draining = RwSignal::new(false);
@@ -160,6 +192,24 @@ pub(crate) fn Canvas(
     request_animation_frame(measure);
     let resize = window_event_listener(leptos::ev::resize, move |_| measure());
     on_cleanup(move || resize.remove());
+
+    let edit_camera = move || {
+        let f = frame_bounds.get_untracked();
+        let (p, size) = editor_camera(inline_at.get_untracked(), [f[2], f[3]]);
+        auto_fit.set_value(false);
+        inline_size.set(size);
+        pan.set(p);
+        zoom.set(1.0);
+    };
+
+    let restore_camera = move || {
+        if let Some((z, p, fitted)) = before_editor.get_value() {
+            zoom.set(z);
+            pan.set(p);
+            auto_fit.set_value(fitted);
+            before_editor.set_value(None);
+        }
+    };
 
     let list_view = RwSignal::new(false);
     // The selected line: parent card ID and child card ID.
@@ -452,13 +502,28 @@ pub(crate) fn Canvas(
         }
         measure();
         panel.set(Some(p));
-        if let Some(d) = dialog.get_untracked() {
-            let _ = d.show_modal();
-        }
-    };
-    let close = move || {
-        if let Some(d) = dialog.get_untracked() {
-            d.close();
+        if p == Panel::Node {
+            if let Some(id) = selected.get_untracked() {
+                if inline_card.with_untracked(Option::is_none) {
+                    before_editor.set_value(Some((
+                        zoom.get_untracked(),
+                        pan.get_untracked(),
+                        auto_fit.get_value(),
+                    )));
+                }
+                opener.set_value(document().active_element().and_then(|e| e.dyn_into().ok()));
+                inline_at.set(point_of(&id).unwrap_or([MARGIN, SANKEY_TOP]));
+                inline_card.set(Some(id));
+                popover.set(false);
+                edit_camera();
+                focus_editor();
+            }
+        } else {
+            inline_card.set(None);
+            restore_camera();
+            if let Some(d) = dialog.get_untracked() {
+                let _ = d.show_modal();
+            }
         }
     };
 
@@ -484,6 +549,47 @@ pub(crate) fn Canvas(
             edits.into_iter().for_each(submit);
         }
     };
+
+    let close = move || {
+        if let Some(id) = inline_card.get_untracked() {
+            flush();
+            inline_card.set(None);
+            panel.set(None);
+            restore_camera();
+            request_animation_frame(move || {
+                let saved = opener.get_value().filter(|e| e.is_connected());
+                let fallback = || {
+                    document()
+                        .query_selector_all(".sankey-card")
+                        .ok()
+                        .and_then(|cards| {
+                            (0..cards.length())
+                                .filter_map(|i| cards.item(i))
+                                .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+                                .find(|e| e.get_attribute("data-node-id").as_deref() == Some(&id))
+                        })
+                };
+                if let Some(e) = saved.or_else(fallback) {
+                    let _ = e.focus();
+                }
+                opener.set_value(None);
+            });
+        } else if let Some(d) = dialog.get_untracked() {
+            d.close();
+        }
+    };
+    let card_escape = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape"
+            && inline_card.get_untracked().is_some()
+            && !dialog.get_untracked().is_some_and(|d| d.open())
+            && !help_open.get_untracked()
+            && !studio_open.get_untracked()
+        {
+            ev.prevent_default();
+            close();
+        }
+    });
+    on_cleanup(move || card_escape.remove());
 
     let card = move |c: Card| {
         let n = c.node.clone();
@@ -854,7 +960,17 @@ pub(crate) fn Canvas(
     let size = move || {
         let (w, h) = world_points.with(|p| surface(p));
         let bottom = sk.with(|k| k.as_ref().map_or(0.0, |(_, o)| o.bounds[3]));
-        (w, h.max(bottom + SANKEY_TOP + 4.0 * MARGIN))
+        let extra = if inline_card.with(Option::is_some) {
+            let at = inline_at.get();
+            let sz = inline_size.get();
+            [at[0] + sz[0] + MARGIN, at[1] + sz[1] + MARGIN]
+        } else {
+            [0.0; 2]
+        };
+        (
+            w.max(extra[0]),
+            h.max(bottom + SANKEY_TOP + 4.0 * MARGIN).max(extra[1]),
+        )
     };
     let view_size = move || {
         viewport.get_untracked().map_or([0.0; 2], |v| {
@@ -863,7 +979,6 @@ pub(crate) fn Canvas(
     };
     // Zoom to `next`, and keep the world point below the screen point `at` in place.
     // True while the camera shows the last "Fit view". A window resize then fits again.
-    let auto_fit = StoredValue::new(true);
     let zoom_at = move |next: f64, at: [f64; 2]| {
         auto_fit.set_value(false);
         let (z, n) = (zoom.get_untracked(), clamp_zoom(next));
@@ -910,7 +1025,9 @@ pub(crate) fn Canvas(
         auto_fit.set_value(true);
     };
     let refit = window_event_listener(leptos::ev::resize, move |_| {
-        if auto_fit.get_value() {
+        if inline_card.with_untracked(Option::is_some) {
+            request_animation_frame(edit_camera);
+        } else if auto_fit.get_value() {
             request_animation_frame(fit_view);
         }
     });
@@ -1029,7 +1146,7 @@ pub(crate) fn Canvas(
         </div>
           {move||structural_blocked(data).filter(|_|data.with(Option::is_some)).map(|why|view!{<p class="notice canvas-readonly" role="note">{why}</p>})}
           <Show when=move||list_view.get()>
-            <ul class="canvas-list" aria-label="Topology cards">
+            <ul class="canvas-list" aria-label="Topology cards" hidden=move||inline_card.with(Option::is_some)>
               {move||card_list.get().into_iter().map(|c|{
                 let (id,n)=(c.id.clone(),c.node);
                 let chips=[n.tree_excluded.then_some("Excluded from tree"),
@@ -1048,7 +1165,7 @@ pub(crate) fn Canvas(
               }).collect_view()}
             </ul>
           </Show>
-          <div class="canvas-viewport" node_ref=viewport hidden=move||list_view.get() tabindex="0" role="region"
+          <div class="canvas-viewport" node_ref=viewport hidden=move||list_view.get()&&inline_card.with(Option::is_none) tabindex="0" role="region"
             aria-label="Topology canvas. Arrow keys move the view, plus and minus zoom, 0 fits. Tab moves between cards."
             style:background-size=move||{let g=24.0*zoom.get();format!("{g}px {g}px")}
             style:background-position=move||{let [x,y]=pan.get();format!("{x}px {y}px")}
@@ -1059,11 +1176,10 @@ pub(crate) fn Canvas(
               if sx!=0.0||sy!=0.0 { pan.update(|p|{p[0]-=sx;p[1]-=sy;}); v.set_scroll_left(0); v.set_scroll_top(0); }
             }
             on:pointerdown=move|ev: web_sys::PointerEvent|{
+              if camera_control(ev.target()) { return; }
               if ev.pointer_type()=="touch" { touches.update_value(|t|{t.retain(|p|p.0!=ev.pointer_id());t.push((ev.pointer_id(),ev.client_x() as f64,ev.client_y() as f64));}); }
               if ev.button()!=0 { return; }
-              let on_control=ev.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok())
-                .is_some_and(|e|e.closest("button, a, input, select, textarea, .sankey-popover, path.sankey-ribbon").ok().flatten().is_some());
-              if !on_control { drag.set_value(Some((ev.pointer_id(),ev.client_x() as f64,ev.client_y() as f64,pan.get_untracked(),false))); }
+              drag.set_value(Some((ev.pointer_id(),ev.client_x() as f64,ev.client_y() as f64,pan.get_untracked(),false)));
             }
             on:pointermove=move|ev: web_sys::PointerEvent|{
               // Two touch pointers: the pinch zooms at their midpoint.
@@ -1115,15 +1231,14 @@ pub(crate) fn Canvas(
               if let Some(v)=viewport.get_untracked() { let _=v.class_list().remove_1("panning"); }
             }
             on:wheel=move|ev: web_sys::WheelEvent|{
+              if camera_control(ev.target()) { return; }
               // The wheel zooms at the cursor. A line-mode wheel counts about 33 px per line.
               ev.prevent_default();
               let dy=ev.delta_y()*if ev.delta_mode()==1 {33.0} else {1.0};
               zoom_at(zoom.get_untracked()*(-dy*0.0015).exp(),local_point(ev.client_x() as f64,ev.client_y() as f64));
             }
             on:keydown=move|ev: web_sys::KeyboardEvent|{
-              let typing=ev.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok())
-                .is_some_and(|e|e.closest("input, select, textarea, dialog").ok().flatten().is_some());
-              if typing || ev.ctrl_key() || ev.meta_key() || ev.alt_key() { return; }
+              if camera_control(ev.target()) || ev.ctrl_key() || ev.meta_key() || ev.alt_key() { return; }
               let step=48.0;
               if ev.key().starts_with("Arrow") { auto_fit.set_value(false); }
               match ev.key().as_str() {
@@ -1157,13 +1272,15 @@ pub(crate) fn Canvas(
               if panned.get_value() { panned.set_value(false); return; }
               // A click on empty canvas clears the selection.
               let empty=ev.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok())
-                .is_some_and(|e|e.class_list().contains("canvas-layer")||e.class_list().contains("canvas-surface"));
-              if empty { selected.set(None); selected_link.set(None); popover.set(false); }
+                .is_some_and(|e|e.class_list().contains("canvas-layer")||e.class_list().contains("canvas-surface")||e.class_list().contains("canvas-pan-ground"));
+              if empty && inline_card.with_untracked(Option::is_none) { selected.set(None); selected_link.set(None); popover.set(false); }
             }>
+            <div class="canvas-pan-ground" aria-hidden="true"></div>
             <div class="canvas-surface">
               <div class="canvas-layer" data-direction="left_right" style:width=move||format!("{}px",size().0) style:height=move||format!("{}px",size().1)
                 style:transform=move||{let [x,y]=pan.get();format!("translate({x}px,{y}px) scale({})",zoom.get())}>
-                <div class="canvas-saved-layer" style="display:contents" inert=move||projection.with(Option::is_some) data-preview=move||projection.with(Option::is_some).to_string()>
+                <div class="canvas-pan-ground canvas-world-ground" aria-hidden="true"></div>
+                <div class="canvas-saved-layer" style="display:contents" inert=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) data-preview=move||projection.with(Option::is_some).to_string()>
                 {move||headers().into_iter().map(|(col,text)|view!{
                   <p class="sankey-column-head" style:left=format!("{}px",MARGIN+col as f64*(crate::sankey::CARD_W+crate::sankey::COL_GAP))>{text}</p>
                 }).collect_view()}
@@ -1176,6 +1293,37 @@ pub(crate) fn Canvas(
                 </div>
                 <crate::topology_studio_preview::CandidateOverlay projection saved=data points direction/>
                 {details}
+                <Show when=move||inline_card.with(Option::is_some)>
+                  <section node_ref=inline_host class="canvas-inline-card" role="group" aria-labelledby="canvas-inline-title"
+                    style:left=move||format!("{}px",inline_at.get()[0]) style:top=move||format!("{}px",inline_at.get()[1])
+                    style:width=move||format!("{}px",inline_size.get()[0]) style:max-height=move||format!("{}px",inline_size.get()[1])
+                    on:keydown=move|ev:web_sys::KeyboardEvent|{
+                      if ev.key()!="Tab" { return; }
+                      let Some(host)=inline_host.get_untracked() else {return};
+                      let Ok(elements)=host.query_selector_all("input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), a[href], [tabindex='0']") else {return};
+                      let fields:Vec<_>=(0..elements.length()).filter_map(|i|elements.item(i))
+                        .filter_map(|n|n.dyn_into::<web_sys::HtmlElement>().ok()).filter(|e|e.offset_width()>0 && e.offset_height()>0).collect();
+                      let Some(active)=document().active_element() else {return};
+                      let edge=if ev.shift_key(){fields.first()}else{fields.last()};
+                      if edge.is_some_and(|e|e.is_same_node(Some(&active))) {
+                        ev.prevent_default();
+                        if let Some(next)=if ev.shift_key(){fields.last()}else{fields.first()}{let _=next.focus();}
+                      }
+                    }>
+                    <header><h2 id="canvas-inline-title">{move||selected_node().map(|n|n.name).unwrap_or_else(||"Card settings".into())}</h2>
+                      <span class="canvas-chip">"Editing"</span>
+                    </header>
+                    <Show when={move||zoom.get()>=0.6} fallback=move||view!{
+                      <button type="button" class="canvas-tool" aria-label="Zoom to edit" title="Zoom to edit" on:click=move|_|{edit_camera();focus_editor();}>{icon(ICON_ACTUAL)}</button>
+                    }>
+                      <div class="canvas-inline-body">
+                        <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
+                          unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>
+                      </div>
+                    </Show>
+                    <button type="button" class="canvas-tool" aria-label="Close card" title="Close card" on:click=move|_|close()>{icon("m6 6 12 12M18 6 6 18")}</button>
+                  </section>
+                </Show>
 
               </div>
             </div>
@@ -1225,6 +1373,10 @@ pub(crate) fn Canvas(
               let h=box_of(&id).map_or(CARD_H,|c|c.h);
               view!{<rect class="sankey-minimap-card" x=p[0] y=p[1] width=CARD_W height=h rx="6"/>}
             }).collect_view()}
+            <Show when=move||inline_card.with(Option::is_some)>
+              <rect class="sankey-minimap-editor" x=move||inline_at.get()[0] y=move||inline_at.get()[1]
+                width=move||inline_size.get()[0] height=move||inline_size.get()[1] rx="6"/>
+            </Show>
             <rect class="sankey-minimap-view" x=move||-pan.get()[0]/zoom.get() y=move||-pan.get()[1]/zoom.get()
               width=move||frame_bounds.get()[2]/zoom.get() height=move||frame_bounds.get()[3]/zoom.get()/>
           </svg>
@@ -1269,8 +1421,7 @@ pub(crate) fn Canvas(
           </header>
           <div class="canvas-dialog-body">
             {move||match panel.get(){
-              Some(Panel::Node)=>view!{<NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
-                unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>}.into_any(),
+              Some(Panel::Node)=>().into_any(),
               Some(Panel::Inventory)=>view!{
                 <p class="field-help">{move||match selected_node(){Some(n)=>format!("New items go under {}.",n.name),None=>"New items go at the top level. Select a card first to place them under it.".into()}}</p>
                 <div class="form-actions">

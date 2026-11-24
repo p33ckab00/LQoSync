@@ -29,7 +29,7 @@ const fs=require('node:fs');
    const frame=await p.locator('.canvas-frame').boundingBox(),box=await last.boundingBox();
    assert.ok(box.y>=frame.y&&box.y+box.height<=frame.y+frame.height,'last tool stays in the canvas');
    await p.screenshot({path:`${out}/studio-landscape-canvas.png`});
-   await last.click();await p.getByRole('dialog',{name:'WAN North',exact:true}).waitFor();
+   await last.click();await p.getByRole('group',{name:'WAN North',exact:true}).waitFor();
   });
   await check('phone reload hit target',{width:375,height:667},async p=>{
    assert.ok(await p.getByRole('button',{name:'Reload view',exact:true}).evaluate(e=>{const r=e.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===e}),'Reload center reaches Reload');

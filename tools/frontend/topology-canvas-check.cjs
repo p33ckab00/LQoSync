@@ -91,8 +91,8 @@ const fs=require('node:fs');
     await pop.getByText(/Mbps/).first().waitFor();
     await page.screenshot({path:`${out}/canvas-light.png`});
     await pop.getByRole('button',{name:'Open full settings',exact:true}).click();
-    await page.getByRole('dialog',{name:'WAN North'}).waitFor();
-    await page.keyboard.press('Escape');await page.getByRole('dialog',{name:'WAN North'}).waitFor({state:'hidden'});
+    await page.getByRole('group',{name:'WAN North',exact:true}).waitFor();
+    await page.keyboard.press('Escape');await page.getByRole('group',{name:'WAN North',exact:true}).waitFor({state:'hidden'});
     // Escape closes the popover and keeps the focus on the card.
     await north.focus();await north.click();await pop.waitFor();
     await page.keyboard.press('Escape');await pop.waitFor({state:'hidden'});
@@ -104,9 +104,9 @@ const fs=require('node:fs');
     await pop.getByRole('button',{name:'Open full settings',exact:true}).focus();
     await page.keyboard.press('Escape');await pop.waitFor({state:'hidden'});
     assert.equal(await north.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the card');
-    // Enter on the selected card opens its modal; a Google Maps paste saves the full text.
+    // Enter on the selected card opens its inline editor; a Google Maps paste saves the full text.
     await north.focus();await page.keyboard.press('Enter');
-    const dialog=page.getByRole('dialog',{name:'WAN North'});await dialog.waitFor();
+    const dialog=page.getByRole('group',{name:'WAN North',exact:true});await dialog.waitFor();
     await dialog.getByLabel('Map type').selectOption('site');
     await page.waitForFunction(()=>true);
     const lat=dialog.getByLabel('Latitude',{exact:true});
@@ -122,8 +122,9 @@ const fs=require('node:fs');
     assert.equal(await dialog.getByLabel('Longitude',{exact:true}).inputValue(),'122.02419129509887');
     assert.equal(await dialog.getByRole('button',{name:/^(Save|Approve|Confirm)/}).count(),0,'no approval step');
     await page.screenshot({path:`${out}/node-modal.png`});
-    // Escape closes the modal and returns focus to the card.
+    // Escape closes the editor and returns focus to the card.
     await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
     assert.equal(await north.evaluate(el=>el===document.activeElement),true,'focus returns to the card');
     // An invalid coordinate stays a draft with an inline error and sends nothing.
     const sent=edits.length;
@@ -133,7 +134,8 @@ const fs=require('node:fs');
     await dialog.getByLabel('Longitude',{exact:true}).press('Tab');
     await dialog.getByRole('alert').filter({hasText:'latitude must be from -90 to 90'}).waitFor();
     assert.equal(edits.length,sent,'an invalid location is not sent');
-    await dialog.getByRole('button',{name:'Close',exact:true}).last().click();await dialog.waitFor({state:'hidden'});
+    await dialog.getByRole('button',{name:'Close card',exact:true}).click();await dialog.waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
     const focused=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName);
     assert.match(focused,/^WAN North,/,`Close returns focus to the card, not ${focused}`);
     await page.keyboard.press('Enter');await dialog.waitFor();
@@ -188,7 +190,7 @@ const fs=require('node:fs');
     // The WAN modal names its routing list. A change saves one node.address_list edit.
     const southCard=canvas.getByRole('button',{name:/^WAN South,/});
     await southCard.click();await page.keyboard.press('Enter');
-    const southDialog=page.getByRole('dialog',{name:'WAN South'});await southDialog.waitFor();
+    const southDialog=page.getByRole('group',{name:'WAN South',exact:true});await southDialog.waitFor();
     const list=southDialog.getByLabel('Address list');
     assert.equal(await list.inputValue(),'via-WAN-South');
     await list.fill('via-pldt');await list.press('Tab');
@@ -229,7 +231,7 @@ const fs=require('node:fs');
     await dhcp.locator('.canvas-node-router').filter({hasText:'Router Access-01'}).waitFor();
     await north.locator('.canvas-node-auto').filter({hasText:'+2 auto'}).waitFor();
     await dhcp.click();await page.keyboard.press('Enter');
-    const dhcpDialog=page.getByRole('dialog',{name:'DHCP access'});await dhcpDialog.waitFor();
+    const dhcpDialog=page.getByRole('group',{name:'DHCP access',exact:true});await dhcpDialog.waitFor();
     const routerOf=d=>d.getByLabel('Access router');
     await routerOf(dhcpDialog).locator('option').nth(2).waitFor({state:'attached'});
     assert.deepEqual(await routerOf(dhcpDialog).locator('option').allTextContents(),['None','Access-01','Core-01'],
@@ -242,7 +244,7 @@ const fs=require('node:fs');
     await page.keyboard.press('Escape');await dhcpDialog.waitFor({state:'hidden'});
     // A refused family edit keeps the draft and shows the service sentence at the select.
     await ppp.click();await page.keyboard.press('Enter');
-    const pppDialog=page.getByRole('dialog',{name:'PPPoE access'});await pppDialog.waitFor();
+    const pppDialog=page.getByRole('group',{name:'PPPoE access',exact:true});await pppDialog.waitFor();
     await routerOf(pppDialog).locator('option').nth(1).waitFor({state:'attached'});
     assert.deepEqual(await routerOf(pppDialog).locator('option').allTextContents(),['None','Core-01'],
       'a router with a router node elsewhere is not offered');
@@ -335,12 +337,13 @@ const fs=require('node:fs');
     await settings.getByRole('button',{name:'Confirm: move 2',exact:true}).click();
     assert.deepEqual(await edit('routing.rebalance'),{kind:'routing.rebalance',apply:true});
     await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});
-    // List view by keyboard: the same cards open the same modals.
+    // List view by keyboard: editing opens on the canvas and returns to the list.
     const listButton=page.getByRole('button',{name:'List view',exact:true});
     await listButton.focus();await page.keyboard.press('Enter');
     const cardList=page.getByRole('list',{name:'Topology cards'});await cardList.waitFor();
     await cardList.getByRole('button',{name:/^WAN North/}).focus();await page.keyboard.press('Enter');
-    await dialog.waitFor();await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+    await dialog.waitFor();await cardList.waitFor({state:'hidden'});
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
     await cardList.getByRole('button',{name:/^pppoe-out3 on Core-01/}).waitFor();
     await listButton.click();await cardList.waitFor({state:'hidden'});
     // Fit keeps every card inside the viewport.
@@ -358,7 +361,7 @@ const fs=require('node:fs');
     // A point on the empty background, found again before each drag because the cards move.
     const findEmpty=async()=>{const p=await canvas.evaluate(v=>{const r=v.getBoundingClientRect();
       for(let y=r.bottom-120;y>r.top+130;y-=20)for(let x=r.left+r.width*0.45;x<r.right-220;x+=20){
-        const e=document.elementFromPoint(x,y);if(e&&(e===v||e.classList.contains('canvas-layer')||e.classList.contains('canvas-surface')))return {x,y};}
+        const e=document.elementFromPoint(x,y);if(e&&(e===v||e.classList.contains('canvas-layer')||e.classList.contains('canvas-surface')||e.classList.contains('canvas-pan-ground')))return {x,y};}
       return null;});assert.ok(p,'an empty point on the canvas');return p;};
     let empty=await findEmpty();
     let before=await northBox();
@@ -376,11 +379,18 @@ const fs=require('node:fs');
     assert.ok(mv.x>=mm.x-1&&mv.x+mv.width<=mm.x+mm.width+1&&mv.y>=mm.y-1&&mv.y+mv.height<=mm.y+mm.height+1,'the minimap shows the view far from the cards');
     await page.getByRole('button',{name:'Fit view',exact:true}).click();
     before=await northBox();
-    const cx=before.x+before.width/2,cy=before.y+before.height/2;
-    await page.mouse.move(cx,cy);await page.mouse.wheel(0,-400);
+    await page.mouse.move(before.x+before.width/2,before.y+before.height/2);await page.mouse.wheel(0,-400);
+    await page.waitForTimeout(100);
+    assert.equal((await northBox()).width,before.width,'wheel events on a card button do not zoom');
+    empty=await findEmpty();
+    const worldAt=p=>canvas.evaluate((v,p)=>{const r=v.getBoundingClientRect(),m=new DOMMatrix(getComputedStyle(v.querySelector('.canvas-layer')).transform);return [(p.x-r.x-m.e)/m.a,(p.y-r.y-m.f)/m.a];},p);
+    empty={x:Math.round(empty.x),y:Math.round(empty.y)};
+    const worldBefore=await worldAt(empty);
+    await page.mouse.move(empty.x,empty.y);await page.mouse.wheel(0,-400);
     await page.waitForFunction(w=>{const b=[...document.querySelectorAll('.sankey-card')].find(c=>c.dataset.nodeId==='tm-node-wan-north').getBoundingClientRect();return b.width>w+4},before.width);
-    after=await northBox();
-    assert.ok(after.x<=cx&&cx<=after.x+after.width&&after.y<=cy&&cy<=after.y+after.height,'the wheel zooms at the cursor');
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const worldAfter=await worldAt(empty);
+    assert.ok(worldBefore.every((n,i)=>Math.abs(n-worldAfter[i])<0.02),`background zoom keeps the world point below the cursor: ${JSON.stringify({empty,worldBefore,worldAfter})}`);
     const grid=await canvas.evaluate(v=>getComputedStyle(v).backgroundSize);
     assert.notEqual(grid,'24px 24px','the dot grid follows the zoom');
     // Keyboard: arrows pan, 0 fits.

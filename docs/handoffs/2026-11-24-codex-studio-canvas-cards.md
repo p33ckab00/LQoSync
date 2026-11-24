@@ -75,3 +75,58 @@ Phase 2 waits for an owner go for each item:
 - The unpin rule when a WAN has topology children (confirm or add).
 - WAN ribbon color and description.
 - Subscriber data mapping, naming templates, per-subscriber limits, DHCP VLAN association.
+
+## C0 return packet
+
+Status: C0 complete. C1–C7 remain unfinished.
+Timestamp: 2026-11-24T23:05:20+08:00 (Asia/Manila). Last agent: Codex.
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`.
+Base: `fcc6ab5`. Head: the C0 commit that adds this return packet.
+Resolve its hash with `git log --format=%H --grep='host topology editors on the canvas' -1`.
+
+The current node editor opens in `canvas-layer`. Its form, edit queue, and validation stay.
+Opening a card sets zoom to 100 percent. Closing it restores the previous camera and focus.
+Fields do not render below 60 percent zoom. The draft stays in the existing form state.
+A resize keeps the card in view. List view returns after the editor closes.
+
+Form targets do not pan or zoom the camera. The card body supports wheel and touch scroll.
+The background still supports pointer capture and pinch. It cannot start native text selection.
+The minimap shows the expanded editor. Narrow screens hide tools that would cover the card.
+Short screens also hide the bottom controls until the editor closes.
+
+Owned files:
+
+- `crates/web-ui/src/topology_canvas.rs` and `topology_canvas_model.rs`.
+- `crates/web-ui/style.css` and `crates/web-ui/Cargo.toml` (the `web-sys` NodeList feature).
+- `tools/frontend/studio-card-host-check.cjs`, `topology-canvas-check.cjs`,
+  `studio-shell-check.cjs`, and `studio-shell-edge-check.cjs`.
+- The C0 plan, evidence, and project notes.
+
+### Checks
+
+- PASS: `cargo test --locked -p web-ui`: 108 passed, zero failed.
+- PASS: `cargo clippy --locked -p web-ui --all-targets -- -D warnings`.
+- PASS: `cargo clippy --locked -p web-ui --target wasm32-unknown-unknown -- -D warnings`.
+- PASS: `cargo fmt --all --check` and `git diff --check`.
+- PASS: `CHECKS='studio-card-host-check topology-canvas-check studio-shell-edge-check studio-shell-check' STAGES=browser tools/frontend/check-all.sh`: both builds and all four checks.
+
+The initial native and browser tests failed before the host existed.
+A short-canvas test failed before the camera fix.
+A browser test failed before camera restoration on close.
+The pointer trace showed native `dragstart` and `pointercancel` on the new background.
+Disabling background text selection restored the full drag distance in the same test.
+
+Evidence destination: `docs/frontend/evidence/topology-studio-canvas-cards/`.
+Final browser logs: `/tmp/lqosync-checks.S8mWdV/`.
+Native and Clippy logs: `/tmp/lqosync-c0-{native,clippy,wasm}-final.log`.
+The optional design inspector is unavailable. Playwright supplies rendered checks.
+The full workspace suite and real service integration did not run for C0.
+No backend, fixture, production service, or router changed. No push or deploy occurred.
+
+### Remaining work
+
+C1–C7 remain. Next: C1, inline Add router with the current draft-test and save controllers.
+C0 needs no backend change. For C2, v1 reads use the default profile only.
+Enabled policy writes remain blocked. Separate credential metadata does not enable writes.
+For C4, clearing a discovery decision does not delete a WAN node or check its children.
+Keep these limits in the frontend until the backend lane supplies a contract change.

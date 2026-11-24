@@ -9,6 +9,8 @@ tags: [moc]
 This vault is the long-term memory of LQoSync3. Start here.
 Read [[HANDOFF]] first for the current state.
 
+- [[2026-11-24-topology-studio-card-host]] — C0 canvas editor and input guards
+
 ## Sessions
 
 - [[2026-11-24-topology-studio-f3]] — Separate access/policy saves, conflict merge, receipt recovery, and runtime evidence

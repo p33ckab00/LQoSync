@@ -2,6 +2,27 @@
 use crate::canvas_layout::Tier;
 use web_contract::topology::{BuilderEdit, Direction, DiscoveredRouter, Flow, Location, Node};
 
+/// Form controls and editable ancestors consume their own camera gestures.
+pub(crate) fn canvas_control(tag: &str, editable: bool) -> bool {
+    editable
+        || matches!(
+            tag,
+            "INPUT" | "SELECT" | "TEXTAREA" | "BUTTON" | "A" | "DIALOG"
+        )
+}
+
+/// Place an editor at 100 percent zoom inside the free part of the viewport.
+pub(crate) fn editor_camera(at: [f64; 2], viewport: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    let free_border = (viewport[1] - 120.0).max(0.0);
+    let top = free_border.min(130.0);
+    let bottom = (free_border - top).min(84.0);
+    let size = [
+        (viewport[0] - 32.0).clamp(1.0, 520.0),
+        (viewport[1] - top - bottom).clamp(1.0, 720.0),
+    ];
+    ([(viewport[0] - size[0]) / 2.0 - at[0], top - at[1]], size)
+}
+
 pub(crate) const CARD_W: f64 = 232.0;
 pub(crate) const CARD_H: f64 = 84.0;
 pub(crate) const MARGIN: f64 = 48.0;
@@ -959,5 +980,34 @@ mod tests {
             None,
             "no percent of zero"
         );
+    }
+    #[test]
+    fn form_targets_do_not_move_the_canvas() {
+        for tag in ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A", "DIALOG"] {
+            assert!(canvas_control(tag, false), "{tag}");
+        }
+        assert!(canvas_control("DIV", true));
+        assert!(!canvas_control("DIV", false));
+        assert!(!canvas_control("SVG", false));
+    }
+
+    #[test]
+    fn editor_camera_keeps_a_card_inside_the_free_viewport() {
+        for viewport in [[1440.0, 1000.0], [390.0, 667.0], [667.0, 375.0]] {
+            let at = [900.0, 400.0];
+            let (pan, size) = editor_camera(at, viewport);
+            let x = at[0] + pan[0];
+            let y = at[1] + pan[1];
+            assert!(x >= 16.0 && x + size[0] <= viewport[0] - 16.0);
+            assert!(y >= 130.0 && y + size[1] <= viewport[1] - 84.0);
+            assert!(size[0] <= 520.0 && size[1] <= 720.0);
+        }
+    }
+    #[test]
+    fn short_canvas_keeps_space_for_the_editor_body() {
+        let (pan, size) = editor_camera([900.0, 400.0], [667.0, 175.0]);
+        assert!(size[1] >= 120.0);
+        assert!(400.0 + pan[1] >= 0.0);
+        assert!(400.0 + pan[1] + size[1] <= 175.0);
     }
 }
