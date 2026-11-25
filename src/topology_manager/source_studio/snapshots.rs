@@ -342,6 +342,25 @@ impl Studio {
             .collect()
     }
 
+    /// DHCP server names of the newest unexpired snapshot that holds the server table.
+    fn dhcp_servers(&self, id: &str, now: u64) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .snapshots
+            .get(id)
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter(|c| c.reference.expires_at > now)
+            .find_map(|c| c.rows(Table::DhcpServers))
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("name").filter(|n| !n.is_empty()).cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// The `source-config` view of one router. It reads no router and no secret value.
     pub fn router_config(
         &self,
@@ -376,6 +395,7 @@ impl Studio {
             policies: saved
                 .and_then(|c| c.source_policies.clone())
                 .unwrap_or_default(),
+            dhcp_servers: self.dhcp_servers(&id, now),
             snapshots: self
                 .snapshots
                 .get(&id)

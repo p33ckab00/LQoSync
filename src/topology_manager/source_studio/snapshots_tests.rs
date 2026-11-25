@@ -287,3 +287,38 @@ async fn the_config_view_shows_profiles_without_secret_paths() {
         "{json}"
     );
 }
+
+#[tokio::test]
+async fn the_config_view_lists_observed_dhcp_server_names() {
+    let (c, fake, mut studio) = (cfg(), Fake::default(), Studio::default());
+    let id = router_id("Core");
+    let view = |s: &Studio| s.router_config(&c.routers[0], None, D, D, None, now_secs());
+    assert!(view(&studio).dhcp_servers.is_empty(), "no read, no names");
+    fake.answer(
+        "/ip/dhcp-server",
+        Ok(vec![
+            row(&[(".id", "*2"), ("name", "site-b")]),
+            row(&[(".id", "*1"), ("name", "site-a")]),
+            row(&[(".id", "*3"), ("name", "")]),
+        ]),
+    );
+    studio
+        .collect(&fake, &c, D, &id, D, &[SourceKind::Dhcp])
+        .await
+        .unwrap();
+    assert_eq!(view(&studio).dhcp_servers, ["site-a", "site-b"]);
+    // A newer read without the server table keeps the names of the older read.
+    studio
+        .collect(&fake, &c, D, &id, D, &[SourceKind::Ppp])
+        .await
+        .unwrap();
+    assert_eq!(view(&studio).dhcp_servers, ["site-a", "site-b"]);
+    // A failed server read is not evidence. The store keeps two snapshots, so the third read
+    // drops the one with names: no names are known, and none are invented.
+    fake.answer("/ip/dhcp-server", Err(ReadError::Timeout("slow".into())));
+    studio
+        .collect(&fake, &c, D, &id, D, &[SourceKind::Dhcp])
+        .await
+        .unwrap();
+    assert!(view(&studio).dhcp_servers.is_empty());
+}

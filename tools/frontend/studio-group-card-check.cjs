@@ -9,7 +9,7 @@ try{
  let collectedSnapshot=null;
  await p.route('**/api/v1/topology/source-jobs',async r=>{const resp=await r.fetch(),op=await resp.json();if(op.source_result?.kind==='snapshot')collectedSnapshot=op.source_result;await r.fulfill({response:resp,json:op});});
  await p.route('**/api/v1/topology/operations/**',async r=>{const resp=await r.fetch(),op=await resp.json();if(op.source_result?.kind==='snapshot')collectedSnapshot=op.source_result;await r.fulfill({response:resp,json:op});});
- await p.route('**/api/v1/routers/*/source-config',async r=>{const resp=await r.fetch();if(!resp.ok()){await r.fulfill({response:resp});return;}const c=await resp.json();if(collectedSnapshot&&c.router_id===collectedSnapshot.router_id){const {kind,...ref}=collectedSnapshot;c.snapshots=[...c.snapshots.filter(x=>x.id!==ref.id),ref];}await r.fulfill({response:resp,json:c});});
+ await p.route('**/api/v1/routers/*/source-config',async r=>{const resp=await r.fetch();if(!resp.ok()){await r.fulfill({response:resp});return;}const c=await resp.json();c.dhcp_servers=['site-a','site-b'];if(collectedSnapshot&&c.router_id===collectedSnapshot.router_id){const {kind,...ref}=collectedSnapshot;c.snapshots=[...c.snapshots.filter(x=>x.id!==ref.id),ref];}await r.fulfill({response:resp,json:c});});
  await p.goto('http://127.0.0.1:19581');await p.getByLabel('Username',{exact:true}).fill('browser-test');await p.getByLabel('Password',{exact:true}).fill(process.env.BROWSER_TEST_PASSWORD);await p.getByRole('button',{name:'Sign in',exact:true}).click();await p.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Topology',exact:true}).click();
  const card=p.locator('.canvas-inline-card');
  const rules=async node=>{const g=p.locator(`.sankey-card[data-node-id="${node}"]`);await g.click();await g.press('Enter');await card.waitFor();await card.getByRole('button',{name:'Source rules',exact:true}).click();await card.locator('.studio-group-rules').waitFor();};
@@ -42,6 +42,7 @@ try{
  // DHCP: own rules for one server copy the policy with a server filter and a lower priority.
  await rules('source:access-dhcp');
  assert.match(await card.getByLabel('Source policy',{exact:true}).locator('option:checked').innerText(),/DHCP clients/);
+ await card.getByText('Observed in the last discovery: site-a, site-b.',{exact:true}).waitFor();assert.deepEqual(await card.locator('#studio-dhcp-servers option').evaluateAll(o=>o.map(x=>x.value)),['site-a','site-b']);assert.equal(await card.getByLabel('DHCP server name',{exact:true}).getAttribute('list'),'studio-dhcp-servers');
  await card.getByRole('button',{name:'Add own rules',exact:true}).click();await card.getByText('Enter the exact DHCP server name.',{exact:true}).waitFor();
  await card.getByLabel('DHCP server name',{exact:true}).fill('site-a');await card.getByRole('button',{name:'Add own rules',exact:true}).click();
  await card.getByText('Own rules added for site-a. Preview or save the configuration.',{exact:true}).waitFor();

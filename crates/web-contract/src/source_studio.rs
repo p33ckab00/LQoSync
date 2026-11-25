@@ -126,6 +126,10 @@ pub struct RouterSourceConfig {
     pub policies: Vec<SourcePolicyDraft>,
     pub snapshots: Vec<SnapshotRef>,
     pub wan_candidates: Vec<WanEvidence>,
+    /// DHCP server names of the newest snapshot that read the server table. A hint only:
+    /// a partial read lists the observed names. Older services and empty lists omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhcp_servers: Vec<String>,
 }
 
 /// The service cache `source-studio.json`: one `RouterSourceConfig` for each configured router.

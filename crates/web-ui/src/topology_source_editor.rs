@@ -283,6 +283,8 @@ pub(crate) fn GroupRules(
     caps: StudioCapabilities,
     data: RwSignal<Option<TopologySummary>>,
     kind: SourceKind,
+    /// Observed DHCP server names: suggestions only, because a partial read can miss a name.
+    servers: Signal<Vec<String>>,
 ) -> impl IntoView {
     let limit = caps.limits.policies_per_router as usize;
     let server = RwSignal::new(String::new());
@@ -305,7 +307,9 @@ pub(crate) fn GroupRules(
       {(kind==SourceKind::Dhcp).then(||view!{
         <fieldset class="studio-own-rules"><legend>"Own rules for this server"</legend>
           <p class="field-help">"Copies this policy for one DHCP server, with a lower priority number. Then set its parent and capacity."</p>
-          <label>"DHCP server name"<input aria-label="DHCP server name" autocomplete="off" prop:value=move||server.get() on:input=move|ev|{server.set(event_target_value(&ev));message.set(String::new());}/></label>
+          <datalist id="studio-dhcp-servers">{move||servers.get().into_iter().map(|n|view!{<option value=n/>}).collect_view()}</datalist>
+          <Show when=move||!servers.with(Vec::is_empty)><p class="field-help">{move||format!("Observed in the last discovery: {}.",servers.get().join(", "))}</p></Show>
+          <label>"DHCP server name"<input aria-label="DHCP server name" list="studio-dhcp-servers" autocomplete="off" prop:value=move||server.get() on:input=move|ev|{server.set(event_target_value(&ev));message.set(String::new());}/></label>
           <button type="button" class="quiet" on:click=move|_|{
             let mut result=Err("Select a DHCP policy first.");
             draft.update(|d|if let Some(d)=d{result=crate::topology_group_model::split_for_server(d,&server.get_untracked(),limit);});

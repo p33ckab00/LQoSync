@@ -9,6 +9,19 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T09:53:59+08:00 (Asia/Manila) — Studio Phase 2 gap 1: DHCP server names
+
+- Last agent: Claude Code. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `8d4f16c`.
+- Owner go: Phase 2 backend gaps (2026-11-25). Gap 1 done in the commit that contains this entry.
+- Contract: `RouterSourceConfig.dhcp_servers` (optional, omitted when empty). Contract version stays 1.
+- Service: names from the newest unexpired snapshot that read `dhcp_servers`. The store keeps two snapshots.
+- UI: the DHCP group card suggests the names (`datalist`). Free text stays: a partial read can miss a name.
+- Checks: full workspace tests passed (34 groups, zero failed). Workspace and Wasm Clippy, format passed.
+  `studio-group-card-check` passed with the suggestion list.
+- Gaps 2 to 4 need an owner decision: see `docs/superpowers/specs/2026-11-25-studio-phase2-v1-gaps.md`.
+  Preflight requires the global `[speed]` rate order, so a per-policy order is an engine change.
+- No production service, router, or deploy change. No push.
+
 ## 2026-11-25T09:17:12+08:00 (Asia/Manila) — Topology Studio C5 complete
 
 - Last agent: Claude Code. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `54dbe1b`.
