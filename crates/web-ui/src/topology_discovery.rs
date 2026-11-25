@@ -25,6 +25,8 @@ pub(crate) fn DiscoveryTray(
 ) -> impl IntoView {
     let memory = expect_context::<crate::topology_studio::StudioMemory>().0;
     let message = RwSignal::new(String::new());
+    // The interface whose unpin waits for a confirmation, and its card count below the WAN.
+    let confirm = RwSignal::new(None::<(String, usize)>);
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let end = alive.clone();
     on_cleanup(move || {
@@ -177,10 +179,26 @@ pub(crate) fn DiscoveryTray(
             <div><strong>{w.with_value(|w|w.interface.clone())}</strong><span class="canvas-chip">{if pinned{"Pinned"}else{"Unpinned"}}</span>
             <p class="field-help">{w.with_value(|w|format!("{} · {}",crate::topology_studio_model::key(&w.interface_state),crate::topology_studio_model::key(&w.read_state)))}</p>
             {w.with_value(|w|w.routes.iter().map(|r|view!{<p class="field-help">{format!("{} · {} · {}",r.routing_table,if r.active{"active"}else{"inactive"},r.gateway.as_deref().unwrap_or("Gateway unavailable"))}</p>}).collect_view())}</div>
-            <Show when=supported><button type="button" class="canvas-tool" aria-label=w.with_value(|w|format!("{} {}",if pinned{"Unpin"}else{"Pin"},w.interface)) title=move||if pinned&&used(){"Open WAN settings to unpin a saved WAN"}else if pinned{"Unpin WAN interface"}else{"Pin WAN interface"} aria-pressed=pinned.to_string() disabled=move||!ready()||pending().is_some()||(pinned&&used()) on:click=move|_|decide.run((w.with_value(|w|w.interface.clone()),if pinned{WanCandidateDecision::Clear}else{WanCandidateDecision::Pin}))>
+            <Show when=supported><button type="button" class="canvas-tool" aria-label=w.with_value(|w|format!("{} {}",if pinned{"Unpin"}else{"Pin"},w.interface)) title=if pinned{"Unpin WAN interface"}else{"Pin WAN interface"} aria-pressed=pinned.to_string() disabled=move||!ready()||pending().is_some() on:click=move|_|{
+              let interface=w.with_value(|w|w.interface.clone());
+              if !pinned {return decide.run((interface,WanCandidateDecision::Pin));}
+              match data.with(|d|d.as_ref().and_then(|s|crate::topology_discovery_model::wan_children(s,&id.get_value(),&interface))){
+                Some(n) if n>0=>confirm.set(Some((interface,n))),
+                _=>decide.run((interface,WanCandidateDecision::Clear)),
+              }
+            }>
               <svg viewBox="0 0 24 24" fill=if pinned{"currentColor"}else{"none"} stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m16 3 5 5-4 2-3 6-3-3-7 7 7-7-3-3 6-3z"/></svg>
             </button>
             <button type="button" class="canvas-tool" aria-label=w.with_value(|w|format!("Ignore {}",w.interface)) title="Ignore WAN interface" disabled=move||!ready()||pending().is_some()||used() on:click=move|_|decide.run((w.with_value(|w|w.interface.clone()),WanCandidateDecision::Ignore))>{crate::topology_canvas::icon("M3 3l18 18M10 5h2c6 0 10 7 10 7a18 18 0 0 1-5 5M6 6a18 18 0 0 0-4 6s4 7 10 7h2")}</button></Show>
+            {move||confirm.get().filter(|(i,_)|w.with_value(|w|w.interface==*i)).map(|(interface,n)|view!{
+              <div class="studio-wan-confirm" role="group" aria-label=format!("Confirm unpin of {interface}")>
+                <p role="alert">{format!("{interface} has a saved WAN card with {n} card{} below it. Unpin clears only the classification. The WAN card and the cards below it stay.",if n==1{""}else{"s"})}</p>
+                <div class="form-actions">
+                  <button type="button" class="quiet" on:click=move|_|confirm.set(None)>"Keep pin"</button>
+                  <button type="button" class="primary" disabled=move||!ready()||pending().is_some() on:click={let interface=interface.clone();move|_|{confirm.set(None);decide.run((interface.clone(),WanCandidateDecision::Clear));}}>"Unpin"</button>
+                </div>
+              </div>
+            })}
           </div>}
         }).collect_view()})}
         <Show when=move||config.with(|c|c.as_ref().is_some_and(|c|c.wan_candidates.iter().all(|w|w.decision==Some(WanCandidateDecision::Ignore))))><p>"No visible WAN evidence. Discover WAN sources to refresh it."</p></Show>

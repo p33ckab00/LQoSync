@@ -62,18 +62,83 @@ pub(crate) fn draft_wans(c: &RouterSourceConfig, s: &TopologySummary) -> Vec<Str
     c.wan_candidates
         .iter()
         .filter(|w| w.decision == Some(WanCandidateDecision::Pin))
-        .filter(|w| {
-            !s.sources.iter().any(|source| {
-                source.kind == "wan"
-                    && source.router_id.as_deref() == Some(&c.router_id)
-                    && source.endpoint.as_deref() == Some(&w.interface)
-                    && s.nodes
-                        .iter()
-                        .any(|n| n.kind == "wan" && n.source_id.as_deref() == Some(&source.id))
-            })
-        })
+        .filter(|w| wan_node(s, &c.router_id, &w.interface).is_none())
         .map(|w| w.interface.clone())
         .collect()
+}
+/// The saved WAN node of one router interface.
+pub(crate) fn wan_node<'a>(
+    s: &'a TopologySummary,
+    router: &str,
+    interface: &str,
+) -> Option<&'a str> {
+    s.sources
+        .iter()
+        .filter(|source| {
+            source.kind == "wan"
+                && source.router_id.as_deref() == Some(router)
+                && source.endpoint.as_deref() == Some(interface)
+        })
+        .find_map(|source| {
+            s.nodes
+                .iter()
+                .find(|n| n.kind == "wan" && n.source_id.as_deref() == Some(&source.id))
+                .map(|n| n.id.as_str())
+        })
+}
+/// All cards below the saved WAN node of one interface, or `None` without a WAN node.
+pub(crate) fn wan_children(s: &TopologySummary, router: &str, interface: &str) -> Option<usize> {
+    let root = wan_node(s, router, interface)?;
+    let mut below = std::collections::BTreeSet::from([root]);
+    // A cycle or a lost parent cannot loop: each pass must add a node.
+    while let Some(n) = s.nodes.iter().find(|n| {
+        !below.contains(n.id.as_str()) && n.parent.as_deref().is_some_and(|p| below.contains(p))
+    }) {
+        below.insert(&n.id);
+    }
+    Some(below.len() - 1)
+}
+/// `wan.create` accepts only an interface from the last WAN read of the service.
+pub(crate) fn in_last_read(s: &TopologySummary, router: &str, interface: &str) -> bool {
+    s.wan_candidates
+        .iter()
+        .any(|r| r.router_id == router && r.candidates.iter().any(|c| c.name == interface))
+}
+/// The `wan.create` edit of a WAN card. Empty factors inherit the topology default.
+pub(crate) fn wan_create(
+    router: &str,
+    interface: &str,
+    d: &crate::topology_model::Draft,
+    factor: &[String; 2],
+) -> Result<web_contract::topology::BuilderEdit, &'static str> {
+    use web_contract::topology::BuilderEdit;
+    let change =
+        crate::topology_model::Change::CreateWan(router.into(), String::new(), interface.into());
+    let factor_percent = match factor.each_ref().map(|f| f.trim()) {
+        ["", ""] => None,
+        [down, up] => match (down.parse::<u64>(), up.parse::<u64>()) {
+            (Ok(down), Ok(up)) if down > 0 && up > 0 => Some([down, up]),
+            _ => return Err("Enter both factors as whole percents above 0, or leave both empty."),
+        },
+    };
+    match crate::topology_model::build_edit(&change, d)? {
+        BuilderEdit::WanCreate {
+            router_id,
+            endpoint_ref,
+            name,
+            down_mbps,
+            up_mbps,
+            ..
+        } => Ok(BuilderEdit::WanCreate {
+            router_id,
+            endpoint_ref,
+            name,
+            down_mbps,
+            up_mbps,
+            factor_percent,
+        }),
+        _ => Err("The WAN card makes only a WAN."),
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -188,5 +253,98 @@ mod tests {
         assert_eq!(draft_wans(&c, &s), vec!["pppoe-out3", "pppoe-out4"]);
         c.wan_candidates[0].decision = Some(WanCandidateDecision::Ignore);
         assert_eq!(draft_wans(&c, &s), vec!["pppoe-out4"]);
+    }
+    fn summary() -> TopologySummary {
+        let node = |id: &str, parent: Option<&str>, kind: &str, source: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "parent": parent, "kind": kind, "source_id": source,
+                "capacity": {"mode": "automatic"}, "alias": false, "active": true,
+            }))
+            .unwrap()
+        };
+        TopologySummary {
+            sources: vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "s1", "name": "pppoe-out3", "kind": "wan",
+                    "router_id": "r1", "endpoint": "pppoe-out3",
+                }))
+                .unwrap(),
+            ],
+            nodes: vec![
+                node("wan", None, "wan", Some("s1")),
+                node("router", Some("wan"), "intermediate", None),
+                node("group", Some("router"), "group", None),
+                node("other", None, "wan", None),
+                node("a", Some("b"), "group", None),
+                node("b", Some("a"), "group", None),
+            ],
+            ..TopologySummary::default()
+        }
+    }
+    #[test]
+    fn unpin_counts_every_card_below_the_saved_wan() {
+        let s = summary();
+        assert_eq!(wan_node(&s, "r1", "pppoe-out3"), Some("wan"));
+        assert_eq!(wan_children(&s, "r1", "pppoe-out3"), Some(2));
+        assert_eq!(wan_children(&s, "r2", "pppoe-out3"), None, "another router");
+        assert_eq!(
+            wan_children(&s, "r1", "ether7"),
+            None,
+            "a pin without a node"
+        );
+    }
+    #[test]
+    fn a_wan_card_builds_wan_create_with_an_optional_factor() {
+        use web_contract::topology::BuilderEdit;
+        let mut d = crate::topology_model::Draft {
+            name: "Fiber 1".into(),
+            mode: "fixed".into(),
+            down: "500".into(),
+            up: "100".into(),
+            ..Default::default()
+        };
+        let none = [String::new(), String::new()];
+        assert_eq!(
+            wan_create("r1", "pppoe-out3", &d, &none),
+            Ok(BuilderEdit::WanCreate {
+                router_id: "r1".into(),
+                endpoint_ref: "pppoe-out3".into(),
+                name: "Fiber 1".into(),
+                down_mbps: 500,
+                up_mbps: 100,
+                factor_percent: None,
+            })
+        );
+        let factor = ["90".to_string(), "80".to_string()];
+        assert!(matches!(
+            wan_create("r1", "pppoe-out3", &d, &factor),
+            Ok(BuilderEdit::WanCreate {
+                factor_percent: Some([90, 80]),
+                ..
+            })
+        ));
+        assert!(wan_create("r1", "pppoe-out3", &d, &["90".into(), String::new()]).is_err());
+        assert!(wan_create("r1", "pppoe-out3", &d, &["0".into(), "80".into()]).is_err());
+        d.down.clear();
+        assert!(
+            wan_create("r1", "pppoe-out3", &d, &none).is_err(),
+            "capacity is required"
+        );
+    }
+    #[test]
+    fn only_an_interface_of_the_last_read_skips_a_new_read() {
+        let mut s = summary();
+        assert!(!in_last_read(&s, "r1", "pppoe-out3"));
+        s.wan_candidates = vec![
+            serde_json::from_value(serde_json::json!({
+                "router_id": "r1", "name": "Access-01", "state": "ok", "error": null,
+                "candidates": [{"name": "pppoe-out3", "kind": "pppoe-out", "running": true,
+                  "disabled": false, "suggested": true, "used_by": []}],
+            }))
+            .unwrap(),
+        ];
+        assert!(in_last_read(&s, "r1", "pppoe-out3"));
+        assert!(!in_last_read(&s, "r2", "pppoe-out3"));
+        assert!(!in_last_read(&s, "r1", "ether7"));
     }
 }

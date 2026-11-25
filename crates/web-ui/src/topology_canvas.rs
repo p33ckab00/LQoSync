@@ -4,7 +4,7 @@
 use crate::canvas_layout::{clamp_zoom, fit};
 use crate::topology::{Evidence, now};
 use crate::topology_canvas_model::*;
-use crate::topology_forms::{blocked, new_key, post, settle, structural_blocked};
+use crate::topology_forms::{blocked, new_key, post, run_read, settle, structural_blocked};
 use crate::topology_model::*;
 use leptos::prelude::*;
 use std::collections::{HashMap, VecDeque};
@@ -789,6 +789,83 @@ pub(crate) fn Canvas(
     // Inventory actions from the router reads.
     let read_action = RwSignal::new(None::<Change>);
     let wan_form = RwSignal::new(None::<(Change, Draft, String)>);
+    let wan_factor = RwSignal::new([String::new(), String::new()]);
+    // A WAN card keeps its draft across close; another interface starts a new draft.
+    let open_wan = move |router_id: String, router: String, iface: String, at: [f64; 2]| {
+        let change = Change::CreateWan(router_id.clone(), router, iface.clone());
+        if wan_form.with_untracked(|w| w.as_ref().is_none_or(|(c, _, _)| *c != change)) {
+            wan_form.set(Some((
+                change.clone(),
+                Draft {
+                    mode: "fixed".into(),
+                    ..Draft::of(&change)
+                },
+                String::new(),
+            )));
+            wan_factor.set([String::new(), String::new()]);
+        }
+        open_editor(CanvasEditor::Wan(router_id, iface), at);
+    };
+    let wan_error = move |e: String| {
+        wan_form.update(|w| {
+            if let Some((_, _, err)) = w {
+                *err = e;
+            }
+        })
+    };
+    // `wan.create` accepts only an interface of the last WAN read, so a pin reads its router first.
+    let save_wan = move || {
+        let Some((Change::CreateWan(router_id, _, iface), d, _)) = wan_form.get_untracked() else {
+            return;
+        };
+        let edit = match crate::topology_discovery_model::wan_create(
+            &router_id,
+            &iface,
+            &d,
+            &wan_factor.get_untracked(),
+        ) {
+            Ok(edit) => edit,
+            Err(e) => return wan_error(e.into()),
+        };
+        if locked() || router_busy.get_untracked() {
+            return;
+        }
+        let fresh = data.with_untracked(|s| {
+            s.as_ref().is_some_and(|s| {
+                crate::topology_discovery_model::in_last_read(s, &router_id, &iface)
+            })
+        });
+        wan_error(String::new());
+        router_busy.set(true);
+        leptos::task::spawn_local(async move {
+            if !fresh {
+                status.set(format!("Reading the WAN interfaces of {iface}'s router…"));
+                let found = match run_read(session, ReadJob::Wan, vec![router_id.clone()]).await {
+                    Ok(op) => op.discovery.is_some_and(|d| {
+                        d.routers.iter().any(|r| {
+                            r.router_id == router_id && r.candidates.iter().any(|c| c.name == iface)
+                        })
+                    }),
+                    Err(e) => {
+                        router_busy.set(false);
+                        status.set(String::new());
+                        return wan_error(format!("WAN read failed: {e}"));
+                    }
+                };
+                if !found {
+                    router_busy.set(false);
+                    status.set(String::new());
+                    return wan_error(format!(
+                        "The WAN read did not find {iface} on this router. Discover it again."
+                    ));
+                }
+            }
+            router_busy.set(false);
+            submit(edit);
+            wan_form.set(None);
+            close();
+        });
+    };
     // The one-time routing adoption is a reviewed change in the house change dialog.
     let adopt = RwSignal::new(None::<Change>);
     let confirm_rebalance = RwSignal::new(false);
@@ -807,15 +884,11 @@ pub(crate) fn Canvas(
             on:pointerdown=move|ev: web_sys::PointerEvent|{
               ev.stop_propagation();
               status.set(format!("Save a capacity for {} first, then connect it.",if2));
-              read_action.set(Some(Change::CreateWan(r2.clone(),rn2.clone(),if2.clone())));
-              open(Panel::Inventory);
+              open_wan(r2.clone(),rn2.clone(),if2.clone(),pos());
             }>"+"</button>
           <button type="button" class="canvas-candidate" data-kind="wan" aria-label=label disabled=locked
             style:left=move||format!("{}px",pos()[0]) style:top=move||format!("{}px",pos()[1])
-            on:click=move|_|{
-              read_action.set(Some(Change::CreateWan(router_id.clone(),router.clone(),iface.clone())));
-              open(Panel::Inventory);
-            }>
+            on:click=move|_|open_wan(router_id.clone(),router.clone(),iface.clone(),pos())>
             <span class="canvas-node-top"><span class="canvas-node-kind">"WAN"</span><span class="canvas-chip" data-tone="muted">"Not configured"</span></span>
             <strong>{name}</strong>
             <span class="canvas-node-meta"><span>{place}</span></span>
@@ -1206,11 +1279,14 @@ pub(crate) fn Canvas(
     };
     let wan_field = move |f: fn(&mut Draft) -> &mut String, v: String| {
         wan_form.update(|w| {
-            if let Some((_, d, _)) = w {
+            if let Some((_, d, err)) = w {
                 *f(d) = v;
+                err.clear();
             }
         })
     };
+    // Only another interface rebuilds the WAN card; typing keeps its fields and focus.
+    let wan_change = Memo::new(move |_| wan_form.with(|w| w.as_ref().map(|(c, _, _)| c.clone())));
 
     view! {
       <section class="canvas-shell" aria-label="Topology canvas workspace"
@@ -1407,6 +1483,8 @@ pub(crate) fn Canvas(
                   let router=router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||id.clone());
                   view!{<section class="canvas-draft-wan" role="group" aria-label=format!("Draft WAN {interface} on {router}") data-router=id style:left=format!("{}px",p[0]) style:top=format!("{}px",p[1])>
                     <span class="canvas-node-kind">{format!("Draft WAN · {router}")}</span><strong>{interface.clone()}</strong><small>"Pinned · capacity not configured"</small>
+                    <button type="button" class="canvas-tool" aria-label=format!("WAN settings for {interface}") title="WAN settings" disabled=locked
+                      on:click={let (id,router,interface)=(id.clone(),router.clone(),interface.clone());move|_|open_wan(id.clone(),router.clone(),interface.clone(),p)}>{icon(ICON_SETTINGS)}</button>
                   </section>}
                 }).collect_view()}
                 <For each=move||router_points.get() key=|p|p.0.clone() children=move|(id,_)|{
@@ -1447,10 +1525,11 @@ pub(crate) fn Canvas(
                     }>
                     <header><h2 id="canvas-inline-title">{move||match inline_card.get(){
                         Some(CanvasEditor::AddRouter)=>"Add router".into(),
+                        Some(CanvasEditor::Wan(_,iface))=>format!("New WAN · {iface}"),
                         Some(CanvasEditor::Router(id))=>router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||"Router saved".into()),
                         _=>selected_node().map(|n|n.name).unwrap_or_else(||"Card settings".into()),
                       }}</h2>
-                      <span class="canvas-chip">{move||match inline_card.get(){Some(CanvasEditor::AddRouter)=>"Local draft",Some(CanvasEditor::Router(id)) if router_workspace.ctx.inventory.with(|i|i.as_ref().is_some_and(|i|i.routers.iter().any(|r|r.id==id&&!r.enabled)))=>"Disabled",_=>"Editing"}}</span>
+                      <span class="canvas-chip">{move||match inline_card.get(){Some(CanvasEditor::AddRouter|CanvasEditor::Wan(..))=>"Local draft",Some(CanvasEditor::Router(id)) if router_workspace.ctx.inventory.with(|i|i.as_ref().is_some_and(|i|i.routers.iter().any(|r|r.id==id&&!r.enabled)))=>"Disabled",_=>"Editing"}}</span>
                     </header>
                     <Show when={move||zoom.get()<0.6}>
                       <button type="button" class="canvas-tool" aria-label="Zoom to edit" title="Zoom to edit" on:click=move|_|{edit_camera();focus_editor();}>{icon(ICON_ACTUAL)}</button>
@@ -1461,6 +1540,24 @@ pub(crate) fn Canvas(
                           draft_test=router_workspace.caps.with_untracked(|c|c.as_ref().is_some_and(|c|c.features.contains(&web_contract::source_studio::StudioFeature::DraftTest)))
                           on_closed=Callback::new(move|()|close()) on_added=Callback::new(move|id:String|{router_busy.set(false);inline_card.set(Some(CanvasEditor::Router(id)));focus_editor();})/>
                       </leptos::context::Provider></div>}.into_any(),
+                      Some(CanvasEditor::Wan(..))=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
+                        {move||wan_change.get().map(|change|{
+                          let (router,iface)=match &change{Change::CreateWan(_,router,iface)=>(router.clone(),iface.clone()),_=>Default::default()};
+                          let draft=wan_form.with_untracked(|w|w.as_ref().map(|(_,d,_)|d.clone())).unwrap_or_default();
+                          let [down_factor,up_factor]=wan_factor.get_untracked();
+                          view!{<form class="router-form canvas-wan-form" novalidate on:submit=move|ev|{ev.prevent_default();save_wan();}>
+                            <p class="field-help">{format!("{router} · {iface}. Pinned interface. The service makes the WAN node.")}</p>
+                            <label>"Name"<input autocomplete="off" prop:value=draft.name.clone() on:input=move|ev|wan_field(|d|&mut d.name,event_target_value(&ev))/></label>
+                            <label>"Download Mbps"<input inputmode="numeric" autocomplete="off" prop:value=draft.down.clone() on:input=move|ev|wan_field(|d|&mut d.down,event_target_value(&ev))/></label>
+                            <label>"Upload Mbps"<input inputmode="numeric" autocomplete="off" prop:value=draft.up.clone() on:input=move|ev|wan_field(|d|&mut d.up,event_target_value(&ev))/></label>
+                            <label>"Download factor %"<input inputmode="numeric" autocomplete="off" prop:value=down_factor on:input=move|ev|{wan_factor.update(|f|f[0]=event_target_value(&ev));wan_error(String::new());}/></label>
+                            <label>"Upload factor %"<input inputmode="numeric" autocomplete="off" prop:value=up_factor on:input=move|ev|{wan_factor.update(|f|f[1]=event_target_value(&ev));wan_error(String::new());}/></label>
+                            <p class="field-help">"Leave both factors empty to use the topology default. Set the location on the saved WAN card."</p>
+                            {move||wan_form.with(|w|w.as_ref().map(|(_,_,e)|e.clone())).filter(|e|!e.is_empty()).map(|e|view!{<p class="field-error" role="alert">{e}</p>})}
+                            <div class="form-actions"><button type="submit" class="primary" disabled=move||locked()||router_busy.get()>{move||if router_busy.get(){"Reading WAN…"}else{"Add WAN"}}</button></div>
+                          </form>}
+                        })}
+                      </div></Show>}.into_any(),
                       Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())

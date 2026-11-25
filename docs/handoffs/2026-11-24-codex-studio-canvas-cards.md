@@ -292,3 +292,37 @@ classified router/interface. PASS: 120 UI tests, both Clippy runs, format, and
 No new backend contract is required for C3. The Phase 2 unpin rule remains a separate owner decision.
 No backend, contract, fixture source, router, or production service changed.
 No push or deploy occurred.
+
+## C4 return packet
+
+Status: C4 complete. C5–C7 remain unfinished.
+Timestamp: 2026-11-25T08:51:19+08:00 (Asia/Manila). Last agent: Claude Code (Codex stopped after C3).
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `ab943f1`.
+Head: the C4 commit that adds this packet.
+Resolve its hash with `git log --format=%H --grep='create WANs from canvas cards' -1`.
+
+A draft WAN card and an old candidate tile open an inline WAN card (`CanvasEditor::Wan`).
+Fields: name, download and upload Mbps, download and upload factor percent.
+The service accepts `wan.create` only for an interface of its last WAN read (`wan.discover`).
+A Studio pin does not add the interface to that read. The card runs `ReadJob::Wan` for its
+router when the interface is missing, then sends `wan.create` through the current edit queue.
+The solid WAN card replaces the draft. The current node editor edits capacity and location.
+Unpin of a saved WAN with cards below it shows the count and asks first.
+The service clears only the classification. The WAN node and its children stay.
+
+Owned files:
+
+- `crates/web-ui/src/topology_canvas.rs`, `topology_canvas_model.rs`.
+- `crates/web-ui/src/topology_discovery.rs`, `topology_discovery_model.rs`.
+- `crates/web-ui/style.css`.
+- `tools/frontend/studio-wan-card-check.cjs` (new) and `topology-canvas-check.cjs`.
+- The C4 plan, evidence, this packet, and project notes.
+
+Checks: see `docs/frontend/evidence/topology-studio-canvas-cards/c4/README.md`.
+All PASS: 123 UI tests, both Clippy runs, format, whitespace, both builds, 15 browser checks.
+
+Remaining gaps: C5–C7, owner screenshot review, and real service integration.
+Not done in C4: a factor editor for a saved WAN (the node editor keeps the saved factor).
+Phase 2 backend: none new. The unpin rule stays a separate owner decision.
+No backend, contract, fixture source, router, or production service changed.
+No push or deploy occurred.

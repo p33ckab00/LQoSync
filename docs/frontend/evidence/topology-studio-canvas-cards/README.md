@@ -54,3 +54,4 @@ C1 evidence: [inline router registration](c1/README.md).
 C2 router settings evidence: [C2 results and screenshots](c2/README.md).
 
 C3 evidence: [discovery, WAN classification, and recovery](c3/README.md).
+C4 evidence: [WAN card settings and unpin confirmation](c4/README.md).

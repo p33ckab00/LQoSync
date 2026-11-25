@@ -9,6 +9,21 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T08:51:19+08:00 (Asia/Manila) — Topology Studio C4 complete
+
+- Last agent: Claude Code. Codex stopped after C3 and cannot return. Claude Code owns C4–C7 now.
+- Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `ab943f1`.
+- Head: the commit that contains this entry, `feat(web): create WANs from canvas cards`.
+- A draft WAN card and an old candidate tile open an inline WAN card: name, capacity, factor.
+- Save reads the WANs of the router when the interface is not in the last WAN read. Then it sends `wan.create`.
+- The service accepts `wan.create` only for an interface of its last WAN read. A Studio pin does not add one.
+- Saved WAN cards keep the current node editor for name, capacity, and location.
+- Unpin of a saved WAN with cards below it asks first and shows the count. Unpin clears only the classification.
+- Checks: 123 UI tests, native/Wasm Clippy, format, whitespace. Both builds and 15 browser checks passed.
+- Log: `/tmp/lqosync-checks.9k6iSA/`. Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c4/`.
+- No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.
+- Next: C5, source group cards (profile-first). Then C6 (action bar, dialog removal) and C7 (owner review).
+
 ## 2026-11-25T06:37:33+08:00 (Asia/Manila) — Topology Studio C3 final review
 
 - Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `46f8718`.

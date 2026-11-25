@@ -7,6 +7,8 @@ pub(crate) enum CanvasEditor {
     Node(String),
     AddRouter,
     Router(String),
+    /// A WAN card that is not a node yet: router ID and interface.
+    Wan(String, String),
 }
 
 impl CanvasEditor {
@@ -1052,6 +1054,10 @@ mod tests {
         assert_eq!(CanvasEditor::Node("n1".into()).node_id(), Some("n1"));
         assert_eq!(CanvasEditor::AddRouter.node_id(), None);
         assert_eq!(CanvasEditor::Router("r1".into()).node_id(), None);
+        assert_eq!(
+            CanvasEditor::Wan("r1".into(), "ether1".into()).node_id(),
+            None
+        );
     }
 
     #[test]

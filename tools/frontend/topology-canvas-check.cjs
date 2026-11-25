@@ -288,9 +288,9 @@ const fs=require('node:fs');
     // A default-route interface without a WAN node is a "not configured" card; it opens the WAN form.
     const candidate=canvas.getByRole('button',{name:/^pppoe-out3 on Core-01, WAN, not configured/});
     await candidate.click();
-    const wanInv=page.getByRole('dialog',{name:'Router inventory'});await wanInv.waitFor();
-    await wanInv.getByRole('heading',{name:'New WAN · pppoe-out3 on Core-01'}).waitFor();
-    await page.keyboard.press('Escape');await wanInv.waitFor({state:'hidden'});
+    const wanCard=page.locator('.canvas-inline-card');await wanCard.getByRole('heading',{name:'New WAN · pppoe-out3'}).waitFor();
+    assert.equal(await page.locator('dialog[open]').count(),0,'the WAN card opens inline');
+    await page.keyboard.press('Escape');await wanCard.waitFor({state:'detached'});
     // Add link from: the card settings add a second WAN parent (the old connector drag).
     await dhcp.click();await page.keyboard.press('Enter');await dhcpDialog.waitFor();
     await dhcpDialog.getByLabel('Add link from').selectOption({label:'WAN North'});
