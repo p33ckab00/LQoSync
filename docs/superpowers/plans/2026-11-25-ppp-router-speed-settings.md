@@ -1,5 +1,9 @@
 # PPP speed settings per router and per profile — Implementation Plan
 
+> **Status: ON HOLD (owner, 2026-11-25).** Do not start a task. The owner resumes this plan next week
+> (week of 2026-11-30), after the Topology Studio UI/UX research. Read the latest `brain/HANDOFF.md` entry first.
+> No code from this plan exists. Base when written: `lqosync3` `d076f1a`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A router has its own PPP rate order and capacity factors, and a PPP profile can have its own factors. The Topology Studio edits them from the group card.

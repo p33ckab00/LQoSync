@@ -1,6 +1,6 @@
 # Topology Studio Phase 2: service v1 gaps
 
-Status: gap 1 done. Gaps 2 to 4 need an owner decision.
+Status: gap 1 done. Gaps 2 and 3 have a plan that is ON HOLD until next week (owner, 2026-11-25). Gap 4 has no plan.
 Written by: Claude Code, 2026-11-25 (Asia/Manila). Base: `lqosync3` `8d4f16c`.
 
 ## Context

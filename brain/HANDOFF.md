@@ -9,6 +9,19 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T10:15:44+08:00 (Asia/Manila) — PPP speed settings plan ON HOLD
+
+- Last agent: Claude Code. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Head before this entry: `d076f1a`.
+- Owner: hold Phase 2 gaps 2 and 3. Resume next week (week of 2026-11-30). Do not start a task before that.
+- Plan: `docs/superpowers/plans/2026-11-25-ppp-router-speed-settings.md` (7 tasks, no code yet).
+- Design: `docs/superpowers/specs/2026-11-25-studio-phase2-v1-gaps.md`. The router config stays the single
+  source of truth for the PPP order and factors, because the host runs the legacy writer.
+- Owner decisions on record: gap 2 = an order for each router (option B); gap 3 = full per-profile capacity.
+  Gap 4 (plan binding) has no plan. The execution method (subagent-driven or native) is not chosen yet.
+- Done before the hold: gap 1 `8be7f02` (DHCP server names), fix `8772461` (policy parent applies to new groups).
+- Next work: Topology Studio UI/UX research, audit, and brainstorm before the legacy-writer cutover.
+- No push or deploy.
+
 ## 2026-11-25T09:53:59+08:00 (Asia/Manila) — Studio Phase 2 gap 1: DHCP server names
 
 - Last agent: Claude Code. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `8d4f16c`.
