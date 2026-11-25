@@ -60,3 +60,19 @@ Large change: engine, preflight, legacy writer parity, and migration tests. It d
 Owner decisions (2026-11-25): gap 2 uses option B (an order for each router).
 Gap 3 was approved on the first description. That description was wrong. It waits for a new decision.
 Gap 2 needs its own plan before code: engine, preflight, legacy writer, and migration.
+
+## Design for gaps 2 and 3 (2026-11-25)
+
+Facts:
+
+- The host runs the legacy writer. It reads the PPP order (`[speed] pppoe_sources`) and the
+  PPP factor (`bandwidth_defaults.pppoe_aggregate_factor`) from the config.
+- DHCP already has an order and factors for each server in the router config.
+- Preflight parity compares the registry with the config. It gates the legacy adoption and the status.
+
+Decision: the router config stays the single source of truth. New optional `[routers.pppoe]`
+keys hold the router order, the router factors, and the factors of each profile.
+The legacy writer, preflight, the policy draft, and the Studio evaluator read the same keys.
+The Studio save writes them with its router edit, before `router.sources_set`.
+
+Plan: `docs/superpowers/plans/2026-11-25-ppp-router-speed-settings.md`.
