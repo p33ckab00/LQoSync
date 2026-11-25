@@ -8,6 +8,9 @@ pub(crate) struct RouterWorkspace {
     pub ctx: Ctx,
     pub caps: RwSignal<Option<StudioCapabilities>>,
     pub error: RwSignal<String>,
+    pub evidence: RwSignal<
+        std::collections::BTreeMap<String, web_contract::source_studio::RouterSourceConfig>,
+    >,
 }
 
 pub(crate) fn workspace(session: RwSignal<Option<Principal>>) -> RouterWorkspace {
@@ -19,6 +22,7 @@ pub(crate) fn workspace(session: RwSignal<Option<Principal>>) -> RouterWorkspace
     };
     let caps = RwSignal::new(None);
     let error = RwSignal::new(String::new());
+    let evidence = RwSignal::new(std::collections::BTreeMap::new());
     let generation = StoredValue::new(0_u64);
     let previous_actor = StoredValue::new(None::<(String, String)>);
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -31,6 +35,7 @@ pub(crate) fn workspace(session: RwSignal<Option<Principal>>) -> RouterWorkspace
             ctx.inventory.set(None);
             ctx.saved.set(None);
             caps.set(None);
+            evidence.update(|m| m.clear());
             previous_actor.set_value(actor.clone());
         }
         generation.update_value(|n| *n = n.wrapping_add(1));
@@ -58,14 +63,66 @@ pub(crate) fn workspace(session: RwSignal<Option<Principal>>) -> RouterWorkspace
             );
             match inventory {
                 Ok(value) => {
+                    let ids = value
+                        .routers
+                        .iter()
+                        .map(|r| r.id.clone())
+                        .collect::<Vec<_>>();
                     ctx.inventory.set(Some(value));
                     error.set(String::new());
+                    if caps.get_untracked().is_some() {
+                        for id in ids {
+                            let answer = crate::topology_studio_api::get::<
+                                web_contract::source_studio::RouterSourceConfig,
+                            >(
+                                session,
+                                &format!(
+                                    "/api/v1/routers/{}/source-config",
+                                    crate::topology_studio_api::encoded(&id)
+                                ),
+                            )
+                            .await;
+                            if !alive.load(std::sync::atomic::Ordering::Relaxed)
+                                || generation.get_value() != seq
+                                || actor != session.get_untracked().map(|p| (p.username, p.csrf))
+                            {
+                                return;
+                            }
+                            if let Ok(c) = answer
+                                && c.version == web_contract::source_studio::VERSION
+                                && c.router_id == id
+                            {
+                                evidence.update(
+                                    |m: &mut std::collections::BTreeMap<
+                                        String,
+                                        web_contract::source_studio::RouterSourceConfig,
+                                    >| {
+                                        let newer = m
+                                            .get(&id)
+                                            .and_then(|old| old.policy_revision.as_deref())
+                                            .and_then(|r| r.parse::<u64>().ok())
+                                            > c.policy_revision
+                                                .as_deref()
+                                                .and_then(|r| r.parse::<u64>().ok());
+                                        if !newer {
+                                            m.insert(id.clone(), c);
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    }
                 }
                 Err(e) => error.set(e.message),
             }
         });
     });
-    RouterWorkspace { ctx, caps, error }
+    RouterWorkspace {
+        ctx,
+        caps,
+        error,
+        evidence,
+    }
 }
 
 #[component]
@@ -78,10 +135,11 @@ pub(crate) fn ConnectionCard(
     busy: RwSignal<bool>,
     load_saved: Callback<()>,
     on_closed: Callback<()>,
+    reload_canvas: Callback<()>,
 ) -> impl IntoView {
     let open = RwSignal::new(true);
     let router_id = RwSignal::new(Some(router_id));
     view! {<crate::topology_studio::Studio inline=true open router_id
     session=state.ctx.session data projection load_saved fields_visible=visible
-    shared_context=state.ctx busy_state=busy on_closed/>}
+    shared_context=state.ctx busy_state=busy on_closed reload_canvas on_evidence=Callback::new(move|c:web_contract::source_studio::RouterSourceConfig|state.evidence.update(|m|{m.insert(c.router_id.clone(),c);}))/>}
 }

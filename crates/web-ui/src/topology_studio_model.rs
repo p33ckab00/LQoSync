@@ -710,10 +710,16 @@ pub(crate) struct DraftVault {
     pub last_policies: std::collections::HashMap<String, PendingPolicy>,
     pub access: std::collections::HashMap<String, AccessState>,
     pub messages: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub reads: std::collections::HashMap<String, PendingRead>,
+    #[serde(default)]
+    pub wan_edits: std::collections::HashMap<String, web_contract::topology::EditRequest>,
 }
 impl DraftVault {
     pub fn bind_actor(&mut self, actor: &str) {
         if self.actor.as_deref() != Some(actor) {
+            self.reads.clear();
+            self.wan_edits.clear();
             self.drafts.clear();
             self.saves.clear();
             self.last_policies.clear();
@@ -735,6 +741,8 @@ impl DraftVault {
             .flatten()
     }
     pub fn clear(&mut self) {
+        self.reads.clear();
+        self.wan_edits.clear();
         self.drafts.clear();
         self.saves.clear();
         self.last_policies.clear();
@@ -743,7 +751,7 @@ impl DraftVault {
         self.actor = None;
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DraftStamp {
     pub actor: String,
     pub router_id: String,
@@ -1667,4 +1675,11 @@ mod save_tests {
             assert!(!rate_label(&rate).is_empty());
         }
     }
+}
+
+/// Only collect/evaluate requests enter the draft vault. Draft-test credentials never enter it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingRead {
+    pub request: StudioJobRequest,
+    pub stamp: DraftStamp,
 }

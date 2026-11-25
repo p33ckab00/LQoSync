@@ -152,6 +152,11 @@ impl Save {
         let Some(d) = self.draft.get() else {
             return Some("Select a router and load its configuration.".into());
         };
+        if self.memory.with(|m| m.wan_edits.contains_key(&d.router_id)) {
+            return Some(
+                "Recover the pending WAN decision before another configuration save.".into(),
+            );
+        }
         let Some(c) = self.caps.get() else {
             return Some("Studio save is unavailable on this backend.".into());
         };

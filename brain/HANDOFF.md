@@ -9,6 +9,27 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T06:37:33+08:00 (Asia/Manila) — Topology Studio C3 final review
+
+- Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `46f8718`.
+- Head: the commit that contains this entry, `feat(web): discover router resources from canvas cards`.
+- Changed: discovery model/view, canvas, Studio, preview/save controllers, router metadata cache, CSS, module registration, two browser checks, plan, evidence, and notes.
+- Discover uses enabled source types. Collection refreshes cached WAN evidence. Table states retain incomplete/unknown counts.
+- Pin/ignore/clear use typed edits and saved-receipt validation. Both WAN evidence and policy-save capabilities gate the controls.
+- Unknown WAN and collect/evaluate requests stay in the actor-bound draft vault across card close. Actor changes clear them.
+- Pending WAN decisions block other configuration saves. Tests prove recovery without duplicate POSTs.
+- Pinned, uncreated interfaces have dashed WAN cards with router labels. Placement avoids existing first-column cards.
+- The phone collection banner stays inside the open card. Preview still uses the canvas frame.
+- Checks: 119 UI tests, native/Wasm Clippy, format, whitespace, and JavaScript syntax passed.
+- Both builds and all 14 main browser checks passed. Both builds and four focused checks passed after rendered fixes.
+- Logs: `/tmp/lqosync-checks.7in8rT/` and `/tmp/lqosync-checks.igTKal/`.
+- Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c3/` (nine screenshots and hashes).
+- No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.
+- Codex stopped before the C3 commit. Claude Code took over on 2026-11-25 and ran the final checks.
+- Old candidate tiles are replaced only for the same classified router/interface. 120 UI tests, Clippy, format, and four browser checks passed. Log: `/tmp/lqosync-checks.34ZreD/`.
+- Unfinished after C3: C4–C7 and real service integration. Next: C4, capacity and `wan.create`, then saved-WAN unpin confirmation.
+- Phase 2 still needs a separate owner go. See [[2026-11-25-topology-studio-discovery-tray]].
+
 ## 2026-11-25T00:58:39+08:00 (Asia/Manila) — Topology Studio C2 complete
 
 - Last agent: Codex. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `7d99ae7`.

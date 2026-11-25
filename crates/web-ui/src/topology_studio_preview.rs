@@ -11,11 +11,6 @@ use web_contract::{
     source_studio::*,
     topology::{Operation, TopologySummary},
 };
-#[derive(Clone)]
-struct PendingRead {
-    request: StudioJobRequest,
-    stamp: DraftStamp,
-}
 #[derive(Clone, Copy)]
 pub(crate) struct Preview {
     session: RwSignal<Option<Principal>>,
@@ -26,6 +21,7 @@ pub(crate) struct Preview {
     pub snapshot: RwSignal<Option<SnapshotRef>>,
     candidate: RwSignal<Option<BoundCandidate>>,
     pending: RwSignal<Option<PendingRead>>,
+    memory: RwSignal<DraftVault>,
     pub busy: RwSignal<bool>,
     pub message: RwSignal<String>,
     pub clock: RwSignal<u64>,
@@ -77,6 +73,7 @@ pub(crate) fn controller(input: Inputs) -> Preview {
         snapshot: RwSignal::new(None),
         candidate: RwSignal::new(None),
         pending: RwSignal::new(None),
+        memory: expect_context::<crate::topology_studio::StudioMemory>().0,
         busy: RwSignal::new(false),
         message: RwSignal::new(String::new()),
         clock: RwSignal::new(crate::topology::now()),
@@ -90,6 +87,20 @@ pub(crate) fn controller(input: Inputs) -> Preview {
         show: RwSignal::new(false),
         alive: StoredValue::new(Arc::new(AtomicBool::new(true))),
     };
+    Effect::new(move |_| {
+        if let Some(d) = state.draft.get()
+            && state.pending.get().is_none()
+        {
+            let previous = state
+                .memory
+                .with_untracked(|m| m.reads.get(&d.router_id).cloned());
+            if let Some(p) = previous
+                && p.stamp.actor == state.actor()
+            {
+                state.pending.set(Some(p));
+            }
+        }
+    });
     let alive = state.alive.get_value();
     on_cleanup(move || alive.store(false, Ordering::Relaxed));
     let timer = set_interval_with_handle(
@@ -212,10 +223,41 @@ impl Preview {
             if let Err(e) = evaluation_policies(&d) {
                 return Some(e);
             }
-        } else if d.policies.is_empty() {
+        } else if crate::topology_discovery_model::collect_sources(&d).is_empty() {
             return Some("Select at least one source type in the draft.".into());
         }
         None
+    }
+    pub fn refresh_config(self) {
+        let Some(d) = self.draft.get_untracked() else {
+            return;
+        };
+        let actor = self.actor();
+        let alive = self.alive.get_value();
+        leptos::task::spawn_local(async move {
+            let answer = api::get::<RouterSourceConfig>(
+                self.session,
+                &format!(
+                    "/api/v1/routers/{}/source-config",
+                    api::encoded(&d.router_id)
+                ),
+            )
+            .await;
+            if !alive.load(Ordering::Relaxed) || self.actor() != actor {
+                return;
+            }
+            if let Ok(c) = answer
+                && c.router_id == d.router_id
+                && c.config_digest == d.config_digest
+                && self.draft.with_untracked(|now| {
+                    now.as_ref().is_some_and(|now| {
+                        now.router_id == d.router_id && now.config_digest == d.config_digest
+                    })
+                })
+            {
+                self.config.set(Some(c));
+            }
+        });
     }
     pub fn collect(self) {
         if let Some(why) = self.reason(false) {
@@ -225,13 +267,7 @@ impl Preview {
         let Some(d) = self.draft.get_untracked() else {
             return;
         };
-        let mut sources = d
-            .policies
-            .iter()
-            .map(|p| p.policy.source)
-            .collect::<Vec<_>>();
-        sources.sort();
-        sources.dedup();
+        let sources = crate::topology_discovery_model::collect_sources(&d);
         let Some(stamp) = DraftStamp::new(&self.actor(), &d, "") else {
             return;
         };
@@ -295,6 +331,17 @@ impl Preview {
         self.busy.set(true);
         self.message.set(String::new());
         self.show.set(false);
+        // Keep read recovery across card close; this controller never stores draft-test secrets.
+        if !matches!(
+            pending.request.job,
+            StudioJob::Collect { .. } | StudioJob::Evaluate { .. }
+        ) {
+            return;
+        }
+        self.memory.update(|m| {
+            m.reads
+                .insert(pending.stamp.router_id.clone(), pending.clone());
+        });
         self.pending.set(Some(pending.clone()));
         let alive = self.alive.get_value();
         let seconds = self.caps.with_untracked(|c| {
@@ -328,7 +375,11 @@ impl Preview {
                         && snapshot.config_digest == pending.stamp.config_digest
                     {
                         self.snapshot.set(Some(snapshot));
+                        self.refresh_config();
                         self.candidate.set(None);
+                        self.memory.update(|m| {
+                            m.reads.remove(&pending.stamp.router_id);
+                        });
                         self.pending.set(None);
                         self.message.set("Discovery snapshot loaded. A partial read is not empty complete evidence.".into());
                     } else {
@@ -372,7 +423,7 @@ impl Preview {
                     match result {
                         Ok(summary) if summary.reference == reference => {
                             self.candidate.set(Some(BoundCandidate {
-                                stamp: pending.stamp,
+                                stamp: pending.stamp.clone(),
                                 summary,
                                 unavailable: false,
                             }));
@@ -382,6 +433,9 @@ impl Preview {
                             self.issues.set(DetailPage::default());
                             self.records.set(DetailPage::default());
                             self.page_error.set(String::new());
+                            self.memory.update(|m| {
+                                m.reads.remove(&pending.stamp.router_id);
+                            });
                             self.pending.set(None);
                             self.show.set(true);
                             self.load_page(false, false);
@@ -560,30 +614,35 @@ fn icon(path: &'static str) -> impl IntoView {
     crate::topology_canvas::icon(path)
 }
 #[component]
-pub(crate) fn EvidencePane(state: Preview) -> impl IntoView {
+pub(crate) fn EvidencePane(
+    state: Preview,
+    #[prop(default = false)] inline: bool,
+    #[prop(optional)] blocked: Option<Signal<bool>>,
+) -> impl IntoView {
+    let blocked = blocked.unwrap_or_else(|| Signal::derive(|| false));
     view! {<section class="studio-discovery" aria-label="Discovery evidence"><h4>"Read-only discovery"</h4>
       <p class="field-help">"Opening this panel reads cached metadata only. Refresh contacts the enabled router for the source types in this draft, using saved access configuration. Preview never sends secret input."</p>
-      <button type="button" class="canvas-tool" aria-label="Refresh discovery" title="Refresh discovery" disabled=move||state.reason(false).is_some() on:click=move|_|state.collect()>{icon("M20 11a8 8 0 1 0-2 6M20 4v7h-7")}</button>
+      <button type="button" class="canvas-tool" aria-label=if inline{"Discover"}else{"Refresh discovery"} title="Discover" disabled=move||blocked.get()||state.reason(false).is_some() on:click=move|_|state.collect()>{icon("M20 11a8 8 0 1 0-2 6M20 4v7h-7")}</button>
       <p class="field-help">{move||state.reason(false)}</p>
       <label>"Cached snapshot"<select aria-label="Cached snapshot" prop:value=move||state.snapshot.get().map(|s|s.id).unwrap_or_default() on:change=move|ev|{let id=event_target_value(&ev);let next=state.config.with(|c|c.as_ref().and_then(|c|c.snapshots.iter().find(|s|s.id==id).cloned()));if let Some(next)=next{state.snapshot.set(Some(next));state.show.set(false);}}>
         <option value="">"No cached snapshot"</option>{move||{let mut snapshots=state.config.with(|c|c.as_ref().map(|c|c.snapshots.clone()).unwrap_or_default());if let Some(s)=state.snapshot.get()&&!snapshots.iter().any(|x|x.id==s.id){snapshots.push(s);}snapshots.into_iter().map(|s|view!{<option value=s.id.clone()>{format!("Snapshot {} · {} tables",s.id,s.tables.len())}</option>}).collect_view()}}
       </select></label>
       {move||state.snapshot.get().map(|s|view!{<div class="studio-snapshot"><code>{s.id}</code><p>{format!("Collected {} seconds ago · {}",state.clock.get().saturating_sub(s.collected_to),if s.expires_at>state.clock.get(){"snapshot unexpired"}else{"snapshot expired"})}</p>
         <p class="field-help">"Completeness describes that collection. It is not live traffic. Partial, failed, and unrequested tables do not prove absence."</p>
-        <ul class="studio-table-evidence">{s.tables.into_iter().map(|t|view!{<li><strong>{key(&t.table)}</strong><span>{key(&t.state)}</span><span>{format!("{} records",t.records)}</span><small>{t.issue_code.unwrap_or_default()}</small></li>}).collect_view()}</ul>
+        <ul class="studio-table-evidence">{s.tables.into_iter().map(|t|view!{<li><strong>{key(&t.table)}</strong><span>{crate::topology_discovery_model::table_state(&t,s.expires_at<=state.clock.get())}</span><span>{crate::topology_discovery_model::table_count(&t,s.expires_at<=state.clock.get())}</span><small>{t.issue_code.unwrap_or_default()}</small></li>}).collect_view()}</ul>
       </div>})}
       <button type="button" class="canvas-tool" aria-label="Preview details" title="Preview details" disabled=move||state.candidate.get().is_none() on:click=move|_|state.details()>{icon("M12 11v6M12 7v1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0")}</button>
       <Show when=move||state.pending.get().is_some()&&!state.busy.get()>
-        <button type="button" class="canvas-tool" aria-label="Recover read request" title="Query the previous operation; repeat this read only if it is absent" on:click=move|_|state.recover()>{icon("M20 11a8 8 0 1 0-2 6M20 4v7h-7")}</button>
+        <button type="button" class="canvas-tool" aria-label="Recover read request" title="Query the previous operation; repeat this read only if it is absent" disabled=move||blocked.get() on:click=move|_|state.recover()>{icon("M20 11a8 8 0 1 0-2 6M20 4v7h-7")}</button>
         <p class="field-help">"Recovery checks the existing operation first. If absent, it repeats this read with the original key and input."</p>
       </Show>
       <p role="status">{move||state.status()}</p><p class="field-help">{move||state.reason(true)}</p>
     </section>}
 }
 #[component]
-pub(crate) fn PreviewUi(state: Preview) -> impl IntoView {
+pub(crate) fn PreviewUi(state: Preview, #[prop(default = false)] inline: bool) -> impl IntoView {
     view! {
-      <Show when=move||state.show.get()||state.busy.get()||!state.message.get().is_empty()>
+      <Show when=move||(!inline||!state.open.get())&&(state.show.get()||state.busy.get()||!state.message.get().is_empty())>
         <div class="studio-preview-banner" role="region" aria-label="Read-only source preview"><div><strong>{move||state.status()}</strong><small>"Line width: subscribers. Rates show capacity, not throughput."</small></div>
           <button type="button" class="canvas-tool" aria-label="Preview details" title="Preview details" disabled=move||state.candidate.get().is_none() on:click=move|_|state.details()>{icon("M12 11v6M12 7v1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0")}</button>
           <button type="button" class="canvas-tool" aria-label="Edit source draft" title="Edit source draft" on:click=move|_|{state.show.set(false);state.on_edit.run(());}>{icon("M16 3l5 5-12 12-6 1 1-6z")}</button>

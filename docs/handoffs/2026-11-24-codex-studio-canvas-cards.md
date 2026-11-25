@@ -233,3 +233,62 @@ Next: C3, Discover and tray. No new backend contract is required for C2.
 Phase 2 read-profile support, more write scopes, and the unpin rule remain separate owner decisions.
 No backend, contract, fixture source, router, or production service changed.
 No push or deploy occurred.
+
+## C3 return packet
+
+Status: C3 complete. C4–C7 remain unfinished.
+Timestamp: 2026-11-25T06:37:33+08:00 (Asia/Manila). Last agent: Codex.
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`.
+Base: `46f8718`. Head: the C3 commit that adds this packet.
+Resolve its hash with `git log --format=%H --grep='discover router resources from canvas cards' -1`.
+
+Discover and the tray use the current collect/recovery controller.
+Collection uses enabled, distinct source types and refreshes cached WAN evidence.
+The tray retains partial, failed, unrequested, and stale table states.
+WAN rows show route/interface facts and pin/ignore controls when both required capabilities exist.
+Pin, ignore, and clear send `wan.candidate_set` with digest and registry revision guards.
+
+The draft vault retains unknown WAN and collect/evaluate requests across card close.
+Recovery queries the original operation before a possible resubmission.
+Pending WAN decisions block configuration saves. Actor changes clear recovery entries.
+The saved-receipt validator confirms WAN decision revisions.
+
+Each uncreated pin has a dashed world card with its router name.
+The placement rule keeps it below existing first-column cards.
+Collection status stays inside an open inline card. Preview remains in the canvas frame.
+C3 creates no WAN node and changes no router settings.
+
+Owned files:
+
+- `crates/web-ui/src/main.rs`, `topology_discovery.rs`, and `topology_discovery_model.rs`.
+- `crates/web-ui/src/topology_canvas.rs`, `topology_router_cards.rs`, and `topology_studio.rs`.
+- `crates/web-ui/src/topology_studio_model.rs`, `topology_studio_preview.rs`, and `topology_studio_save.rs`.
+- `crates/web-ui/style.css`.
+- `tools/frontend/studio-discovery-card-check.cjs` and `studio-preview-check.cjs`.
+- The C3 plan, evidence, this packet, and project notes, including the recovery knowledge note.
+
+Checks:
+
+- PASS: `cargo test --locked -p web-ui`: 119 passed, zero failed.
+- PASS: `cargo clippy --locked -p web-ui --all-targets -- -D warnings`.
+- PASS: `cargo clippy --locked -p web-ui --target wasm32-unknown-unknown -- -D warnings`.
+- PASS: `cargo fmt --all --check` and `git diff --check`.
+- PASS: `node --check tools/frontend/studio-discovery-card-check.cjs` and `node --check tools/frontend/studio-preview-check.cjs`.
+- PASS: `CHECKS='studio-discovery-card-check studio-router-card-check studio-preview-check studio-add-card-check studio-card-host-check topology-canvas-check studio-shell-check studio-shell-edge-check studio-router-check routers-check topology-initialization-check studio-apply-check studio-apply-edge-check studio-apply-review-check' STAGES=browser tools/frontend/check-all.sh`.
+  Both builds and all 14 checks passed in `/tmp/lqosync-checks.7in8rT/`.
+- PASS after the rendered fixes: `CHECKS='studio-discovery-card-check studio-preview-check studio-router-card-check topology-canvas-check' STAGES=browser tools/frontend/check-all.sh`.
+  Both builds and all four checks passed in `/tmp/lqosync-checks.igTKal/`.
+
+Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c3/`.
+Nine screenshots cover table states, two recovery cases, three widths, dark/light themes, and draft WAN placement.
+The evidence README records the initial failures and the rendered fixes.
+
+Remaining gaps: C4–C7, owner screenshot review, and real service integration.
+Next: C4, WAN capacity and `wan.create`. Saved-WAN unpin stays disabled until its confirmation flow exists.
+Final step by Claude Code (Codex stopped): old candidate tiles are replaced only for the same
+classified router/interface. PASS: 120 UI tests, both Clippy runs, format, and
+`studio-discovery-card-check studio-preview-check studio-router-card-check topology-canvas-check`
+(both builds) in `/tmp/lqosync-checks.34ZreD/`.
+No new backend contract is required for C3. The Phase 2 unpin rule remains a separate owner decision.
+No backend, contract, fixture source, router, or production service changed.
+No push or deploy occurred.

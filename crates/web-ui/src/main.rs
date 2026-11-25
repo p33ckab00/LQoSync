@@ -101,3 +101,9 @@ mod topology_studio_save;
 
 #[cfg(target_arch = "wasm32")]
 mod topology_router_cards;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod topology_discovery_model;
+
+#[cfg(target_arch = "wasm32")]
+mod topology_discovery;

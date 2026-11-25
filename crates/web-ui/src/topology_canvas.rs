@@ -296,11 +296,23 @@ pub(crate) fn Canvas(
     });
     let writer_off = move || data.with(|d| d.as_ref().is_some_and(|s| s.wan_lists.is_none()));
     let candidates = Memo::new(move |_| {
-        data.with(|d| {
+        let mut candidates = data.with(|d| {
             d.as_ref()
                 .map(|s| s.wan_candidates.clone())
                 .unwrap_or_default()
-        })
+        });
+        router_workspace.evidence.with(|cache| {
+            for router in &mut candidates {
+                router.candidates.retain(|w| {
+                    !crate::topology_discovery_model::classified_wan(
+                        cache,
+                        &router.router_id,
+                        &w.name,
+                    )
+                });
+            }
+        });
+        candidates
     });
     // The order of the last layout keeps cards in place between refreshes.
     let order = StoredValue::new(Vec::<String>::new());
@@ -996,6 +1008,26 @@ pub(crate) fn Canvas(
                 .collect::<Vec<_>>()
         })
     };
+    let draft_wans = Memo::new(move |_| {
+        let Some(s) = data.get() else {
+            return Vec::new();
+        };
+        let bottom = router_points.with(|p| p.first().map(|p| p.1[1]).unwrap_or(200.));
+        let bottom = points.with(|p| crate::topology_discovery_model::draft_wan_top(p, bottom));
+        router_workspace.evidence.with(|all| {
+            all.values()
+                .flat_map(|c| {
+                    crate::topology_discovery_model::draft_wans(c, &s)
+                        .into_iter()
+                        .map(|interface| (c.router_id.clone(), interface))
+                })
+                .enumerate()
+                .map(|(i, (id, interface))| {
+                    (id, interface, [MARGIN, bottom + i as f64 * (CARD_H + 24.)])
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     let world_points = Memo::new(move |_| {
         let mut at = points.get();
         if let Some(p) = projection.get() {
@@ -1012,6 +1044,12 @@ pub(crate) fn Canvas(
                 .get()
                 .into_iter()
                 .map(|(id, p)| (format!("router:{id}"), p)),
+        );
+        at.extend(
+            draft_wans
+                .get()
+                .into_iter()
+                .map(|(id, interface, p)| (format!("draft-wan:{id}:{interface}"), p)),
         );
         if router_workspace.ctx.inventory.with(Option::is_some) {
             at.push(("add-router".into(), add_at()));
@@ -1365,6 +1403,12 @@ pub(crate) fn Canvas(
                 <For each=move||card_list.get() key=|c|{let n=&c.node; format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",c.id,n.name,n.kind,n.geo,n.capacity,n.exported_mbps,c.members,n.router_id,(n.auto_members,&n.wan_health,n.routed,n.tree_excluded))} children=card/>
                 {move||tiers().1.into_iter().filter(|c|tier_name(&c.id).is_some()).map(tier_card).collect_view()}
                 <For each=move||candidate_cards(&candidates.get()) key=|c|c.0.clone() children=candidate/>
+                {move||draft_wans.get().into_iter().map(|(id,interface,p)|{
+                  let router=router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||id.clone());
+                  view!{<section class="canvas-draft-wan" role="group" aria-label=format!("Draft WAN {interface} on {router}") data-router=id style:left=format!("{}px",p[0]) style:top=format!("{}px",p[1])>
+                    <span class="canvas-node-kind">{format!("Draft WAN · {router}")}</span><strong>{interface.clone()}</strong><small>"Pinned · capacity not configured"</small>
+                  </section>}
+                }).collect_view()}
                 <For each=move||router_points.get() key=|p|p.0.clone() children=move|(id,_)|{
                   let id=StoredValue::new(id);
                   let current=move||router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id.get_value()).cloned()));
@@ -1417,7 +1461,7 @@ pub(crate) fn Canvas(
                           draft_test=router_workspace.caps.with_untracked(|c|c.as_ref().is_some_and(|c|c.features.contains(&web_contract::source_studio::StudioFeature::DraftTest)))
                           on_closed=Callback::new(move|()|close()) on_added=Callback::new(move|id:String|{router_busy.set(false);inline_card.set(Some(CanvasEditor::Router(id)));focus_editor();})/>
                       </leptos::context::Provider></div>}.into_any(),
-                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
+                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>

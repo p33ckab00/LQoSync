@@ -28,7 +28,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');const asse
   // The inline router card retains its preview controls outside the world layer.
   await p.locator('.canvas-router-card').getByText('Access-01',{exact:true}).click();
   const inline=p.locator('.canvas-inline-card');await inline.getByRole('button',{name:'Sources',exact:true}).click();
-  await inline.getByRole('button',{name:'Refresh discovery',exact:true}).click();await inline.getByText('snap-fixture-0002',{exact:true}).waitFor();
+  await inline.getByRole('button',{name:'Discover',exact:true}).click();await inline.getByText('snap-fixture-0002',{exact:true}).waitFor();
   await inline.getByRole('button',{name:'Preview draft',exact:true}).click();await p.locator('.studio-preview-card').filter({hasText:'Access-200'}).waitFor();
   await inline.waitFor({state:'hidden'});await banner().waitFor();
   assert.equal(await p.locator('dialog:modal').count(),0,'card configuration must not cover the canvas preview');
