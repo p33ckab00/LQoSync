@@ -151,6 +151,38 @@ fn RateRow(
     </li>}
 }
 
+#[component]
+pub(crate) fn ParentField(
+    draft: RwSignal<Option<StudioDraft>>,
+    data: RwSignal<Option<TopologySummary>>,
+) -> impl IntoView {
+    view! {
+          <label>"Parent node"<select aria-label="Parent node" prop:value=move||match current(draft).map(|p|p.policy.parent){Some(ParentRule::Node{node_id})=>node_id,_=>String::new()} on:change=move|ev|{let node_id=event_target_value(&ev);edit(draft,|p|p.policy.parent=if node_id.is_empty(){ParentRule::Router}else{ParentRule::Node{node_id}});}>
+            <option value="">"This router"</option>{move||data.with(|d|d.as_ref().map(|d|d.nodes.iter().filter(|n|n.active).map(|n|view!{<option value=n.id.clone()>{n.name.clone()}</option>}).collect_view()))}
+          </select></label>
+    }
+}
+
+#[component]
+pub(crate) fn CapacityFields(draft: RwSignal<Option<StudioDraft>>) -> impl IntoView {
+    let capacity_mode = Memo::new(move |_| {
+        current(draft)
+            .map(|p| match p.policy.capacity {
+                CapacityRule::Fixed { .. } => "fixed",
+                _ => "plans",
+            })
+            .unwrap_or("plans")
+    });
+    view! {
+    <h4>"Bandwidth capacity"</h4><label>"Capacity mode"<select aria-label="Capacity mode" prop:value=move||capacity_mode.get() on:change=move|ev|{let fixed=event_target_value(&ev)=="fixed";edit(draft,|p|p.policy.capacity=if fixed{CapacityRule::Fixed{down_bps:String::new(),up_bps:String::new()}}else{CapacityRule::FromPlans{down_factor:"1".into(),up_factor:"1".into(),minimum_down_bps:"0".into(),minimum_up_bps:"0".into()}});}>
+                <option value="plans">"Sum of plans × directional factors"</option><option value="fixed">"Fixed capacity"</option></select></label>
+              {move||{let fixed=capacity_mode.get()=="fixed";let labels=if fixed{vec!["Download capacity (bps)","Upload capacity (bps)"]}else{vec!["Download factor","Upload factor","Minimum download (bps)","Minimum upload (bps)"]};
+                view!{<div class="studio-capacity">{labels.into_iter().enumerate().map(move|(i,label)|view!{<label>{label}<input aria-label=label inputmode="decimal" prop:value=move||current(draft).map(|p|match p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>[down_bps,up_bps].get(i).cloned().unwrap_or_default(),CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>[down_factor,up_factor,minimum_down_bps,minimum_up_bps].get(i).cloned().unwrap_or_default()}).unwrap_or_default()
+                  on:input=move|ev|{let v=event_target_value(&ev);edit(draft,|p|match &mut p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>{if i==0{*down_bps=v}else{*up_bps=v}},CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>{let target=match i{0=>down_factor,1=>up_factor,2=>minimum_down_bps,_=>minimum_up_bps};*target=v;}});}/></label>}).collect_view()}</div>}
+              }}
+        }
+}
+
 fn read_tables(source: SourceKind) -> &'static [web_contract::source_studio::TableId] {
     use web_contract::source_studio::TableId::*;
     match source {
@@ -200,7 +232,6 @@ pub(crate) fn SourceEditor(
       </nav>
       {move||selection.get().map(|(_,_,source)|{
         let group_mode=Memo::new(move |_|current(draft).map(|p|match p.policy.group{GroupRule::ByField{..}=>"field",GroupRule::Fixed{..}=>"fixed",GroupRule::Attach{..}=>"attach"}).unwrap_or("fixed"));
-        let capacity_mode=Memo::new(move |_|current(draft).map(|p|match p.policy.capacity{CapacityRule::Fixed{..}=>"fixed",_=>"plans"}).unwrap_or("plans"));
         view!{<div class="studio-policy-form">
           <h3>{source_label(source)}</h3>
           <div class="studio-inline"><label>"Selected policy"<select aria-label="Selected policy" prop:value=move||draft.with(|d|d.as_ref().and_then(|d|d.selected)).map(|i|i.to_string()).unwrap_or_default()
@@ -227,19 +258,12 @@ pub(crate) fn SourceEditor(
             </select></label>}.into_any(),"attach"=>view!{<label>"Group node"<select aria-label="Group node" prop:value=move||match current(draft).map(|p|p.policy.group){Some(GroupRule::Attach{node_id})=>node_id,_=>String::new()} on:change=move|ev|{let node_id=event_target_value(&ev);edit(draft,|p|p.policy.group=GroupRule::Attach{node_id});}>
               <option value="">"Select a saved node"</option>{move||data.with(|d|d.as_ref().map(|d|d.nodes.iter().filter(|n|n.active).map(|n|view!{<option value=n.id.clone()>{n.name.clone()}</option>}).collect_view()))}
             </select></label>}.into_any(),_=>view!{<label>"Group name"<input aria-label="Group name" prop:value=move||match current(draft).map(|p|p.policy.group){Some(GroupRule::Fixed{name})=>name,_=>String::new()} on:input=move|ev|{let name=event_target_value(&ev);edit(draft,|p|p.policy.group=GroupRule::Fixed{name});}/></label>}.into_any()}}
-          <label>"Parent node"<select aria-label="Parent node" prop:value=move||match current(draft).map(|p|p.policy.parent){Some(ParentRule::Node{node_id})=>node_id,_=>String::new()} on:change=move|ev|{let node_id=event_target_value(&ev);edit(draft,|p|p.policy.parent=if node_id.is_empty(){ParentRule::Router}else{ParentRule::Node{node_id}});}>
-            <option value="">"This router"</option>{move||data.with(|d|d.as_ref().map(|d|d.nodes.iter().filter(|n|n.active).map(|n|view!{<option value=n.id.clone()>{n.name.clone()}</option>}).collect_view()))}
-          </select></label>
+          <ParentField draft data/>
           <h4>"Speed plan precedence"</h4><p class="field-help">"The first rate source that resolves wins. Exact selectors map to saved speed plans. The service validates compatibility."</p>
           <ol class="studio-rates"><For each={move||current(draft).map(|p|p.policy.rates.iter().enumerate().map(|(i,r)|(i,rate_label(r))).collect::<Vec<_>>()).unwrap_or_default()} key=|x|*x children=move|(index,_)|view!{<RateRow draft index data limit=caps.with_value(|c|c.limits.plan_bindings as usize)/>}/></ol>
           <label>"Add rate source"<select aria-label="Add rate source" prop:value="" on:change={move|ev|if let Ok(i)=event_target_value(&ev).parse::<usize>()&&let Some(r)=caps.with_value(|c|rate_choices(source,c)).get(i).cloned(){edit(draft,|p|p.policy.rates.push(r));}}>
             <option value="">"Select a rate source"</option>{caps.with_value(|c|rate_choices(source,c)).into_iter().enumerate().map(|(i,r)|view!{<option value=i.to_string()>{rate_label(&r)}</option>}).collect_view()}</select></label>
-          <h4>"Bandwidth capacity"</h4><label>"Capacity mode"<select aria-label="Capacity mode" prop:value=move||capacity_mode.get() on:change=move|ev|{let fixed=event_target_value(&ev)=="fixed";edit(draft,|p|p.policy.capacity=if fixed{CapacityRule::Fixed{down_bps:String::new(),up_bps:String::new()}}else{CapacityRule::FromPlans{down_factor:"1".into(),up_factor:"1".into(),minimum_down_bps:"0".into(),minimum_up_bps:"0".into()}});}>
-            <option value="plans">"Sum of plans × directional factors"</option><option value="fixed">"Fixed capacity"</option></select></label>
-          {move||{let fixed=capacity_mode.get()=="fixed";let labels=if fixed{vec!["Download capacity (bps)","Upload capacity (bps)"]}else{vec!["Download factor","Upload factor","Minimum download (bps)","Minimum upload (bps)"]};
-            view!{<div class="studio-capacity">{labels.into_iter().enumerate().map(move|(i,label)|view!{<label>{label}<input aria-label=label inputmode="decimal" prop:value=move||current(draft).map(|p|match p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>[down_bps,up_bps].get(i).cloned().unwrap_or_default(),CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>[down_factor,up_factor,minimum_down_bps,minimum_up_bps].get(i).cloned().unwrap_or_default()}).unwrap_or_default()
-              on:input=move|ev|{let v=event_target_value(&ev);edit(draft,|p|match &mut p.policy.capacity{CapacityRule::Fixed{down_bps,up_bps}=>{if i==0{*down_bps=v}else{*up_bps=v}},CapacityRule::FromPlans{down_factor,up_factor,minimum_down_bps,minimum_up_bps}=>{let target=match i{0=>down_factor,1=>up_factor,2=>minimum_down_bps,_=>minimum_up_bps};*target=v;}});}/></label>}).collect_view()}</div>}
-          }}
+          <CapacityFields draft/>
           <h4>"Explicit writes"</h4><p class="field-help">"Read credentials do not enable writes. WAN address-list grants can be stored. Policy writes stay disabled in version 1."</p>
           <Show when=move||source==SourceKind::Wan>
             <label>"Write access profile"<select aria-label="Write access profile" prop:value=move||current(draft).and_then(|p|p.policy.writes.first().map(|w|w.access_ref.clone())).unwrap_or_default() on:change=move|ev|{let access_ref=event_target_value(&ev);edit(draft,|p|p.policy.writes=if access_ref.is_empty(){vec![]}else{vec![WriteGrant{access_ref,scope:WriteScope::WanAddressLists,enabled:false}]});}>
@@ -248,6 +272,48 @@ pub(crate) fn SourceEditor(
           </Show>
           <p class="field-help">"Identity uses the service registry. A dynamic lease needs no comment on the router. These are local drafts until the save task is available."</p>
         </div>}
+      })}
+    </div>}
+}
+
+/// Group card rules. Service v1 fixes the rate order and allows a split only per DHCP server.
+#[component]
+pub(crate) fn GroupRules(
+    draft: RwSignal<Option<StudioDraft>>,
+    caps: StudioCapabilities,
+    data: RwSignal<Option<TopologySummary>>,
+    kind: SourceKind,
+) -> impl IntoView {
+    let limit = caps.limits.policies_per_router as usize;
+    let server = RwSignal::new(String::new());
+    let message = RwSignal::new(String::new());
+    let scope = if kind == SourceKind::Dhcp {
+        "every DHCP server group of this policy"
+    } else {
+        "every PPP profile group of this policy"
+    };
+    view! {<div class="studio-policy-form studio-group-rules">
+      <label>"Source policy"<select aria-label="Source policy" prop:value=move||draft.with(|d|d.as_ref().and_then(|d|d.selected)).map(|i|i.to_string()).unwrap_or_default()
+        on:change={move|ev|if let Ok(i)=event_target_value(&ev).parse::<usize>(){draft.update(|d|if let Some(d)=d&&i<d.policies.len(){d.selected=Some(i);});}}>
+        {move||draft.with(|d|d.as_ref().map(|d|d.policies.iter().enumerate().filter(|(_,p)|p.policy.source==kind).map(|(i,p)|view!{<option value=i.to_string()>{format!("{}{}",p.policy.name,if p.policy.enabled{""}else{" (disabled)"})}</option>}).collect_view()))}
+      </select></label>
+      <p class="field-help">{format!("These rules apply to {scope}.")}</p>
+      <h4>"Rate order"</h4><p class="field-help">"The first rate source that resolves wins. The service configuration sets this order in version 1."</p>
+      <ol class="studio-rates" aria-label="Rate order">{move||current(draft).map(|p|p.policy.rates.iter().map(|r|view!{<li>{rate_label(r)}</li>}).collect_view())}</ol>
+      <ParentField draft data/>
+      <CapacityFields draft/>
+      {(kind==SourceKind::Dhcp).then(||view!{
+        <fieldset class="studio-own-rules"><legend>"Own rules for this server"</legend>
+          <p class="field-help">"Copies this policy for one DHCP server, with a lower priority number. Then set its parent and capacity."</p>
+          <label>"DHCP server name"<input aria-label="DHCP server name" autocomplete="off" prop:value=move||server.get() on:input=move|ev|{server.set(event_target_value(&ev));message.set(String::new());}/></label>
+          <button type="button" class="quiet" on:click=move|_|{
+            let mut result=Err("Select a DHCP policy first.");
+            draft.update(|d|if let Some(d)=d{result=crate::topology_group_model::split_for_server(d,&server.get_untracked(),limit);});
+            match result{Ok(_)=>{message.set(format!("Own rules added for {}. Preview or save the configuration.",server.get_untracked().trim()));server.set(String::new());}Err(e)=>message.set(e.into())}
+          }>"Add own rules"</button>
+          <p class="field-help">{move||format!("{} of {} source policies on this router.",draft.with(|d|d.as_ref().map_or(0,|d|d.policies.len())),limit.min(MAX_POLICIES))}</p>
+          <p role="status">{move||message.get()}</p>
+        </fieldset>
       })}
     </div>}
 }

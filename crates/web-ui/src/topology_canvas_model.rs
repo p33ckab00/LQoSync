@@ -9,6 +9,8 @@ pub(crate) enum CanvasEditor {
     Router(String),
     /// A WAN card that is not a node yet: router ID and interface.
     Wan(String, String),
+    /// The source rules of a group card: router ID, source kind, and card title.
+    Group(String, web_contract::source_studio::SourceKind, String),
 }
 
 impl CanvasEditor {
@@ -1056,6 +1058,11 @@ mod tests {
         assert_eq!(CanvasEditor::Router("r1".into()).node_id(), None);
         assert_eq!(
             CanvasEditor::Wan("r1".into(), "ether1".into()).node_id(),
+            None
+        );
+        let ppp = web_contract::source_studio::SourceKind::Ppp;
+        assert_eq!(
+            CanvasEditor::Group("r1".into(), ppp, "g".into()).node_id(),
             None
         );
     }

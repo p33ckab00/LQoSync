@@ -1234,7 +1234,10 @@ pub(crate) fn Canvas(
         if preview {
             list_view.set(false);
         }
-        if matches!(inline_card.get_untracked(), Some(CanvasEditor::Router(_))) {
+        if matches!(
+            inline_card.get_untracked(),
+            Some(CanvasEditor::Router(_) | CanvasEditor::Group(..))
+        ) {
             if preview {
                 request_animation_frame(fit_view);
             } else {
@@ -1526,11 +1529,17 @@ pub(crate) fn Canvas(
                     <header><h2 id="canvas-inline-title">{move||match inline_card.get(){
                         Some(CanvasEditor::AddRouter)=>"Add router".into(),
                         Some(CanvasEditor::Wan(_,iface))=>format!("New WAN · {iface}"),
+                        Some(CanvasEditor::Group(_,_,title))=>format!("{title} · source rules"),
                         Some(CanvasEditor::Router(id))=>router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||"Router saved".into()),
                         _=>selected_node().map(|n|n.name).unwrap_or_else(||"Card settings".into()),
                       }}</h2>
                       <span class="canvas-chip">{move||match inline_card.get(){Some(CanvasEditor::AddRouter|CanvasEditor::Wan(..))=>"Local draft",Some(CanvasEditor::Router(id)) if router_workspace.ctx.inventory.with(|i|i.as_ref().is_some_and(|i|i.routers.iter().any(|r|r.id==id&&!r.enabled)))=>"Disabled",_=>"Editing"}}</span>
                     </header>
+                    {move||matches!(inline_card.get(),Some(CanvasEditor::Node(_))).then(selected_node).flatten().and_then(|n|{
+                      let (router,kind)=data.with(|d|d.as_ref().and_then(|s|crate::topology_group_model::group_source(s,&n.id)))?;
+                      Some(view!{<button type="button" class="quiet" title="The source policy that makes this group" disabled=move||locked()||router_busy.get()
+                        on:click=move|_|{flush();open_editor(CanvasEditor::Group(router.clone(),kind,n.name.clone()),inline_at.get_untracked());}>"Source rules"</button>})
+                    })}
                     <Show when={move||zoom.get()<0.6}>
                       <button type="button" class="canvas-tool" aria-label="Zoom to edit" title="Zoom to edit" on:click=move|_|{edit_camera();focus_editor();}>{icon(ICON_ACTUAL)}</button>
                     </Show>
@@ -1558,6 +1567,7 @@ pub(crate) fn Canvas(
                           </form>}
                         })}
                       </div></Show>}.into_any(),
+                      Some(CanvasEditor::Group(router_id,kind,_))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::GroupCard state=router_workspace router_id kind visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())

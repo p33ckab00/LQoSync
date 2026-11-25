@@ -326,3 +326,34 @@ Not done in C4: a factor editor for a saved WAN (the node editor keeps the saved
 Phase 2 backend: none new. The unpin rule stays a separate owner decision.
 No backend, contract, fixture source, router, or production service changed.
 No push or deploy occurred.
+
+## C5 return packet
+
+Status: C5 complete. C6 and C7 remain unfinished.
+Timestamp: 2026-11-25T09:17:12+08:00 (Asia/Manila). Last agent: Claude Code.
+Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `54dbe1b`.
+Resolve the head with `git log --format=%H --grep='edit source rules from group cards' -1`.
+
+Owner decision 2026-11-25: stay inside the service v1 limits. The v1 evaluator refuses a PPP
+filter, a second enabled PPP policy, any rate order other than the configured order, and plan
+bindings. So the group card does not show PPP rules for one profile, plan binding, or rate-order
+edits. DHCP policies can filter on `lease.server`, so DHCP has "Own rules for this server".
+
+Group card (`CanvasEditor::Group`, `GroupCard`, Studio `group` mode): source policy select,
+read-only rate order, parent, capacity, and the DHCP split. Preview and Save use the Studio
+controllers. The parent and capacity fields are shared components (`ParentField`, `CapacityFields`).
+
+Owned files:
+
+- `crates/web-ui/src/topology_group_model.rs` (new), `main.rs`.
+- `crates/web-ui/src/topology_canvas.rs`, `topology_canvas_model.rs`, `topology_router_cards.rs`.
+- `crates/web-ui/src/topology_studio.rs`, `topology_source_editor.rs`.
+- `tools/frontend/studio-group-card-check.cjs` (new).
+- The C5 plan, evidence, this packet, and project notes.
+
+Checks: see `docs/frontend/evidence/topology-studio-canvas-cards/c5/README.md`. All PASS.
+
+Phase 2 backend needs (each needs an owner go): PPP rules for one profile (filter and more
+than one PPP policy), `ProfileMap` and `Fallback` in v1, rate-order edits, and DHCP server names
+in the snapshot or source-config so the card can offer a list.
+No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.

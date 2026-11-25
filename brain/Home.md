@@ -11,6 +11,7 @@ Read [[HANDOFF]] first for the current state.
 
 - [[2026-11-25-topology-studio-discovery-tray]] — C3 discovery and WAN classification
 - [[2026-11-25-topology-studio-wan-cards]] — C4 WAN card settings and unpin confirmation
+- [[2026-11-25-topology-studio-group-cards]] — C5 source group cards inside the v1 limits
 - [[2026-11-25-topology-studio-router-settings]] — C2 inline router settings
 - [[2026-11-25-topology-studio-add-router]] — C1 inline registration
 - [[2026-11-24-topology-studio-card-host]] — C0 canvas editor and input guards

@@ -27,6 +27,9 @@ pub(crate) fn Studio(
     #[prop(optional)] on_closed: Option<Callback<()>>,
     #[prop(optional)] reload_canvas: Option<Callback<()>>,
     #[prop(optional)] on_evidence: Option<Callback<RouterSourceConfig>>,
+    /// A group card: show only the rules of the policy that makes groups of this kind.
+    #[prop(optional)]
+    group: Option<SourceKind>,
 ) -> impl IntoView {
     let fields_visible = fields_visible.unwrap_or_else(|| Signal::derive(|| true));
     let connection_busy = RwSignal::new(false);
@@ -51,7 +54,11 @@ pub(crate) fn Studio(
     let caps = RwSignal::new(None::<StudioCapabilities>);
     let config = RwSignal::new(None::<RouterSourceConfig>);
     let draft = RwSignal::new(None::<StudioDraft>);
-    let section = RwSignal::new(StudioSection::Connection);
+    let section = RwSignal::new(if group.is_some() {
+        StudioSection::Sources
+    } else {
+        StudioSection::Connection
+    });
     let adding = RwSignal::new(false);
     let loading = RwSignal::new(false);
     let error = RwSignal::new(String::new());
@@ -333,6 +340,18 @@ pub(crate) fn Studio(
     });
     let credential_new = Memo::new(move |_| selected_profile().is_some_and(|p| !p.credential_set));
     let source_ready = Memo::new(move |_| draft.with(Option::is_some));
+    if let Some(kind) = group {
+        // Selection only: the draft stays clean until the operator edits it.
+        Effect::new(move |_| {
+            if source_ready.get() {
+                draft.update(|d| {
+                    if let Some(d) = d {
+                        crate::topology_group_model::select_group_policy(d, kind);
+                    }
+                });
+            }
+        });
+    }
     let select_profile = move |index: usize| {
         profile.set(index);
         let username = draft
@@ -373,13 +392,13 @@ pub(crate) fn Studio(
           })}
           <div class="studio-router-content">
             <Show when=move||fields_visible.get()>
-            <nav class="studio-section-tabs" aria-label="Router configuration sections">
+            {group.is_none().then(||view!{<nav class="studio-section-tabs" aria-label="Router configuration sections">
               {[(StudioSection::Connection,"Connection","M5 3v5h14V3M3 8h18v8H3M5 16v5M19 16v5"),(StudioSection::Access,"Access profiles","M14 7a4 4 0 1 1 0 6l-7 7H3v-4l7-7"),(StudioSection::Sources,"Source policies","M4 5h16M4 12h16M4 19h16M8 3v4M16 10v4M10 17v4")].into_iter().map(move|(part,label,path)|{
                 let label=if inline{match part{StudioSection::Connection=>"Connection",StudioSection::Access=>"Access",StudioSection::Sources=>"Sources"}}else{label};
                 view!{<button type="button" class=if inline{"quiet studio-card-tab"}else{"canvas-tool"} aria-label=label title=move||reason(part).unwrap_or(label) aria-pressed=move||(section.get()==part).to_string() disabled=move||loading.get()||reason(part).is_some()||save.busy.get()||preview.busy.get()||connection_busy.get()||wan_busy.get()
                   on:click=move|_|{credentials.update(|f|{f.password.clear();f.replace_password=false;});if part==StudioSection::Access{select_profile(profile.get_untracked());}section.set(part);}>{crate::topology_canvas::icon(path)}{inline.then(||view!{<span>{label}</span>})}</button>}
               }).collect_view()}
-            </nav>
+            </nav>})}
             <Show when=move||loading.get()><p role="status">"Loading cached router configuration…"</p></Show>
             <Show when=move||!error.get().is_empty()><p class="notice" role="status">{move||error.get()}</p></Show>
             <Show when=move||caps.get().is_none()&&!loading.get()><p class="notice">"This backend does not support Studio version 1. The connection editor remains available."</p></Show>
@@ -392,9 +411,12 @@ pub(crate) fn Studio(
                 <EditableSection router=r section=Section::Connection icons=true visible=fields_visible busy_state=connection_busy/>
               }})}}.into_any(),
               StudioSection::Sources=>view!{<Show when=move||fields_visible.get()><p class="studio-draft-note" role="note">"Local draft. Preview is optional. Save configuration sends the complete source-policy set through the current service."</p>
-                {move||caps.get().filter(|_|source_ready.get()).map(|caps|view!{<crate::topology_source_editor::SourceEditor draft caps data read_switches=inline/>})}
+                {move||caps.get().filter(|_|source_ready.get()).map(|caps|match group{
+                  Some(kind)=>view!{<crate::topology_source_editor::GroupRules draft caps data kind/>}.into_any(),
+                  None=>view!{<crate::topology_source_editor::SourceEditor draft caps data read_switches=inline/>}.into_any(),
+                })}
                 {(!inline).then(||view!{<crate::topology_studio_preview::EvidencePane state=preview/>})}</Show>
-                {inline.then(||view!{<crate::topology_discovery::DiscoveryTray session config caps draft data state=preview visible=fields_visible locked=Signal::derive(move||save.busy.get()||connection_busy.get()) busy=wan_busy reload=reload_canvas/>})}
+                {(inline&&group.is_none()).then(||view!{<crate::topology_discovery::DiscoveryTray session config caps draft data state=preview visible=fields_visible locked=Signal::derive(move||save.busy.get()||connection_busy.get()) busy=wan_busy reload=reload_canvas/>})}
               }.into_any(),
               StudioSection::Access=>view!{<Show when=move||fields_visible.get()>
                 <h3>"Access profiles"</h3><p class="field-help">"One profile can serve reads and explicit supported writes. Stored passwords never return to this page. Enter every profile username before saving the complete set. Save new profiles one at a time."</p>

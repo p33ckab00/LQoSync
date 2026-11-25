@@ -143,3 +143,24 @@ pub(crate) fn ConnectionCard(
     session=state.ctx.session data projection load_saved fields_visible=visible
     shared_context=state.ctx busy_state=busy on_closed reload_canvas on_evidence=Callback::new(move|c:web_contract::source_studio::RouterSourceConfig|state.evidence.update(|m|{m.insert(c.router_id.clone(),c);}))/>}
 }
+
+/// A source group card: the rules of the policy that makes the group, with the Studio
+/// preview and save controllers of its router.
+#[component]
+pub(crate) fn GroupCard(
+    state: RouterWorkspace,
+    router_id: String,
+    kind: web_contract::source_studio::SourceKind,
+    visible: Signal<bool>,
+    data: RwSignal<Option<web_contract::topology::TopologySummary>>,
+    projection: RwSignal<Option<web_contract::source_studio::CandidateSummary>>,
+    busy: RwSignal<bool>,
+    load_saved: Callback<()>,
+    on_closed: Callback<()>,
+) -> impl IntoView {
+    let open = RwSignal::new(true);
+    let router_id = RwSignal::new(Some(router_id));
+    view! {<crate::topology_studio::Studio inline=true open router_id group=kind
+    session=state.ctx.session data projection load_saved fields_visible=visible
+    shared_context=state.ctx busy_state=busy on_closed/>}
+}

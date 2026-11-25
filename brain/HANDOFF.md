@@ -9,6 +9,22 @@ related: ["[[2026-10-31-project-setup-and-v3-simulation]]"]
 # Handoff
 
 
+## 2026-11-25T09:17:12+08:00 (Asia/Manila) — Topology Studio C5 complete
+
+- Last agent: Claude Code. Branch: `lqosync3`. Worktree: `/home/pi/LQoSync3.0`. Base: `54dbe1b`.
+- Head: the commit that contains this entry, `feat(web): edit source rules from group cards`.
+- Owner decision: C5 stays inside the service v1 limits. PPP has one policy without a filter.
+  The rate order equals the configured order. Plan bindings are refused by v1.
+- A PPP or DHCP group card opens "Source rules": policy, read-only rate order, parent, capacity.
+- DHCP only: "Own rules for this server" copies the policy with a `lease.server` filter and a lower priority.
+- The group card reuses the Studio preview and save controllers. Preview shows the candidate on the canvas.
+- Phase 2 backend gaps (need an owner go): PPP rules for one profile, plan binding, rate-order edits,
+  and a DHCP server list from the snapshot (the operator types the name now).
+- Checks: 126 UI tests, native/Wasm Clippy, format. Both builds and 16 browser checks passed.
+- Log: `/tmp/lqosync-checks.ZIve6s/`. Evidence: `docs/frontend/evidence/topology-studio-canvas-cards/c5/`.
+- No backend, contract, fixture source, router, or production service changed. No push or deploy occurred.
+- Next: C6 (floating action bar, removal of the old dialogs), then C7 (owner screenshot review).
+
 ## 2026-11-25T08:51:19+08:00 (Asia/Manila) — Topology Studio C4 complete
 
 - Last agent: Claude Code. Codex stopped after C3 and cannot return. Claude Code owns C4–C7 now.
