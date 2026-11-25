@@ -303,6 +303,7 @@ pub(crate) fn GroupRules(
       <h4>"Rate order"</h4><p class="field-help">"The first rate source that resolves wins. The service configuration sets this order in version 1."</p>
       <ol class="studio-rates" aria-label="Rate order">{move||current(draft).map(|p|p.policy.rates.iter().map(|r|view!{<li>{rate_label(r)}</li>}).collect_view())}</ol>
       <ParentField draft data/>
+      <p class="field-help">"The parent applies to new groups only. Existing groups keep their place: move this group with its card settings."</p>
       <CapacityFields draft/>
       {(kind==SourceKind::Dhcp).then(||view!{
         <fieldset class="studio-own-rules"><legend>"Own rules for this server"</legend>

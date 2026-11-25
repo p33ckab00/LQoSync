@@ -34,10 +34,17 @@ Options:
 Fact: the translation makes one PPP source for each router. Profile groups are nodes of that
 source (`GroupKey::PppPlan`). Parent and capacity come from the one PPP policy.
 
-Option: allow more than one PPP policy when each extra policy filters only on
-`account.profile` (`eq` or `in`). The translation applies the parent and capacity of the
-matching policy to the node of that profile group. Members, identity, and rate order stay
-the same for all PPP policies. Medium change in `evaluate.rs` and its tests.
+Correction (2026-11-25, after reading `candidate()`):
+
+- The translation keeps existing nodes with their place and settings. A policy parent
+  applies only to a new group node.
+- Capacity factors belong to the source (`group.factors`), not to a profile node.
+  One PPP source has one set of factors for all profiles.
+
+So rules for one profile can only set the parent of a profile group that does not exist yet.
+A per-profile capacity needs an engine change. The card settings of each group already move
+the group (`node.move`) and set its capacity (`card.capacity`).
+The group card now says that the policy parent applies to new groups only.
 
 ## Gap 4: plan binding
 
@@ -50,5 +57,6 @@ Large change: engine, preflight, legacy writer parity, and migration tests. It d
 
 ## Recommendation
 
-Do gap 3 next. It needs no change to the rate engine.
-Decide gap 2 (A, B, or C) before gap 4.
+Owner decisions (2026-11-25): gap 2 uses option B (an order for each router).
+Gap 3 was approved on the first description. That description was wrong. It waits for a new decision.
+Gap 2 needs its own plan before code: engine, preflight, legacy writer, and migration.

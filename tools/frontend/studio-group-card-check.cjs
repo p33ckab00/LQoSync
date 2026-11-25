@@ -26,6 +26,7 @@ try{
  assert.equal(await card.getByRole('button',{name:'Move rate up'}).count(),0,'v1 rate order is read-only');
  assert.equal(await card.getByLabel('DHCP server name',{exact:true}).count(),0,'no PPP profile split in v1');
  assert.match(await card.innerText(),/every PPP profile group of this policy/);
+ await card.getByText('The parent applies to new groups only. Existing groups keep their place: move this group with its card settings.',{exact:true}).waitFor();
  await card.getByLabel('Download factor',{exact:true}).fill('1.25');assert.equal(writes.length,collected,'edits stay local');
  await p.screenshot({path:`${out}/group-card-ppp.png`});
  for(const width of [390]){await p.setViewportSize({width,height:1000});assert.ok(await card.locator('.canvas-inline-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'no sideways scroll');await p.emulateMedia({colorScheme:'dark'});await p.screenshot({path:`${out}/group-card-ppp-390-dark.png`});await p.emulateMedia({colorScheme:'light'});}
