@@ -2,8 +2,12 @@
 
 Status: draft for owner review. No code exists for this design.
 Written by: Claude Code, 2026-11-25 (Asia/Manila). Base: `lqosync3` `b74f97d`.
-Inputs: the owner discussion of 2026-11-25, a source audit of `crates/web-ui`, and an
-external review (LibreQoS documents, NN/g, and an earlier ChatGPT draft that the owner gave).
+Revised: 2026-11-28. The revision adds the layered Sankey and the distro configuration of the
+mockup (artboards 4 and 5, 2026-11-27), the subscriber table, and the live-rate sources of
+`2026-11-28-sankey-libreqos-tree-mirror-design.md`.
+Inputs: the owner discussion of 2026-11-25 and 2026-11-28, a source audit of `crates/web-ui`,
+an external review (LibreQoS documents, NN/g, and an earlier ChatGPT draft that the owner
+gave), and the design canvas "Topology Studio UX mockup" (sample data only).
 
 ## 1. Intent
 
@@ -33,6 +37,8 @@ before the legacy-writer cutover.
 - A separate setup page or wizard page.
 - Plan binding (Phase 2 gap 4). The PPP speed settings plan stays on hold until the week
   of 2026-11-30 (`docs/superpowers/plans/2026-11-25-ppp-router-speed-settings.md`).
+- Speed schedules. This design keeps a place for them (section 7.7), but the schedule
+  behavior is a separate design that comes after this one.
 
 ## 4. Anti-goals
 
@@ -68,58 +74,96 @@ The design fails if one of these occurs:
 
 The canvas has a setup state and an operational state. They are not tabs.
 
-- **Setup state.** A short checklist shows the open steps: Routers, Sources and speed
-  settings, WANs, Groups, Review and apply. Each step opens the card that holds it.
-- **Operational state.** When all steps are complete, the checklist collapses to "Setup ✓".
-  The Sankey fills the canvas. The checklist opens again when a router, a source, or a
+- **Setup state.** A setup strip at the bottom of the canvas shows five steps in this order:
+  1. Core router
+  2. WANs
+  3. LibreQoS
+  4. Distro routers
+  5. Services read
+
+  Each step has a mark: done (✓), current, or not started. Next to the current column, a
+  "Next step" hint says what to do, for example "Open the cog on FSE-CORE, then Discover WANs
+  and select WAN1 and WAN2". The strip also has the buttons "+ Add router" and
+  "+ Add LibreQoS". The cards appear on the canvas one column at a time, as the steps are
+  done (mockup artboard 4).
+- **Operational state.** When all steps are complete, the strip collapses to "Setup ✓".
+  The Sankey fills the canvas. The strip opens again when a router, a source, or a
   setting changes.
 
 ### 7.2 Where each current feature goes
 
 | Current feature | New place |
 | --- | --- |
-| Router source configuration dialog | Router card (Connection, Access, Sources) |
-| Router inventory dialog (Find WAN interfaces, Discover sources, Refresh observations) | Discover on the router card |
-| Card settings for WAN and group cards | WAN card and group card |
-| Policies tab → Source factors | Group card (the only place for the capacity factor) |
-| Policies tab → Speed rules (minimum and maximum per subscriber) | Speed settings of the source |
-| Policies tab → Fallback | Speed settings of the source (the last step of the speed read) |
-| Policies tab → Local plans | Speed settings (catalog) and the subscriber card (apply a plan) |
-| Assignments tab | Subscriber search and the subscriber card |
+| Router source configuration dialog | Cog of the Core, LibreQoS, or Distro card (Connection, Access, Sources) |
+| Router inventory dialog (Find WAN interfaces, Discover sources, Refresh observations) | Discover in the cog of the Core or Distro card |
+| Card settings for WAN and group cards | Cog of the WAN card. Group settings: the group node table of the distro configuration |
+| Policies tab → Source factors | Group node table of the distro configuration (the only place for the capacity factor) |
+| Policies tab → Speed rules (minimum and maximum per subscriber) | Speed settings of the distro configuration |
+| Policies tab → Fallback | Speed settings of the distro configuration (the last step of the speed read) |
+| Policies tab → Local plans | Speed settings of the distro configuration (catalog) and the subscriber card (apply a plan) |
+| Assignments tab | Subscriber table, search, and the subscriber card |
 | Changes tab | History, from the status summary |
 | Preview and evidence tool | Review and apply step |
-| Topology settings, Subscriber allocation, Excluded sources tools | Setup checklist steps (Groups, Sources) |
+| Topology settings, Subscriber allocation, Excluded sources tools | Setup strip steps (Distro routers, Services read) |
 | Sankey, minimap, List view, zoom controls | Stay |
 
 The capacity factor has three places today: Policies → Source factors, the group card
-capacity (C5), and Card settings capacity. After this design it has one place.
+capacity (C5), and Card settings capacity. After this design it has one place: the group
+node table of the distro configuration.
 
-**Speed settings** is one section of the source configuration. It holds, in this order:
+**Distro configuration** opens from the cog of a Distro card as a side panel (mockup
+artboard 5). The status chip shows "Draft · <distro> · not saved" while it has changes. It
+holds, in this order:
 
-1. The speed read order. Example for PPP: active comment, profile comment, profile name,
-   system fallback. The order is configuration (`[speed] pppoe_sources`).
-2. The speed rules (minimum and maximum per subscriber).
-3. The fallback rate.
-4. The plan catalog.
+1. **Services to read.** One checkbox for each of PPP, DHCP, IPoE, and Hotspot. Each one
+   shows what it reads on the router, for example `/ppp/secret · active · profile`.
+2. **Speed settings**, in this order:
+   1. The speed read order, with up and down buttons. Example for PPP: active comment,
+      profile comment, profile name, system fallback. The first source with a valid rate
+      wins. Formats: 50K, 5M, 5G, 5T. The order is configuration (`[speed] pppoe_sources`).
+   2. The speed rules (minimum and maximum per subscriber).
+   3. The system fallback rate, for example `10M/10M`.
+   4. The plan catalog.
+3. **Group nodes found.** One row for each profile or server that the router has. Each row
+   is one group node on the canvas. Columns: profile or server (with a service badge),
+   display name (optional), speed calculation (Automatic: plans × factor, or Fixed rate),
+   factor or rate (with the result, for example "90 plans 2.25 Gbps × 0.5 = 1.13 Gbps"), and
+   online / offline counts. This table is the only place for the capacity factor.
+
+The footer has "Discard" and "Save configuration". After Save, new and changed group nodes
+show on the canvas at once. The group (Profile) cards on the canvas stay read-only.
 
 ### 7.3 Sankey layers
 
-- The layers come from the depth of the tree (automatic, as today): WAN, router (if any), group.
-- Remove the column headers ("WAN", "Group", "Service tier"). Each card has its kind label.
-- Replace the "Service tier" column with **subscriber columns**:
-  - One thin row for each subscriber: name and speed. No classification by access type.
-  - At most 100 rows in one column. Subscriber 101 starts a new column to the right.
-  - Rows follow the group order. A group stays in one column if it fits in the free rows.
-    A group with more than 100 subscribers continues in the next columns.
-  - The group ribbon ends at the first subscriber column as one band for each group.
-  - At low zoom, each row is a short line or a dot.
-- Select a subscriber (click or search): draw one thin, continuous ribbon from its WAN,
-  through its router and group, to its row. Dim the other ribbons. Open the subscriber card.
-- Select a group: highlight the rows of its subscribers.
-- Router cards are setup cards, not flow cards. Put them in a setup strip outside the layers.
-- The group card shows its access type (PPPoE, IPoE, Hotspot) as a badge.
-- The group card explains its capacity, for example
+The Sankey has six columns, from left to right (mockup artboard 4):
+
+| Column | Card | Card text | Live rate source |
+| --- | --- | --- | --- |
+| Core | The core router, with a cog | Router kind, selected WAN count | Sum of the WAN interface rates of the router (MikroTik) |
+| WAN | One card for each WAN | Interface and capacity, online count | WAN interface byte counters (MikroTik) |
+| LibreQoS | The LibreQoS server, with a cog | Mode (for example bridge), connection state | Bridge total from the lqosd bus |
+| Distro | One card for each distro router, with a cog | Services read, online count | Sum of the circuit rates below it (LibreQoS) |
+| Profile | One card for each group node, read-only | Display name, profile or server ID, service badge, online / offline | Sum of the circuit rates below it (LibreQoS) |
+| Service | PPPoE, DHCP / IPoE, Hotspot | Profile count, distro count, online / offline, "Open subscribers" | Sum of the circuit rates below it (LibreQoS) |
+
+- Remove the column headers. Each card has its kind label.
+- Ribbons into a Profile or Service card have the color of the service: PPPoE, DHCP, and
+  Hotspot each have one color. The colors also differ in lightness.
+- The ribbon width is the configured capacity. The live rate is the bright inner band
+  (owner decision of 2026-11-24).
+- The Core and WAN values come from MikroTik. They are usually larger than the ribbons that
+  leave them, because the routers also carry traffic that does not go through LibreQoS. The
+  owner accepts this (2026-11-28). The tooltip of each value names its source: "MikroTik
+  interface counter" or "LibreQoS".
+- Each source has its own freshness. A stale source shows "stale", never 0, and does not
+  hide the other sources.
+- The Profile card explains its capacity, for example
   "120 subscribers · plans 2.4 Gbps × factor 0.5 = 1.2 Gbps".
+- "Open subscribers" on a Service card opens the subscriber table (section 7.7) for that
+  service.
+- Select a subscriber (a table row or the search): draw one thin, continuous ribbon from its
+  WAN, through LibreQoS, its distro, and its profile, to its service card. Dim the other
+  ribbons.
 
 ### 7.4 Status summary
 
@@ -185,9 +229,25 @@ Notes for the builder:
 - When a WAN disappears from the canvas, its group instances have no subscribers.
   Hide them too. The registry keeps the WAN node and its instances.
 
-### 7.7 Subscriber search and card
+### 7.7 Subscriber table, search, and card
 
-- One search field on the canvas. It finds a subscriber by name, IP address, or MAC address.
+The subscriber table replaces the subscriber columns of the first draft (owner, 2026-11-28).
+
+- "Open subscribers" on a Service card opens a side panel with a table of the subscribers of
+  that service.
+- Columns: name, IP address, profile, distro, WAN, speed (download / upload), speed source,
+  live rate (LibreQoS), state (online or offline), and schedule.
+- The table has a filter field and pages. The service sends one page at a time.
+- The **Schedule** column is a place for a shared Schedule Profile, for example
+  "Night boost · 50M → 100M at 22:00". In this design, the column shows "—" and does nothing.
+  The scheduler design (after this one) fills it. The header of the column has the link
+  "Manage profiles" that opens the "Schedule profiles" side panel. The canvas header has the
+  same entry, next to Rebalance. Version 1 of the scheduler applies to subscribers only. An
+  Automatic group follows the scheduled subscriber rates by recalculation.
+- A click on a row selects the subscriber in the Sankey (section 7.3) and opens the
+  subscriber card.
+- One search field in the canvas header. It finds a subscriber by name, IP address, or MAC
+  address, and opens the same table and card.
 - The subscriber card shows:
   - the download and upload speed,
   - the speed source and each rejected source with its reason (for example, "profile
@@ -214,17 +274,21 @@ Notes for the builder:
 | Exception counts in the summary (fallback speed, stale read, no speed read, WAN down) | Section 7.4. |
 | Output target and legacy-writer state in the status | Section 7.4. |
 | Accept the unit `T` (decimal terabit) in the profile-name speed, with a bounded pattern | The owner example "5T". Today the pattern accepts only k, m, and g. |
-| Subscriber rows (name, speed, group, WAN) for the subscriber columns, with a page limit | Section 7.3. |
+| Subscriber table rows (name, IP, profile, distro, WAN, speed, speed source, state), one page at a time, with a filter | Section 7.7. |
+| Live rates: circuit rates from the lqosd bus and WAN rates from MikroTik byte counters | Section 7.3. See `2026-11-28-sankey-libreqos-tree-mirror-design.md`. |
+| The bridge total for the LibreQoS card (`GetCurrentThroughput` on the same bus reader) | Section 7.3. |
 
 ## 9. Order of work
 
 1. **Reliability.** Durable snapshot, a populated canvas after restart, the status summary
    with the legacy-writer state.
-2. **Consolidation.** Router, WAN, and group cards. Speed settings. The setup checklist.
+2. **Consolidation.** Core, WAN, LibreQoS, Distro, and Profile cards. The distro
+   configuration panel. The setup strip.
    A feature-parity checklist and browser tests, then the removal of the old tabs and dialogs.
-3. **Sankey.** Subscriber columns, the continuous path of a selected subscriber, no column
-   headers, router cards in a setup strip.
-4. **Explainability.** Subscriber search and card, grouped exceptions.
+3. **Sankey.** The six columns, Service cards, live rates from their sources, no column
+   headers.
+4. **Explainability.** Subscriber table (with the empty Schedule column), search and card,
+   the continuous path of a selected subscriber, grouped exceptions.
 5. **Rebalance and failover.** Shaping and routing move together, the canvas icon, the hold
    time, and the result in history.
 
@@ -236,9 +300,20 @@ Notes for the builder:
 - Rebalance: automatic, one canvas icon, no preview, subscribers and WANs only.
 - Shaping and routing always agree, also on WAN failover.
 - A failed WAN disappears from the canvas, and the Sankey shows the moved subscribers.
-- Subscriber columns of at most 100 rows replace the Service tier column.
+- ~~Subscriber columns of at most 100 rows replace the Service tier column.~~ Replaced on
+  2026-11-28: Service cards stay, and "Open subscribers" opens a subscriber table.
 - A selected subscriber has one continuous ribbon to its row.
 - The Policies tab content moves into the source and group configuration.
+
+### Decided by the owner (2026-11-28)
+
+- The Sankey shows the LibreQoS Tree page numbers for circuits, profiles, distros, and
+  services. The Core and WAN values come from MikroTik. A difference between the two is
+  correct and expected.
+- "Open subscribers" opens a table of the subscribers of that service.
+- Each subscriber row selects one shared Schedule Profile. The profiles have their own side
+  panel. Version 1 of the scheduler is for subscribers only.
+- Order of work: this UX design first, then a separate scheduler design.
 
 ## 11. Builder calls (owner can change)
 
@@ -246,22 +321,28 @@ Notes for the builder:
 - The "WAN down" notice in the status, and the result line after a rebalance.
 - The hold time before failback (value left to the builder, configurable).
 - A group stays in one subscriber column when it fits.
-- Router cards in a setup strip outside the Sankey layers.
 - Hide the empty group instances of a WAN that is down.
-- The badge for the access type on the group card.
+- The badge for the access type on the Profile card.
+- The columns of the subscriber table, and one page at a time (size left to the builder).
+- The bridge total from `GetCurrentThroughput` as the live value of the LibreQoS card.
+- The "Manage profiles" entries: the Schedule column header and the canvas header.
+- The order of sections in the distro configuration panel (from artboard 5).
+- A cog on the WAN card for its settings (artboard 4 shows no cog on WAN cards).
 
 ## 12. Open items
 
 - The default PPP speed read order. The owner example (active comment, profile comment,
   profile name, fallback) differs from the configuration default, which also has
   `secret_comment` and `profile_rate_limit`. The order is configuration, not code.
-- The largest subscriber count that the Studio must show. The subscriber columns need a
-  page limit for the contract.
-- Visual mockups of sections 7.1, 7.3, and 7.7 before the build.
+- The source that IPoE reads on the router (artboard 5 shows `[IPoE SOURCE: OPEN]`).
+- The CPU value on the LibreQoS card. The mockup shows "CPU 18%", but no source for it is
+  decided. Until then, the card does not show it.
+- Online or offline members in the group capacity (an open item from an earlier discussion).
+- A visual mockup of the subscriber table and the "Schedule profiles" panel.
 
 ## 13. Left to the builder
 
 - Component split, file names, and the order of the browser checks.
-- The layout of the setup checklist and the setup strip.
+- The layout of the setup strip and the "Next step" hint.
 - The row height of the subscriber columns, and their look at low zoom.
 - The exact text of help lines, if the meaning stays.
