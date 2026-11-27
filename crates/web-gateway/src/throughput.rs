@@ -1,17 +1,36 @@
-//! Live throughput by placement: the dataplane host sample (`subscriber-telemetry.json`) joined
-//! by address to the placed subscribers of the cached topology view (`topology.json`). It reads
-//! two service caches only: no router, bridge, or service call.
+//! Live throughput by placement: the LibreQoS circuit rates (`libreqos-circuits.json`) joined
+//! by address to the placed subscribers of the cached topology view (`topology.json`), and the
+//! MikroTik WAN interface rates (`wan-rates.json`) for the WAN and Core cards. It reads service
+//! caches only: no router, bridge, or service call.
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::Path;
-use web_contract::topology::{FlowThroughput, NodeThroughput, TopologyThroughput, TopologyView};
+use web_contract::topology::{
+    FlowThroughput, NodeThroughput, SOURCE_LIBREQOS, SOURCE_MIKROTIK, TopologyThroughput,
+    TopologyView,
+};
 
-pub const TELEMETRY: &str = "subscriber-telemetry.json";
-/// The service host sample has at most this many rows (`subscriber_stats::LIMIT`).
-const SAMPLE_LIMIT: usize = 512;
-/// The service treats an older sample as stale (`subscriber_stats::MAX_AGE`).
-const MAX_AGE: u64 = 15;
+pub const TELEMETRY: &str = "libreqos-circuits.json";
+pub const WAN_RATES: &str = "wan-rates.json";
+/// The service reads the bus each 2 s; an older read is stale (`libreqos_circuits::MAX_AGE`).
+const MAX_AGE: u64 = 10;
+
+/// The WAN interface rates of the service (`wan_monitor::WanRates`).
+#[derive(Debug, Default, Deserialize)]
+pub struct WanRates {
+    pub version: u32,
+    pub interval: u64,
+    #[serde(default)]
+    pub wans: BTreeMap<String, WanRate>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct WanRate {
+    pub down_bps: u64,
+    pub up_bps: u64,
+    pub at: u64,
+}
 
 /// The fields of the service host sample that this view reads.
 #[derive(Debug, Default, Deserialize)]
@@ -61,14 +80,110 @@ struct Sum {
 /// WAN stream between two canvas cards: the sum of the hosts whose tree path crosses that pair.
 /// The WAN of a host is the nearest WAN node on its path, else its routing WAN. A path without a
 /// WAN node starts with a flow from the routing WAN card.
-pub fn compute(view: &TopologyView, telemetry: Option<&Telemetry>, now: u64) -> TopologyThroughput {
-    let Some(t) = telemetry.filter(|t| t.version == 1) else {
-        return TopologyThroughput {
+pub fn compute(
+    view: &TopologyView,
+    circuits: Option<&Telemetry>,
+    wan: Option<&WanRates>,
+    now: u64,
+) -> TopologyThroughput {
+    let mut out = match circuits.filter(|t| t.version == 1) {
+        Some(t) => join(view, t, now),
+        None => TopologyThroughput {
             stale: true,
-            reason: Some("no dataplane host sample".into()),
+            reason: Some("no LibreQoS sample".into()),
             ..Default::default()
-        };
+        },
     };
+    overlay_wans(&mut out, view, wan, now);
+    out
+}
+
+/// The WAN and Core values from the MikroTik WAN rates, when they are fresh: a WAN node takes
+/// its interface rate, and a parent above WANs (the Core) takes the sum of their rates.
+fn overlay_wans(
+    out: &mut TopologyThroughput,
+    view: &TopologyView,
+    wan: Option<&WanRates>,
+    now: u64,
+) {
+    out.wan_stale = true;
+    let Some(w) = wan.filter(|w| w.version == 1) else {
+        return;
+    };
+    let max_age = 3 * w.interval.max(1);
+    let fresh: BTreeMap<&str, WanRate> = w
+        .wans
+        .iter()
+        .filter(|(_, r)| now >= r.at && now - r.at <= max_age)
+        .map(|(id, r)| (id.as_str(), *r))
+        .collect();
+    out.wan_updated = w.wans.values().map(|r| r.at).max().unwrap_or(0);
+    out.wan_stale = fresh.is_empty();
+    let find = |id: &str| view.nodes.iter().find(|n| n.id == id);
+    let card = |n: &web_contract::topology::Node| {
+        if n.card_id.is_empty() {
+            n.id.clone()
+        } else {
+            n.card_id.clone()
+        }
+    };
+    let mut set =
+        |id: &str, down: u64, up: u64| match out.nodes.iter_mut().find(|n| n.node_id == id) {
+            Some(n) => {
+                (n.down_bps, n.up_bps) = (down, up);
+                n.source = SOURCE_MIKROTIK.into();
+            }
+            None => out.nodes.push(NodeThroughput {
+                node_id: id.to_string(),
+                down_bps: down,
+                up_bps: up,
+                hosts: 0,
+                rtt_ms: None,
+                source: SOURCE_MIKROTIK.into(),
+            }),
+        };
+    let mut cores: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let mut lines: Vec<FlowThroughput> = Vec::new();
+    for n in view.nodes.iter().filter(|n| n.kind == "wan") {
+        let Some(r) = fresh.get(n.id.as_str()) else {
+            continue;
+        };
+        set(&n.id, r.down_bps, r.up_bps);
+        let Some(p) = n
+            .parent
+            .as_deref()
+            .and_then(find)
+            .filter(|p| p.kind != "wan")
+        else {
+            continue;
+        };
+        let c = cores.entry(p.id.as_str()).or_default();
+        c.0 = c.0.saturating_add(r.down_bps);
+        c.1 = c.1.saturating_add(r.up_bps);
+        lines.push(FlowThroughput {
+            from: card(p),
+            to: card(n),
+            wan: Some(n.id.clone()),
+            down_bps: r.down_bps,
+            up_bps: r.up_bps,
+            source: SOURCE_MIKROTIK.into(),
+        });
+    }
+    for (id, (down, up)) in cores {
+        set(id, down, up);
+    }
+    for line in lines {
+        out.flows
+            .retain(|f| !(f.from == line.from && f.to == line.to && f.wan == line.wan));
+        out.flows.push(line);
+    }
+    out.nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    out.flows
+        .sort_by(|a, b| (&a.from, &a.to, &a.wan).cmp(&(&b.from, &b.to, &b.wan)));
+}
+
+/// The LibreQoS part: circuit rates by placement.
+fn join(view: &TopologyView, t: &Telemetry, now: u64) -> TopologyThroughput {
     let live = !t.stale && t.updated > 0 && now >= t.updated && now - t.updated <= MAX_AGE;
     let owner: HashMap<IpAddr, (&str, Option<&str>)> = view
         .subscribers
@@ -108,9 +223,8 @@ pub fn compute(view: &TopologyView, telemetry: Option<&Telemetry>, now: u64) -> 
     let card_of = |id: &'_ str| card.get(id).copied().unwrap_or(id).to_string();
     let mut sums: HashMap<&str, Sum> = HashMap::new();
     let mut lines: BTreeMap<(String, String, Option<String>), (u64, u64)> = BTreeMap::new();
-    let (mut unmapped, mut sampled) = (0u64, 0usize);
+    let mut unmapped = 0u64;
     for (ip, rate) in t.hosts.values().flat_map(|ips| ips.iter()) {
-        sampled += 1;
         let Some((node, routing_wan)) = owner.get(ip) else {
             unmapped += 1;
             continue;
@@ -161,6 +275,7 @@ pub fn compute(view: &TopologyView, telemetry: Option<&Telemetry>, now: u64) -> 
                 up_bps: s.up,
                 hosts: s.hosts,
                 rtt_ms: median(s.rtt),
+                source: SOURCE_LIBREQOS.into(),
             })
         })
         .collect();
@@ -168,14 +283,14 @@ pub fn compute(view: &TopologyView, telemetry: Option<&Telemetry>, now: u64) -> 
     TopologyThroughput {
         updated: t.updated,
         stale: !live,
-        complete: live && placement_current && unmapped == 0 && sampled < SAMPLE_LIMIT,
+        complete: live && placement_current && unmapped == 0,
         reason: if live {
             None
         } else {
             Some(
                 t.reason
                     .clone()
-                    .unwrap_or_else(|| "the host sample is old".into()),
+                    .unwrap_or_else(|| "the LibreQoS sample is old".into()),
             )
         },
         nodes,
@@ -187,17 +302,20 @@ pub fn compute(view: &TopologyView, telemetry: Option<&Telemetry>, now: u64) -> 
                 wan,
                 down_bps: down,
                 up_bps: up,
+                source: SOURCE_LIBREQOS.into(),
             })
             .collect(),
         unmapped_hosts: unmapped,
+        ..Default::default()
     }
 }
 
 /// The broker answer: `None` when the service has written no topology view yet.
 pub fn load(root: &Path, now: u64) -> Option<TopologyThroughput> {
     let view = crate::topology::load(root)?;
-    let telemetry: Option<Telemetry> = crate::overview::read(root, TELEMETRY);
-    Some(compute(&view, telemetry.as_ref(), now))
+    let circuits: Option<Telemetry> = crate::overview::read(root, TELEMETRY);
+    let wan: Option<WanRates> = crate::overview::read(root, WAN_RATES);
+    Some(compute(&view, circuits.as_ref(), wan.as_ref(), now))
 }
 
 #[cfg(test)]
@@ -269,7 +387,7 @@ mod tests {
 
     #[test]
     fn rates_roll_up_to_each_node_and_follow_the_canvas_flows() {
-        let t = compute(&view(false), Some(&sample(100, &[])), 105);
+        let t = compute(&view(false), Some(&sample(100, &[])), None, 105);
         assert!(!t.stale && t.complete, "{t:?}");
         assert_eq!(
             (node(&t, "ppp-1").down_bps, node(&t, "ppp-1").hosts),
@@ -304,35 +422,18 @@ mod tests {
     #[test]
     fn a_missing_part_is_never_complete() {
         // An old sample is stale; its values stay, labeled.
-        let old = compute(&view(false), Some(&sample(100, &[])), 200);
+        let old = compute(&view(false), Some(&sample(100, &[])), None, 200);
         assert!(old.stale && !old.complete && old.reason.is_some());
         // A host that no placed subscriber owns is counted, in no node.
-        let extra = compute(&view(false), Some(&sample(100, &["192.0.2.9"])), 101);
+        let extra = compute(&view(false), Some(&sample(100, &["192.0.2.9"])), None, 101);
         assert_eq!(extra.unmapped_hosts, 1);
         assert!(!extra.complete);
         assert_eq!(node(&extra, "wan-1").down_bps, 30_000_000);
         // A stale placement makes the join uncertain.
-        assert!(!compute(&view(true), Some(&sample(100, &[])), 101).complete);
+        assert!(!compute(&view(true), Some(&sample(100, &[])), None, 101).complete);
         // No sample at all.
-        let none = compute(&view(false), None, 101);
+        let none = compute(&view(false), None, None, 101);
         assert!(none.stale && !none.complete && none.nodes.is_empty());
-        // A sample at its row limit can be cut, even when every host is placed.
-        let ips: Vec<String> = (0..SAMPLE_LIMIT - 3)
-            .map(|i| format!("10.0.{}.{}", i / 250, i % 250))
-            .collect();
-        let mut placed = view(false);
-        for (i, ip) in ips.iter().enumerate() {
-            placed.subscribers.push(serde_json::from_value(json!({"id": format!("x{i}"), "identities": [],
-                "plan_id": null, "pin": null, "assignment": null, "active": {"node": "ppp-2", "ips": [ip],
-                "min_mbps": [1.0, 1.0], "max_mbps": [1.0, 1.0], "fallback": false}})).unwrap());
-        }
-        let refs: Vec<&str> = ips.iter().map(String::as_str).collect();
-        let full = compute(&placed, Some(&sample(100, &refs)), 101);
-        assert_eq!(full.unmapped_hosts, 0);
-        assert!(!full.complete, "512 sampled hosts can be a cut sample");
-        let mut fewer = sample(100, &refs);
-        fewer.hosts.pop_last();
-        assert!(compute(&placed, Some(&fewer), 101).complete);
     }
 
     #[test]
@@ -345,7 +446,7 @@ mod tests {
                 r.rtt_ms = Some(f64::INFINITY);
             }
         }
-        let out = compute(&view(false), Some(&t), 101);
+        let out = compute(&view(false), Some(&t), None, 101);
         assert_eq!(
             (node(&out, "wan-1").down_bps, node(&out, "wan-1").up_bps),
             (0, 0)
@@ -405,7 +506,7 @@ mod tests {
                 ("s3", "ppp-2", "100.64.0.3", None),
             ],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         assert_eq!(
             flows(&t),
             [
@@ -427,7 +528,7 @@ mod tests {
             ],
             &[("s1", "ppp-1", "100.64.0.1", None)],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         assert_eq!(
             flows(&t),
             [
@@ -447,7 +548,7 @@ mod tests {
             ],
             &[("s1", "ppp-1", "100.64.0.1", Some("wan-1"))],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         assert_eq!(
             flows(&t),
             [
@@ -467,7 +568,7 @@ mod tests {
             ],
             &[("s1", "ppp-1", "100.64.0.1", Some("wan-2"))],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         assert_eq!(
             flows(&t),
             [("wan-1", "source:ppp", Some("wan-1"), 10_000_000)]
@@ -483,7 +584,7 @@ mod tests {
             ],
             &[("s1", "ppp-1", "100.64.0.1", None)],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         assert_eq!(flows(&t), [("distro", "source:ppp", None, 10_000_000)]);
         assert_eq!(t.unmapped_hosts, 2, "hosts 2 and 3 have no subscriber");
     }
@@ -507,7 +608,7 @@ mod tests {
                 ("s3", "ppp-2", "100.64.0.3", None),
             ],
         );
-        let t = compute(&v, Some(&sample(100, &[])), 101);
+        let t = compute(&v, Some(&sample(100, &[])), None, 101);
         let mut sums: BTreeMap<(&str, Option<&str>), (u64, u64)> = BTreeMap::new();
         for (from, to, wan, down) in flows(&t) {
             sums.entry((from, wan)).or_default().1 += down;
@@ -518,5 +619,150 @@ mod tests {
                 assert_eq!(inflow, outflow, "{card} {wan:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_512_row_limit_no_longer_marks_the_result_partial() {
+        let ips: Vec<String> = (0..600)
+            .map(|i| format!("10.0.{}.{}", i / 250, i % 250))
+            .collect();
+        let mut placed = view(false);
+        for (i, ip) in ips.iter().enumerate() {
+            placed.subscribers.push(serde_json::from_value(json!({"id": format!("x{i}"), "identities": [],
+                "plan_id": null, "pin": null, "assignment": null, "active": {"node": "ppp-2", "ips": [ip],
+                "min_mbps": [1.0, 1.0], "max_mbps": [1.0, 1.0], "fallback": false}})).unwrap());
+        }
+        let refs: Vec<&str> = ips.iter().map(String::as_str).collect();
+        let full = compute(&placed, Some(&sample(100, &refs)), None, 101);
+        assert_eq!(full.unmapped_hosts, 0);
+        assert!(full.complete, "{full:?}");
+    }
+
+    #[test]
+    fn circuit_rates_sum_by_placement_from_the_new_cache() {
+        assert_eq!(TELEMETRY, "libreqos-circuits.json");
+        let t = compute(&view(false), Some(&sample(100, &[])), None, 101);
+        assert!(!t.stale);
+        assert_eq!(node(&t, "ppp-1").down_bps, 30_000_000);
+        assert_eq!(node(&t, "ppp-1").source, SOURCE_LIBREQOS);
+        assert!(t.flows.iter().all(|f| f.source == SOURCE_LIBREQOS));
+    }
+
+    #[test]
+    fn libreqos_rates_are_stale_after_ten_seconds() {
+        assert!(!compute(&view(false), Some(&sample(100, &[])), None, 110).stale);
+        let old = compute(&view(false), Some(&sample(100, &[])), None, 111);
+        assert!(old.stale);
+        assert_eq!(old.reason.as_deref(), Some("the LibreQoS sample is old"));
+        let mut gone = sample(100, &[]);
+        gone.stale = true;
+        gone.reason = Some("LibreQoS bus unavailable".into());
+        let t = compute(&view(false), Some(&gone), None, 101);
+        assert_eq!(t.reason.as_deref(), Some("LibreQoS bus unavailable"));
+    }
+
+    fn wan_rates(rates: &[(&str, u64, u64)]) -> WanRates {
+        WanRates {
+            version: 1,
+            interval: 10,
+            wans: rates
+                .iter()
+                .map(|(id, down, at)| {
+                    (
+                        id.to_string(),
+                        WanRate {
+                            down_bps: *down,
+                            up_bps: down / 10,
+                            at: *at,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// `core` above `wan-1`; `wan-2` at the root. Hosts 1 and 2 (10 + 20 Mbps) under `wan-1`.
+    fn core_view() -> TopologyView {
+        tree(
+            &[
+                ("core", None, "intermediate", "core"),
+                ("wan-1", Some("core"), "wan", "wan-1"),
+                ("wan-2", None, "wan", "wan-2"),
+                ("ppp-1", Some("wan-1"), "group", "source:ppp"),
+                ("ppp-2", Some("wan-2"), "group", "source:ppp"),
+            ],
+            &[
+                ("s1", "ppp-1", "100.64.0.1", None),
+                ("s2", "ppp-1", "100.64.0.2", None),
+                ("s3", "ppp-2", "100.64.0.3", None),
+            ],
+        )
+    }
+
+    fn flow<'a>(t: &'a TopologyThroughput, from: &str, to: &str) -> Option<&'a FlowThroughput> {
+        t.flows.iter().find(|f| f.from == from && f.to == to)
+    }
+
+    #[test]
+    fn a_wan_card_and_its_core_show_the_mikrotik_rate() {
+        let w = wan_rates(&[("wan-1", 50_000_000, 105)]);
+        let t = compute(&core_view(), Some(&sample(100, &[])), Some(&w), 110);
+        assert!(!t.wan_stale);
+        assert_eq!(t.wan_updated, 105);
+        assert_eq!(
+            (node(&t, "wan-1").down_bps, node(&t, "wan-1").up_bps),
+            (50_000_000, 5_000_000)
+        );
+        assert_eq!(node(&t, "wan-1").source, SOURCE_MIKROTIK);
+        assert_eq!(node(&t, "core").down_bps, 50_000_000);
+        assert_eq!(node(&t, "core").source, SOURCE_MIKROTIK);
+        let into = flow(&t, "core", "wan-1").unwrap();
+        assert_eq!(
+            (into.down_bps, into.source.as_str(), into.wan.as_deref()),
+            (50_000_000, SOURCE_MIKROTIK, Some("wan-1"))
+        );
+        let below = flow(&t, "wan-1", "source:ppp").unwrap();
+        assert_eq!(
+            (below.down_bps, below.source.as_str()),
+            (30_000_000, SOURCE_LIBREQOS)
+        );
+    }
+
+    #[test]
+    fn a_root_wan_gets_a_mikrotik_node_rate_without_a_flow() {
+        let w = wan_rates(&[("wan-2", 40_000_000, 105)]);
+        let t = compute(&core_view(), Some(&sample(100, &[])), Some(&w), 110);
+        assert_eq!(node(&t, "wan-2").down_bps, 40_000_000);
+        assert_eq!(node(&t, "wan-2").source, SOURCE_MIKROTIK);
+        assert!(t.flows.iter().all(|f| f.to != "wan-2"));
+        assert_eq!(
+            node(&t, "core").source,
+            SOURCE_LIBREQOS,
+            "wan-1 has no WAN rate"
+        );
+    }
+
+    #[test]
+    fn each_source_keeps_its_own_freshness() {
+        let w = wan_rates(&[("wan-1", 50_000_000, 105)]);
+        let t = compute(&core_view(), Some(&sample(50, &[])), Some(&w), 110);
+        assert!(t.stale && !t.wan_stale);
+        assert_eq!(node(&t, "wan-1").source, SOURCE_MIKROTIK);
+        let none = compute(&core_view(), None, Some(&w), 110);
+        assert!(none.stale && !none.wan_stale);
+        assert_eq!(node(&none, "core").down_bps, 50_000_000);
+        let old = wan_rates(&[("wan-1", 50_000_000, 79)]);
+        let t = compute(&core_view(), Some(&sample(105, &[])), Some(&old), 110);
+        assert!(!t.stale && t.wan_stale);
+        assert!(t.nodes.iter().all(|n| n.source == SOURCE_LIBREQOS));
+        assert!(t.flows.iter().all(|f| f.source == SOURCE_LIBREQOS));
+        assert!(compute(&core_view(), None, None, 110).wan_stale);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_makes_both_sources_stale() {
+        let w = wan_rates(&[("wan-1", 50_000_000, 200)]);
+        let t = compute(&core_view(), Some(&sample(200, &[])), Some(&w), 150);
+        assert!(t.stale && t.wan_stale);
     }
 }

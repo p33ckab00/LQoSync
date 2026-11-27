@@ -97,7 +97,18 @@ pub struct TopologyThroughput {
     pub flows: Vec<FlowThroughput>,
     /// Sampled hosts whose address no placed subscriber has. Their rates are in no node.
     pub unmapped_hosts: u64,
+    /// Unix seconds of the newest MikroTik WAN rate. 0: none.
+    #[serde(default)]
+    pub wan_updated: u64,
+    /// No fresh MikroTik WAN rate. The WAN and Core values are then LibreQoS sums or absent.
+    #[serde(default)]
+    pub wan_stale: bool,
 }
+
+/// A rate from the LibreQoS circuit rates (the LibreQoS Tree page numbers).
+pub const SOURCE_LIBREQOS: &str = "libreqos";
+/// A rate from the MikroTik WAN interface byte counters.
+pub const SOURCE_MIKROTIK: &str = "mikrotik";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeThroughput {
@@ -109,6 +120,9 @@ pub struct NodeThroughput {
     /// The median host round-trip time below the node. `None` without samples.
     #[serde(default)]
     pub rtt_ms: Option<f64>,
+    /// `SOURCE_LIBREQOS` or `SOURCE_MIKROTIK`.
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +134,9 @@ pub struct FlowThroughput {
     pub wan: Option<String>,
     pub down_bps: u64,
     pub up_bps: u64,
+    /// `SOURCE_LIBREQOS` or `SOURCE_MIKROTIK`.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// One canvas line: the subscribers of the child card below that parent card.

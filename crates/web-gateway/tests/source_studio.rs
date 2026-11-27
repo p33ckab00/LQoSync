@@ -481,7 +481,7 @@ async fn studio_posts_need_the_same_origin() {
 }
 
 #[tokio::test]
-async fn throughput_joins_the_two_service_caches_without_a_service_call() {
+async fn throughput_joins_the_service_caches_without_a_service_call() {
     let (dir, app, seen) = app(true).await;
     let path = "/api/v1/topology/throughput";
     let (status, _) = send(&app, req("GET", path, "", "", String::new())).await;
@@ -506,10 +506,13 @@ async fn throughput_joins_the_two_service_caches_without_a_service_call() {
         "hosts": {"alice": {"100.64.0.1": {"down_mbps": 12.5, "up_mbps": 2.0, "rtt_ms": 4.0}}}});
     std::fs::write(dir.path().join("topology.json"), view.to_string()).unwrap();
     std::fs::write(
-        dir.path().join("subscriber-telemetry.json"),
+        dir.path().join("libreqos-circuits.json"),
         telemetry.to_string(),
     )
     .unwrap();
+    let wan = json!({"version": 1, "interval": 10,
+        "wans": {"wan-1": {"down_bps": 40_000_000, "up_bps": 4_000_000, "at": now}}});
+    std::fs::write(dir.path().join("wan-rates.json"), wan.to_string()).unwrap();
     let before = seen.lock().unwrap().len();
     let (status, body) = send(&app, req("GET", path, &cookie, "", String::new())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -520,7 +523,10 @@ async fn throughput_joins_the_two_service_caches_without_a_service_call() {
     );
     assert_eq!(
         body["flows"],
-        json!([{"from": "wan-1", "to": "source:ppp", "wan": null, "down_bps": 12_500_000, "up_bps": 2_000_000}])
+        json!([{"from": "wan-1", "to": "source:ppp", "wan": null, "down_bps": 12_500_000, "up_bps": 2_000_000,
+            "source": "libreqos"}])
     );
+    // The view marks wan-1 as a group node, so the WAN rate does not apply; the field says so.
+    assert_eq!(body["wan_stale"], json!(false), "{body}");
     assert_eq!(seen.lock().unwrap().len(), before, "no service call");
 }

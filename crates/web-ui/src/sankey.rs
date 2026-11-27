@@ -789,6 +789,8 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: mbps * 1_000_000,
             up_bps: 0,
+
+            source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         TopologyThroughput {
             updated: 1,
@@ -915,6 +917,8 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: mbps * 1_000_000,
             up_bps: 0,
+
+            source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         let mut t = TopologyThroughput {
             updated: 1,
@@ -1017,6 +1021,8 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: 30_000_000,
             up_bps: 0,
+
+            source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         let live = TopologyThroughput {
             updated: 1,
