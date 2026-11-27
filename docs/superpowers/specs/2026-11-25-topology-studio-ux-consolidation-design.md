@@ -1,6 +1,6 @@
 # Topology Studio UX consolidation — design
 
-Status: draft for owner review. No code exists for this design.
+Status: approved by the owner on 2026-11-28. No code exists for this design yet.
 Written by: Claude Code, 2026-11-25 (Asia/Manila). Base: `lqosync3` `b74f97d`.
 Revised: 2026-11-28. The revision adds the layered Sankey and the distro configuration of the
 mockup (artboards 4 and 5, 2026-11-27), the subscriber table, and the live-rate sources of
