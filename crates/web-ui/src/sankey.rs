@@ -33,6 +33,8 @@ pub struct Input {
     /// The WAN node IDs in stream order.
     pub wans: Vec<String>,
     pub metric: Metric,
+    /// Card ID and live Mbps from the MikroTik WAN rates (WAN and Core cards), when fresh.
+    pub card_live: Vec<(String, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,8 +143,19 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
             .filter(|v| v.is_finite())
             .map(|v| v.max(0.0))
     };
-    let live_flows: &[web_contract::topology::FlowThroughput] =
-        t.filter(|t| !t.stale).map_or(&[], |t| &t.flows[..]);
+    // Each flow follows the freshness of its own source.
+    let live_flows: Vec<&web_contract::topology::FlowThroughput> = t.map_or(Vec::new(), |t| {
+        t.flows
+            .iter()
+            .filter(|f| {
+                if f.source == web_contract::topology::SOURCE_MIKROTIK {
+                    !t.wan_stale
+                } else {
+                    !t.stale
+                }
+            })
+            .collect()
+    });
     let (metric, mut segments) = if summary.nodes.iter().any(|n| capacity(n).is_some()) {
         let find = |id: &str| summary.nodes.iter().find(|x| x.id == id);
         // The WAN of a node: the node itself or its nearest WAN ancestor.
@@ -276,12 +289,29 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
     for (group, tier) in &tiers {
         add(group, tier);
     }
+    let mut card_live: Vec<(String, f64)> = Vec::new();
+    for n in t.filter(|t| !t.wan_stale).map_or(&[][..], |t| &t.nodes[..]) {
+        if n.source != web_contract::topology::SOURCE_MIKROTIK {
+            continue;
+        }
+        let card = summary
+            .nodes
+            .iter()
+            .find(|x| x.id == n.node_id)
+            .map_or(n.node_id.as_str(), card_of);
+        let mbps = n.down_bps as f64 / 1_000_000.0;
+        match card_live.iter_mut().find(|(c, _)| c == card) {
+            Some((_, v)) => *v += mbps,
+            None => card_live.push((card.to_string(), mbps)),
+        }
+    }
     Input {
         cards,
         segments,
         edges,
         wans,
         metric,
+        card_live,
     }
 }
 
@@ -577,6 +607,7 @@ mod tests {
             edges: Vec::new(),
             wans: wans.iter().map(|w| w.to_string()).collect(),
             metric: Metric::Capacity,
+            card_live: Vec::new(),
         }
     }
 
@@ -789,7 +820,6 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: mbps * 1_000_000,
             up_bps: 0,
-
             source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         TopologyThroughput {
@@ -917,7 +947,6 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: mbps * 1_000_000,
             up_bps: 0,
-
             source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         let mut t = TopologyThroughput {
@@ -939,6 +968,82 @@ mod tests {
             "a stale sample keeps the capacity"
         );
         assert!(i.segments.iter().all(|s| s.live.is_none()));
+    }
+
+    /// `capacity_summary()` with a `core` card above `wan-1`.
+    fn core_summary() -> TopologySummary {
+        let mut s = capacity_summary();
+        s.nodes.push(
+            serde_json::from_value(json!({"id": "core", "name": "core", "parent": null,
+                "kind": "intermediate", "source_id": null, "capacity": {"mode": "automatic"},
+                "alias": false, "calculated_mbps": null, "exported_mbps": null, "members": null,
+                "card_id": "core"}))
+            .unwrap(),
+        );
+        s.nodes[0].parent = Some("core".into());
+        s
+    }
+
+    fn sourced(from: &str, to: &str, mbps: u64, source: &str) -> FlowThroughput {
+        FlowThroughput {
+            from: from.into(),
+            to: to.into(),
+            wan: Some("wan-1".into()),
+            down_bps: mbps * 1_000_000,
+            up_bps: 0,
+            source: source.into(),
+        }
+    }
+
+    #[test]
+    fn live_flows_follow_their_own_source_freshness() {
+        use web_contract::topology::{SOURCE_LIBREQOS, SOURCE_MIKROTIK};
+        let mut t = TopologyThroughput {
+            updated: 1,
+            stale: true,
+            wan_stale: false,
+            flows: vec![
+                sourced("core", "wan-1", 50, SOURCE_MIKROTIK),
+                sourced("wan-1", "router:r", 30, SOURCE_LIBREQOS),
+            ],
+            ..Default::default()
+        };
+        let i = input(&core_summary(), Some(&t));
+        let got = flows(&i);
+        assert!(
+            got.contains(&("core", "wan-1", Some("wan-1"), 1000.0, Some(50.0))),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&("wan-1", "router:r", Some("wan-1"), 400.0, None)),
+            "{got:?}"
+        );
+        t.wan_stale = true;
+        let i = input(&core_summary(), Some(&t));
+        let got = flows(&i);
+        assert!(got.iter().all(|s| s.4.is_none()), "{got:?}");
+    }
+
+    #[test]
+    fn a_wan_card_takes_its_mikrotik_rate() {
+        use web_contract::topology::{NodeThroughput, SOURCE_LIBREQOS, SOURCE_MIKROTIK};
+        let n = |id: &str, mbps: u64, source: &str| NodeThroughput {
+            node_id: id.into(),
+            down_bps: mbps * 1_000_000,
+            up_bps: 0,
+            hosts: 0,
+            rtt_ms: None,
+            source: source.into(),
+        };
+        let mut t = TopologyThroughput {
+            updated: 1,
+            nodes: vec![n("wan-2", 40, SOURCE_MIKROTIK), n("g1", 9, SOURCE_LIBREQOS)],
+            ..Default::default()
+        };
+        let i = input(&capacity_summary(), Some(&t));
+        assert_eq!(i.card_live, vec![("wan-2".to_string(), 40.0)]);
+        t.wan_stale = true;
+        assert!(input(&capacity_summary(), Some(&t)).card_live.is_empty());
     }
 
     #[test]
@@ -1021,7 +1126,6 @@ mod tests {
             wan: Some("wan-1".into()),
             down_bps: 30_000_000,
             up_bps: 0,
-
             source: web_contract::topology::SOURCE_LIBREQOS.into(),
         };
         let live = TopologyThroughput {

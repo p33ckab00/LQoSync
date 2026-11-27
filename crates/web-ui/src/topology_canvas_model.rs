@@ -483,13 +483,25 @@ pub(crate) fn wan_card_lines(
         primary,
         format!("{allocated:.0} Mbps allocated"),
         percent,
-        live_text(live),
+        live_text(live, None),
     )
 }
 
-/// The live download of a card or stream as text, when a fresh host sample has it.
-pub(crate) fn live_text(live: Option<f64>) -> Option<String> {
-    live.map(|v| format!("{v:.0} Mbps live"))
+/// The live download of a card or stream as text, with the name of its source when known.
+pub(crate) fn live_text(live: Option<f64>, source: Option<&str>) -> Option<String> {
+    live.map(|v| match source {
+        Some(s) => format!("{v:.0} Mbps live · {}", source_text(s)),
+        None => format!("{v:.0} Mbps live"),
+    })
+}
+
+/// The name of a live rate source for the operator.
+pub(crate) fn source_text(source: &str) -> &'static str {
+    if source == web_contract::topology::SOURCE_MIKROTIK {
+        "MikroTik interface counter"
+    } else {
+        "LibreQoS"
+    }
 }
 
 /// The live chip: text, state (`ok`, `warn`, `muted`), and the reason in its tooltip.
@@ -501,7 +513,16 @@ pub(crate) fn live_chip(
         Some(t) if !t.stale && t.complete => (
             format!("Live · {}s ago", now.saturating_sub(t.updated)),
             "ok",
-            "Inner band: live download, the exact sum of the hosts on each WAN.".into(),
+            "Inner band: live download from LibreQoS. WAN and Core cards: MikroTik interface counters."
+                .into(),
+        ),
+        Some(t) if t.stale && !t.wan_stale => (
+            "WAN live only".into(),
+            "warn",
+            format!(
+                "LibreQoS rates are stale: {}",
+                t.reason.as_deref().unwrap_or("no LibreQoS sample")
+            ),
         ),
         Some(t) if !t.stale => (
             "Partial".into(),
@@ -945,8 +966,8 @@ mod tests {
         assert_eq!(value_text(Some(2.25), Metric::Capacity), "2.2 Mbps");
         assert_eq!(value_text(Some(0.0), Metric::Capacity), "No capacity");
         assert_eq!(value_text(None, Metric::Subscribers), "No data");
-        assert_eq!(live_text(Some(80.4)).as_deref(), Some("80 Mbps live"));
-        assert_eq!(live_text(None), None);
+        assert_eq!(live_text(Some(80.4), None).as_deref(), Some("80 Mbps live"));
+        assert_eq!(live_text(None, None), None);
         assert_eq!(value_text(Some(1.0), Metric::Subscribers), "1 sub");
         assert_eq!(value_text(Some(21.0), Metric::Subscribers), "21 subs");
         assert_eq!(tier_name("tier:dhcp"), Some("IPoE / DHCP"));
@@ -962,6 +983,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(live_chip(Some(&live), 100).0, "Live · 5s ago");
+        assert_eq!(
+            live_chip(Some(&live), 100).2,
+            "Inner band: live download from LibreQoS. WAN and Core cards: MikroTik interface counters."
+        );
         let partial = TopologyThroughput {
             updated: 95,
             unmapped_hosts: 3,
@@ -972,6 +997,7 @@ mod tests {
         assert!(why.starts_with("3 hosts have no subscriber"));
         let stale = TopologyThroughput {
             stale: true,
+            wan_stale: true,
             reason: Some("the host sample is old".into()),
             ..Default::default()
         };
@@ -984,6 +1010,36 @@ mod tests {
             )
         );
         assert_eq!(live_chip(None, 100).1, "muted");
+    }
+
+    #[test]
+    fn live_text_names_its_source() {
+        assert_eq!(
+            live_text(Some(50.4), Some("mikrotik")).unwrap(),
+            "50 Mbps live · MikroTik interface counter"
+        );
+        assert_eq!(
+            live_text(Some(12.0), Some("libreqos")).unwrap(),
+            "12 Mbps live · LibreQoS"
+        );
+        assert_eq!(live_text(Some(12.0), None).unwrap(), "12 Mbps live");
+        assert_eq!(live_text(None, Some("libreqos")), None);
+        assert_eq!(source_text("mikrotik"), "MikroTik interface counter");
+        assert_eq!(source_text("libreqos"), "LibreQoS");
+    }
+
+    #[test]
+    fn the_live_chip_says_which_source_is_stale() {
+        use web_contract::topology::TopologyThroughput;
+        let t = TopologyThroughput {
+            stale: true,
+            wan_stale: false,
+            reason: Some("LibreQoS bus unavailable".into()),
+            ..Default::default()
+        };
+        let (text, state, why) = live_chip(Some(&t), 100);
+        assert_eq!((text.as_str(), state), ("WAN live only", "warn"));
+        assert_eq!(why, "LibreQoS rates are stale: LibreQoS bus unavailable");
     }
 
     #[test]

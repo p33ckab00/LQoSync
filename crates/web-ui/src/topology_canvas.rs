@@ -338,10 +338,14 @@ pub(crate) fn Canvas(
                 .map_or(crate::sankey::Metric::Subscribers, |(i, _)| i.metric)
         })
     };
-    // The live download of a card: the live streams into it, or out of it in the first column.
+    // The live download of a card: its MikroTik WAN rate, else the live streams into it, or out
+    // of it in the first column.
     let live_of = move |id: &str| {
         sk.with(|k| {
-            let (_, o) = k.as_ref()?;
+            let (i, o) = k.as_ref()?;
+            if let Some((_, v)) = i.card_live.iter().find(|(c, _)| c == id) {
+                return Some(*v);
+            }
             let into = o.ribbons.iter().any(|r| r.to == id);
             o.ribbons
                 .iter()
@@ -349,6 +353,15 @@ pub(crate) fn Canvas(
                 .filter_map(|r| r.live)
                 .reduce(|a, b| a + b)
         })
+    };
+    // The source of a card's live value: MikroTik for a card with a WAN rate.
+    let live_source = move |id: &str| -> &'static str {
+        sk.with(|k| {
+            k.as_ref()
+                .is_some_and(|(i, _)| i.card_live.iter().any(|(c, _)| c == id))
+        })
+        .then_some(web_contract::topology::SOURCE_MIKROTIK)
+        .unwrap_or(web_contract::topology::SOURCE_LIBREQOS)
     };
     let box_of = move |id: &str| {
         sk.with(|k| {
@@ -780,7 +793,7 @@ pub(crate) fn Canvas(
               let line=percent.map_or(allocated.clone(),|p|format!("{allocated} · {p}"));
               view!{<span class="sankey-allocation">{line}</span>}
             })}
-            {move||live_text(card_live()).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
+            {move||live_text(card_live(),Some(id.with_value(|i|live_source(i)))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
             <span class="canvas-node-meta"><span>{rate}</span>{members.map(|m|view!{<span>{m}</span>})}</span>
             {warning.map(|t|view!{<span class="canvas-node-warning">{t}</span>})}
           </button>
@@ -1016,10 +1029,10 @@ pub(crate) fn Canvas(
           <div class="sankey-popover" id="sankey-details" role="dialog" aria-label=format!("{name} details")
             style:left=format!("{}px",c.x+c.w+MARGIN+12.0) style:top=format!("{}px",c.y+SANKEY_TOP)>
             <strong>{name.clone()}</strong>
-            <p>{format!("{}{}",value_text(Some(c.value),input.metric),live_of(&id).and_then(|l|live_text(Some(l))).map(|t|format!(" · {t}")).unwrap_or_default())}</p>
+            <p>{format!("{}{}",value_text(Some(c.value),input.metric),live_of(&id).and_then(|l|live_text(Some(l),Some(live_source(&id)))).map(|t|format!(" · {t}")).unwrap_or_default())}</p>
             <ul>{lines.into_iter().map(|(w,v,l)|{
               let tone=wan_tone(&input.wans,w.as_deref());
-              let live=live_text(l).map(|t|format!(" · {t}")).unwrap_or_default();
+              let live=live_text(l,None).map(|t|format!(" · {t}")).unwrap_or_default();
               view!{<li><span class="sankey-swatch" data-tone=tone></span>{format!("{}: {}{live}",wan_name(w.as_deref()),value_text(Some(v),input.metric))}</li>}
             }).collect_view()}</ul>
             {(!tier).then(||view!{<button type="button" class="quiet" on:click=move|_|{popover.set(false);open(Panel::Node);}>"Open full settings"</button>})}
