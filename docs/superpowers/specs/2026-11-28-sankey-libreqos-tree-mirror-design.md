@@ -1,6 +1,6 @@
 # Sankey live rates: mirror the LibreQoS Tree page
 
-Date: 2026-11-28. Branch: `lqosync3`. Status: draft, waiting for owner approval.
+Date: 2026-11-28. Branch: `lqosync3`. Status: approved by the owner on 2026-11-28. Next: implementation plan.
 
 ## Intent
 
