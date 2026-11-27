@@ -320,6 +320,8 @@ pub(crate) struct Settings {
     pub(crate) nic_socket: String,
     pub(crate) nic_config: String,
     pub(crate) state: String,
+    pub(crate) bus_socket: String,
+    pub(crate) dpkg_status: String,
 }
 
 impl Settings {
@@ -340,6 +342,8 @@ impl Settings {
             nic_socket: cfg.libreqos.v3_dpdk_telemetry_socket.clone(),
             nic_config: cfg.libreqos.v3_config.clone(),
             state: cfg.runtime.state_dir.clone(),
+            bus_socket: cfg.libreqos.v3_bus_socket.clone(),
+            dpkg_status: cfg.libreqos.dpkg_status.clone(),
         }
     }
 }
@@ -463,6 +467,7 @@ pub struct Monitor {
     task: tokio::task::JoinHandle<()>,
     subscriber_task: tokio::task::JoinHandle<()>,
     nic_task: tokio::task::JoinHandle<()>,
+    circuits_task: tokio::task::JoinHandle<()>,
 }
 
 impl Monitor {
@@ -476,6 +481,7 @@ impl Monitor {
         let (settings, mut changes) = watch::channel(initial);
         let subscriber_task = crate::subscriber_stats::start(changes.clone(), hub.clone());
         let nic_task = crate::nic_stats::start(changes.clone(), hub.clone());
+        let circuits_task = crate::libreqos_circuits::start(changes.clone());
         let worker_hub = hub.clone();
         let task = tokio::spawn(async move {
             let hub = worker_hub;
@@ -558,6 +564,7 @@ impl Monitor {
             task,
             subscriber_task,
             nic_task,
+            circuits_task,
         }
     }
 
@@ -586,6 +593,7 @@ impl Drop for Monitor {
         self.task.abort();
         self.subscriber_task.abort();
         self.nic_task.abort();
+        self.circuits_task.abort();
     }
 }
 

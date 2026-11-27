@@ -279,6 +279,8 @@ async fn failure_polling_is_bounded_to_ten_seconds_and_abort_stops_publication()
         nic_config: "missing-fixture-config".into(),
         nic_socket: dir.path().join("missing").display().to_string(),
         state: dir.path().display().to_string(),
+        bus_socket: String::new(),
+        dpkg_status: String::new(),
     };
     let (_tx, rx) = tokio::sync::watch::channel(settings);
     let task = start(rx, crate::system_health::Hub::default());
@@ -324,6 +326,8 @@ async fn superseded_nic_read_cannot_publish_after_settings_reload() {
         nic_config: "missing-fixture-config".into(),
         nic_socket: socket.path().join("telemetry").display().to_string(),
         state: first.path().display().to_string(),
+        bus_socket: String::new(),
+        dpkg_status: String::new(),
     };
     let (tx, rx) = tokio::sync::watch::channel(settings.clone());
     let task = start(rx, crate::system_health::Hub::default());

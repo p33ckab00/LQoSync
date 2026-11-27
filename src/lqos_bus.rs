@@ -4,12 +4,28 @@
 //! Framing: the client sends `LREQ` and the server answers `LREP`. Each body then has a header
 //! of u64 LE `0`, u64 LE total length, and u32 LE first-chunk length. A longer body continues
 //! in chunks, each with a u32 LE length. The body is CBOR.
-use anyhow::{Context, bail, ensure};
+use anyhow::Context;
 use ciborium::Value;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+
+/// The reply does not have the expected framing or content: the LibreQoS bus format changed.
+#[derive(Debug)]
+pub(crate) struct FormatError(pub(crate) String);
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+fn format_error(text: impl Into<String>) -> anyhow::Error {
+    FormatError(text.into()).into()
+}
 
 /// The largest reply body that the client reads.
 pub(crate) const MAX_BODY: u64 = 4 * 1024 * 1024;
@@ -32,7 +48,9 @@ async fn exchange(path: &Path, requests: Vec<Value>) -> anyhow::Result<Vec<Value
     s.write_all(b"LREQ").await?;
     let mut magic = [0u8; 4];
     s.read_exact(&mut magic).await?;
-    ensure!(&magic == b"LREP", "the lqosd bus sent a wrong magic number");
+    if &magic != b"LREP" {
+        return Err(format_error("the lqosd bus sent a wrong magic number"));
+    }
     let mut body = Vec::new();
     let session = Value::Map(vec![(
         Value::Text("requests".into()),
@@ -49,34 +67,37 @@ async fn exchange(path: &Path, requests: Vec<Value>) -> anyhow::Result<Vec<Value
     s.read_exact(&mut header).await?;
     let total = u64::from_le_bytes(header[8..16].try_into()?);
     let first = u64::from(u32::from_le_bytes(header[16..20].try_into()?));
-    ensure!(
-        total <= MAX_BODY,
-        "the lqosd bus reply is too large ({total} bytes)"
-    );
-    ensure!(first <= total, "the lqosd bus reply has a bad chunk length");
+    if total > MAX_BODY {
+        return Err(format_error(format!(
+            "the lqosd bus reply is too large ({total} bytes)"
+        )));
+    }
+    if first > total {
+        return Err(format_error("the lqosd bus reply has a bad chunk length"));
+    }
     let mut reply = vec![0u8; first as usize];
     s.read_exact(&mut reply).await?;
     while (reply.len() as u64) < total {
         let mut len = [0u8; 4];
         s.read_exact(&mut len).await?;
         let len = u64::from(u32::from_le_bytes(len));
-        ensure!(
-            reply.len() as u64 + len <= total,
-            "the lqosd bus reply has a bad chunk length"
-        );
+        if reply.len() as u64 + len > total {
+            return Err(format_error("the lqosd bus reply has a bad chunk length"));
+        }
         let at = reply.len();
         reply.resize(at + len as usize, 0);
         s.read_exact(&mut reply[at..]).await?;
     }
-    let value: Value = ciborium::from_reader(reply.as_slice())?;
+    let value: Value = ciborium::from_reader(reply.as_slice())
+        .map_err(|e| format_error(format!("the lqosd bus reply is not CBOR: {e}")))?;
     let Value::Map(pairs) = value else {
-        bail!("the lqosd bus reply is not a map");
+        return Err(format_error("the lqosd bus reply is not a map"));
     };
     pairs
         .into_iter()
         .find(|(k, _)| k.as_text() == Some("responses"))
         .and_then(|(_, v)| v.into_array().ok())
-        .context("the lqosd bus reply has no responses")
+        .ok_or_else(|| format_error("the lqosd bus reply has no responses"))
 }
 
 #[cfg(test)]
@@ -229,6 +250,7 @@ mod tests {
         .await;
         let e = request(&sock, vec![], secs(2)).await.unwrap_err();
         assert!(e.to_string().contains("magic"), "{e}");
+        assert!(e.downcast_ref::<FormatError>().is_some());
     }
 
     #[tokio::test]

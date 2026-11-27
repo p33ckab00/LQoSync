@@ -130,6 +130,8 @@ pub struct Libreqos {
     pub v3_config: String,
     pub v3_analytics_socket: String,
     pub v3_dpdk_telemetry_socket: String,
+    /// The lqosd bus: LibreQoS circuit rates for the Topology Studio Sankey (read only).
+    pub v3_bus_socket: String,
     pub dpkg_status: String,
     pub v3_network_file: String,
     pub v2_command: String,

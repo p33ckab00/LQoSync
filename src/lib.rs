@@ -16,6 +16,7 @@ pub mod detect;
 pub mod diff;
 pub mod files;
 pub mod import_evidence;
+pub mod libreqos_circuits;
 pub mod lqos_bus;
 pub mod mikrotik;
 pub mod model;
