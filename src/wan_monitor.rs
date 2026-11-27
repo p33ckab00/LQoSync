@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::routeros::{Connector, RouterProbe, RouterSession};
 use crate::topology_manager::wan_health::{Sample, WanHealth, WanSnapshot, WanState};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -66,6 +67,43 @@ struct Shared {
     /// The operator range lists of the routers (not `via-`), as address ranges and WAN nodes.
     legacy: Vec<(u32, u32, String)>,
     legacy_at: Option<u64>,
+    /// The last interface byte counters of each WAN node: time, rx, tx, interface.
+    counters: HashMap<String, (u64, u64, u64, String)>,
+    rates: std::collections::BTreeMap<String, WanRate>,
+    rates_warned: bool,
+}
+
+/// The WAN interface rates for the web gateway, written after each probe.
+pub const RATES_CACHE: &str = "wan-rates.json";
+
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct WanRates {
+    pub version: u32,
+    /// `wan_monitor.interval_secs`: a rate older than three intervals is stale.
+    pub interval: u64,
+    /// WAN node ID to its last good rate.
+    pub wans: std::collections::BTreeMap<String, WanRate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WanRate {
+    pub down_bps: u64,
+    pub up_bps: u64,
+    /// Unix seconds of the second read.
+    pub at: u64,
+}
+
+/// The rate between two counter reads `(time, rx, tx, interface)`. `rx` is download. No rate
+/// when the time did not advance, a counter went down (a reboot or a reset), or the
+/// interface changed.
+fn rate(prev: (u64, u64, u64, &str), next: (u64, u64, u64, &str)) -> Option<(u64, u64)> {
+    let secs = next.0.checked_sub(prev.0).filter(|s| *s > 0)?;
+    if prev.3 != next.3 {
+        return None;
+    }
+    let rx = next.1.checked_sub(prev.1)?;
+    let tx = next.2.checked_sub(prev.2)?;
+    Some((rx.saturating_mul(8) / secs, tx.saturating_mul(8) / secs))
 }
 
 /// The WAN node of each operator address-list: an enabled `prerouting` `mark-routing` rule gives
@@ -135,6 +173,9 @@ impl Handle {
             errors: HashMap::new(),
             legacy: Vec::new(),
             legacy_at: None,
+            counters: HashMap::new(),
+            rates: std::collections::BTreeMap::new(),
+            rates_warned: false,
         })))
     }
 
@@ -149,6 +190,10 @@ impl Handle {
         self.with(|s| {
             s.auto_failback = auto_failback;
             s.health
+                .retain(|id, _| wans.iter().any(|w| &w.node_id == id));
+            s.counters
+                .retain(|id, _| wans.iter().any(|w| &w.node_id == id));
+            s.rates
                 .retain(|id, _| wans.iter().any(|w| &w.node_id == id));
             for wan in &wans {
                 s.health
@@ -181,6 +226,50 @@ impl Handle {
                 Some(e) => s.errors.insert(node_id.to_string(), e),
                 None => s.errors.remove(node_id),
             };
+        });
+    }
+
+    /// One counter read of a WAN interface. A rate needs the read before it.
+    fn count(&self, node_id: &str, interface: &str, now: u64, bytes: (u64, u64)) {
+        self.with(|s| {
+            let next = (now, bytes.0, bytes.1, interface.to_string());
+            if let Some(p) = s.counters.get(node_id)
+                && let Some((down_bps, up_bps)) =
+                    rate((p.0, p.1, p.2, &p.3), (now, bytes.0, bytes.1, interface))
+            {
+                s.rates.insert(
+                    node_id.to_string(),
+                    WanRate {
+                        down_bps,
+                        up_bps,
+                        at: now,
+                    },
+                );
+            }
+            s.counters.insert(node_id.to_string(), next);
+        });
+    }
+
+    /// Write the WAN rates for the web gateway. One warning until the next good write.
+    fn write_rates(&self) {
+        self.with(|s| {
+            let cache = WanRates {
+                version: 1,
+                interval: s.cfg.wan_monitor.interval_secs,
+                wans: s.rates.clone(),
+            };
+            let path = Path::new(&s.cfg.runtime.state_dir).join(RATES_CACHE);
+            let written = serde_json::to_vec(&cache)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| crate::files::write_private(&path, &b));
+            match written {
+                Err(e) if !s.rates_warned => {
+                    eprintln!("WAN rates: {e:#}");
+                    s.rates_warned = true;
+                }
+                Err(_) => {}
+                Ok(()) => s.rates_warned = false,
+            }
         });
     }
 
@@ -283,8 +372,11 @@ where
             }
             match self.probe_router(&cfg, router, &mine, limit).await {
                 Ok(samples) => {
-                    for (wan, sample) in mine.iter().zip(samples) {
+                    for (wan, (sample, bytes)) in mine.iter().zip(samples) {
                         handle.observe(&wan.node_id, now, sample, None);
+                        if let Some(bytes) = bytes {
+                            handle.count(&wan.node_id, &wan.interface, now, bytes);
+                        }
                     }
                 }
                 Err(error) => {
@@ -296,6 +388,7 @@ where
                 }
             }
         }
+        handle.write_rates();
     }
 
     async fn read_legacy(
@@ -361,23 +454,32 @@ where
         router: &str,
         wans: &[&WanProbe],
         limit: Duration,
-    ) -> Result<Vec<Sample>, String> {
+    ) -> Result<Vec<(Sample, Option<(u64, u64)>)>, String> {
         self.session(cfg, router, limit).await?;
         let session = self.sessions.get_mut(router).expect("connected above");
-        let rows =
-            tokio::time::timeout(limit, session.print("/interface", "name,disabled,running"))
-                .await
-                .map_err(|_| "the interface read timed out".to_string())?
-                .map_err(|e| e.to_string())?;
+        let rows = tokio::time::timeout(
+            limit,
+            session.print("/interface", "name,disabled,running,rx-byte,tx-byte"),
+        )
+        .await
+        .map_err(|_| "the interface read timed out".to_string())?
+        .map_err(|e| e.to_string())?;
         let mut samples = Vec::with_capacity(wans.len());
         for wan in wans {
+            let bytes = rows
+                .iter()
+                .find(|r| r.get("name") == Some(&wan.interface))
+                .and_then(|r| {
+                    let n = |k: &str| r.get(k)?.parse::<u64>().ok();
+                    Some((n("rx-byte")?, n("tx-byte")?))
+                });
             let up = rows.iter().any(|r| {
                 r.get("name") == Some(&wan.interface)
                     && r.get("disabled").map(String::as_str) != Some("true")
                     && r.get("running").map(String::as_str) == Some("true")
             });
             if !up {
-                samples.push(Sample::InterfaceDown);
+                samples.push((Sample::InterfaceDown, bytes));
                 continue;
             }
             let mut best: Option<u64> = None;
@@ -391,7 +493,10 @@ where
                     (a, b) => a.or(b),
                 };
             }
-            samples.push(best.map_or(Sample::Lost, |rtt_us| Sample::Reply { rtt_us }));
+            samples.push((
+                best.map_or(Sample::Lost, |rtt_us| Sample::Reply { rtt_us }),
+                bytes,
+            ));
         }
         Ok(samples)
     }
@@ -433,6 +538,8 @@ mod tests {
         pings: Mutex<Vec<(String, String)>>,
         down: bool,
         unreachable: bool,
+        /// `rx-byte` and `tx-byte` of every interface; `None` leaves the fields out.
+        bytes: Mutex<Option<(u64, u64)>>,
     }
     struct FakeConnector(Arc<Fake>);
     struct FakeSession(Arc<Fake>);
@@ -460,13 +567,20 @@ mod tests {
             _: &str,
         ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send {
             let running = if self.0.down { "false" } else { "true" };
+            let bytes = *self.0.bytes.lock().unwrap();
             let rows = ["pppoe-out1", "pppoe-out2"]
                 .iter()
                 .map(|n| {
-                    [("name", *n), ("disabled", "false"), ("running", running)]
-                        .iter()
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect()
+                    let mut row: RosRow =
+                        [("name", *n), ("disabled", "false"), ("running", running)]
+                            .iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect();
+                    if let Some((rx, tx)) = bytes {
+                        row.insert("rx-byte".into(), rx.to_string());
+                        row.insert("tx-byte".into(), tx.to_string());
+                    }
+                    row
                 })
                 .collect();
             async move { Ok(rows) }
@@ -488,10 +602,8 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        Config::from_toml_str(
-            "[[routers]]\nname='Core'\naddress='192.0.2.1'\nusername='u'\npassword_file='/x'\n",
-        )
-        .unwrap()
+        // Never the real state folder: a probe now writes the WAN rate cache there.
+        cfg_in(&std::env::temp_dir().join("lqosync3-wan-monitor-tests-absent"))
     }
 
     fn wans() -> Vec<WanProbe> {
@@ -654,5 +766,102 @@ mod tests {
         let (_, handle) = run(Fake::default(), 7).await;
         handle.reconfigure(&c);
         assert!(handle.snapshot(60).0.is_empty());
+    }
+
+    #[test]
+    fn a_counter_delta_gives_bits_per_second() {
+        assert_eq!(
+            rate(
+                (100, 0, 0, "ether1"),
+                (110, 12_500_000, 1_250_000, "ether1")
+            ),
+            Some((10_000_000, 1_000_000))
+        );
+    }
+
+    #[test]
+    fn a_counter_reset_or_rename_gives_no_rate() {
+        assert_eq!(
+            rate((100, 9_000, 9_000, "ether1"), (110, 10, 10, "ether1")),
+            None
+        );
+        assert_eq!(rate((100, 0, 0, "ether1"), (110, 10, 10, "ether2")), None);
+        assert_eq!(rate((110, 0, 0, "ether1"), (110, 10, 10, "ether1")), None);
+    }
+
+    fn cfg_in(dir: &std::path::Path) -> Config {
+        Config::from_toml_str(&format!(
+            "[runtime]\nstate_dir='{}'\n[[routers]]\nname='Core'\naddress='192.0.2.1'\nusername='u'\npassword_file='/x'\n",
+            dir.display()
+        ))
+        .unwrap()
+    }
+
+    fn rates(dir: &std::path::Path) -> WanRates {
+        serde_json::from_slice(&std::fs::read(dir.join(RATES_CACHE)).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_probes_write_the_wan_rate_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        let handle = Handle::new(&cfg_in(dir.path()));
+        handle.set_wans(wans(), true);
+        let mut prober = Prober::new(Arc::new(FakeConnector(fake.clone())));
+        *fake.bytes.lock().unwrap() = Some((0, 0));
+        prober.probe_once(&handle, 100).await;
+        assert!(rates(dir.path()).wans.is_empty());
+        *fake.bytes.lock().unwrap() = Some((12_500_000, 1_250_000));
+        prober.probe_once(&handle, 110).await;
+        let r = rates(dir.path());
+        assert_eq!(r.version, 1);
+        assert_eq!(r.interval, cfg().wan_monitor.interval_secs);
+        assert_eq!(
+            r.wans["wan1"],
+            WanRate {
+                down_bps: 10_000_000,
+                up_bps: 1_000_000,
+                at: 110
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_probe_error_keeps_the_old_rate_and_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        let handle = Handle::new(&cfg_in(dir.path()));
+        handle.set_wans(wans(), true);
+        let mut prober = Prober::new(Arc::new(FakeConnector(fake.clone())));
+        *fake.bytes.lock().unwrap() = Some((0, 0));
+        prober.probe_once(&handle, 100).await;
+        *fake.bytes.lock().unwrap() = Some((1_000, 1_000));
+        prober.probe_once(&handle, 110).await;
+        let dead = Arc::new(Fake {
+            unreachable: true,
+            ..Fake::default()
+        });
+        Prober::new(Arc::new(FakeConnector(dead)))
+            .probe_once(&handle, 120)
+            .await;
+        assert_eq!(rates(dir.path()).wans["wan1"].at, 110);
+    }
+
+    #[tokio::test]
+    async fn a_missing_counter_field_still_probes_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        let handle = Handle::new(&cfg_in(dir.path()));
+        handle.set_wans(wans(), true);
+        let mut prober = Prober::new(Arc::new(FakeConnector(fake.clone())));
+        for now in [100, 110, 120] {
+            prober.probe_once(&handle, now).await;
+        }
+        assert!(rates(dir.path()).wans.is_empty());
+        // Both WANs were pinged on each probe: the health probe does not need the counters.
+        assert_eq!(
+            fake.pings.lock().unwrap().len(),
+            3 * 2 * cfg().wan_monitor.targets.len()
+        );
     }
 }
