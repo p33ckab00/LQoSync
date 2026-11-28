@@ -88,6 +88,8 @@ pub struct EnrollOutcome {
 const PREVIEW_FILE: &str = "topology-manager/preview.json";
 
 /// The LibreQoS output target for the web view. `None`: `auto` that cannot be resolved.
+// shortcut: resolves (and may read the dpkg status) on each web view publish; cache it on the
+// runner if publish runs more than once a cycle.
 fn output_target(cfg: &crate::config::Config) -> Option<&'static str> {
     use crate::config::Target;
     match crate::detect::resolve(&cfg.libreqos).ok()?.target {
