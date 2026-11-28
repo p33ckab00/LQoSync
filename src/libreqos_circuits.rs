@@ -27,6 +27,9 @@ pub struct Report {
     pub unparsed: u64,
     /// One key, `libreqos`: the circuit address to its rate.
     pub hosts: BTreeMap<String, BTreeMap<IpAddr, Rate>>,
+    /// The bridge total in bits/s, down and up (`GetCurrentThroughput`). `None`: not read.
+    #[serde(default)]
+    pub bridge: Option<[u64; 2]>,
 }
 
 impl Default for Report {
@@ -39,6 +42,7 @@ impl Default for Report {
             libreqos_version: None,
             unparsed: 0,
             hosts: BTreeMap::new(),
+            bridge: None,
         }
     }
 }
@@ -86,6 +90,18 @@ fn address(v: &Value) -> Option<IpAddr> {
         ("V6", 8) => Some(IpAddr::from(<[u16; 8]>::try_from(parts).ok()?)),
         _ => None,
     }
+}
+
+/// The bridge total of one `GetCurrentThroughput` reply, in bits/s. `None` when a part is
+/// missing: never a zero for an unknown value.
+pub fn parse_bridge(v: &Value) -> Option<[u64; 2]> {
+    let bits = get(get(v, "CurrentThroughput")?, "bits_per_second")?;
+    let n = |dir: &str| {
+        get(bits, dir)?
+            .as_integer()
+            .and_then(|i| u64::try_from(i).ok())
+    };
+    Some([n("down")?, n("up")?])
 }
 
 /// The circuit address rates of one `GetAllCircuits` reply, and the count of rows with an
@@ -194,15 +210,28 @@ impl Poller {
                 .ok()
                 .and_then(|t| crate::detect::package_version(&t, "libreqos"));
         }
-        let request = vec![Value::Text("GetAllCircuits".into())];
-        let result =
+        let request = vec![
+            Value::Text("GetAllCircuits".into()),
+            Value::Text("GetCurrentThroughput".into()),
+        ];
+        let responses =
             crate::lqos_bus::request(Path::new(&s.bus_socket), request, Duration::from_secs(2))
-                .await
-                .and_then(|r| parse(&r));
+                .await;
+        // A missing or bad bridge total does not fail the circuit read.
+        let bridge = responses
+            .as_ref()
+            .ok()
+            .and_then(|r| r.get(1))
+            .and_then(parse_bridge);
+        let result = responses.and_then(|r| parse(&r));
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
         self.outage_started = error.is_some() && !self.failed;
         self.failed = error.is_some();
+        let read = result.is_ok();
         self.tracker.record(result, now, self.version.clone());
+        if read {
+            self.tracker.report.bridge = bridge;
+        }
         let written = serde_json::to_vec(&self.tracker.report)
             .map_err(anyhow::Error::from)
             .and_then(|b| crate::files::write_private(&Path::new(&s.state).join(CACHE), &b));
@@ -351,6 +380,28 @@ mod tests {
         let (hosts, unparsed) = parse(&[circuit_data(rows)]).unwrap();
         assert_eq!(hosts[&ip("10.0.0.5")].down_mbps, Some(8.0));
         assert_eq!(unparsed, 1);
+    }
+
+    #[test]
+    fn the_bridge_total_reads_bits_per_second() {
+        let v = map(vec![(
+            "CurrentThroughput",
+            map(vec![
+                ("bits_per_second", pair(int(11_588_072), int(2_449_288))),
+                ("packets_per_second", pair(int(1453), int(762))),
+            ]),
+        )]);
+        assert_eq!(parse_bridge(&v), Some([11_588_072, 2_449_288]));
+    }
+
+    #[test]
+    fn a_missing_bridge_total_is_none_not_zero() {
+        assert_eq!(parse_bridge(&Value::Text("Fail".into())), None);
+        let partial = map(vec![(
+            "CurrentThroughput",
+            map(vec![("bits_per_second", pair(int(5), Value::Null))]),
+        )]);
+        assert_eq!(parse_bridge(&partial), None);
     }
 
     #[test]

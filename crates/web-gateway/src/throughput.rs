@@ -45,6 +45,9 @@ pub struct Telemetry {
     /// LibreQoS circuit rows that the service did not use (unknown or duplicate address).
     #[serde(default)]
     pub unparsed: u64,
+    /// The bridge total in bits/s, down and up.
+    #[serde(default)]
+    pub bridge: Option<[u64; 2]>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -90,7 +93,11 @@ pub fn compute(
     now: u64,
 ) -> TopologyThroughput {
     let mut out = match circuits.filter(|t| t.version == 1) {
-        Some(t) => join(view, t, now),
+        Some(t) => {
+            let mut out = join(view, t, now);
+            out.bridge_bps = t.bridge.filter(|_| !out.stale);
+            out
+        }
         None => TopologyThroughput {
             stale: true,
             reason: Some("no LibreQoS sample".into()),
@@ -396,6 +403,7 @@ mod tests {
             reason: None,
             hosts,
             unparsed: 0,
+            bridge: None,
         }
     }
 
@@ -817,6 +825,16 @@ mod tests {
         s.unparsed = 1;
         let t = compute(&view(false), Some(&s), None, 101);
         assert!(!t.stale && !t.complete);
+    }
+
+    #[test]
+    fn the_bridge_total_follows_the_cache_freshness() {
+        let mut fresh = sample(100, &[]);
+        fresh.bridge = Some([11_588_072, 2_449_288]);
+        let t = compute(&view(false), Some(&fresh), None, 105);
+        assert_eq!(t.bridge_bps, Some([11_588_072, 2_449_288]));
+        let old = compute(&view(false), Some(&fresh), None, 111);
+        assert_eq!(old.bridge_bps, None, "a stale bridge total is not shown");
     }
 
     #[test]

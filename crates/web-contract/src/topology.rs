@@ -106,6 +106,9 @@ pub struct TopologyThroughput {
     /// No fresh MikroTik WAN rate. The WAN and Core values are then LibreQoS sums or absent.
     #[serde(default)]
     pub wan_stale: bool,
+    /// The LibreQoS bridge total in bits/s, down and up, only while the LibreQoS rates are fresh.
+    #[serde(default)]
+    pub bridge_bps: Option<[u64; 2]>,
 }
 
 /// A rate from the LibreQoS circuit rates (the LibreQoS Tree page numbers).
