@@ -24,8 +24,11 @@ pub struct TopologyView {
     pub enrolled: bool,
     #[serde(default)]
     pub frontend_initialized: bool,
-    /// The cached preview. `None`: no preview since the service started.
+    /// The cached preview, or the last good one from before a restart (`restored`).
     pub observed: Option<Observed>,
+    /// `v2_pair`, `v3_pair`, or `v3_network`. `None`: not detected.
+    #[serde(default)]
+    pub output_target: Option<String>,
     pub nodes: Vec<Node>,
     pub sources: Vec<Source>,
     pub fallback: Option<Fallback>,
@@ -261,6 +264,9 @@ pub struct Observed {
     pub state: String,
     /// The preview belongs to an older registry revision.
     pub stale: bool,
+    /// The preview is from before the last service restart. Display only.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -568,6 +574,9 @@ pub struct TopologySummary {
     #[serde(default)]
     pub frontend_initialized: bool,
     pub observed: Option<Observed>,
+    /// `v2_pair`, `v3_pair`, or `v3_network`. `None`: not detected.
+    #[serde(default)]
+    pub output_target: Option<String>,
     pub nodes: Vec<Node>,
     /// The reply limit cut the node list.
     pub nodes_truncated: bool,

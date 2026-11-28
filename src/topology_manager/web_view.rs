@@ -60,6 +60,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
             generation: p["generation"].as_u64(),
             state: p["state"].as_str().unwrap_or("unknown").into(),
             stale: doc.is_none_or(|d| d.revision != revision),
+            restored: false,
         }
     });
     let snapshot_id = format!(
@@ -281,6 +282,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
         enrolled: doc.is_some_and(|d| d.export_ownership.is_some()),
         frontend_initialized: doc.is_some_and(|d| d.frontend_initialized),
         observed,
+        output_target: None,
         nodes,
         sources: serde_json::from_value(field("sources")).unwrap_or_default(),
         fallback: serde_json::from_value(field("fallback")).unwrap_or_default(),

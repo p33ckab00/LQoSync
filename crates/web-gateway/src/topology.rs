@@ -107,6 +107,7 @@ fn summary(v: &TopologyView) -> TopologySummary {
         enrolled: v.enrolled,
         frontend_initialized: v.frontend_initialized,
         observed: v.observed.clone(),
+        output_target: v.output_target.clone(),
         nodes: Vec::new(),
         nodes_truncated: false,
         sources: v.sources.clone(),
@@ -346,5 +347,37 @@ mod observation_filter_tests {
             ..o
         };
         assert!(!observation_matches(&unlinked, &q("plan-a")));
+    }
+}
+
+#[cfg(test)]
+mod status_field_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A topology view as the service wrote it before `restored` and `output_target` existed.
+    fn old_view() -> TopologyView {
+        serde_json::from_value(json!({
+            "version": 1, "updated": 1, "fresh_for": 60, "snapshot_id": "s",
+            "registry_revision": "2", "mode": "apply", "writer": "topology", "enrolled": true,
+            "observed": {"revision": "2", "collected_at": 1, "generation": 1, "state": "ok", "stale": false},
+            "nodes": [], "sources": [], "plans": [], "observations": [], "collection": [],
+            "conflicts": [], "subscribers": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_older_view_without_the_new_fields_still_parses() {
+        let v = old_view();
+        assert_eq!(v.output_target, None);
+        assert!(!v.observed.unwrap().restored);
+    }
+
+    #[test]
+    fn the_summary_names_the_output_target() {
+        let mut v = old_view();
+        v.output_target = Some("v3_pair".into());
+        assert_eq!(summary(&v).output_target.as_deref(), Some("v3_pair"));
     }
 }

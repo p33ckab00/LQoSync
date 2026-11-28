@@ -1560,6 +1560,7 @@ mod save_tests {
                 generation: None,
                 state: "ok".into(),
                 stale: false,
+                restored: false,
             }),
             publication: Some(Publication {
                 write_id: "proof".into(),
