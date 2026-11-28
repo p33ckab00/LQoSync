@@ -42,6 +42,9 @@ pub struct Telemetry {
     pub reason: Option<String>,
     #[serde(default)]
     pub hosts: BTreeMap<String, BTreeMap<IpAddr, HostRate>>,
+    /// LibreQoS circuit rows that the service did not use (unknown or duplicate address).
+    #[serde(default)]
+    pub unparsed: u64,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -111,13 +114,19 @@ fn overlay_wans(
         return;
     };
     let max_age = 3 * w.interval.max(1);
-    let fresh: BTreeMap<&str, WanRate> = w
-        .wans
+    // Only the WAN nodes of this view count: a rate for another ID has no card.
+    let in_view: Vec<(&str, WanRate)> = view
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "wan")
+        .filter_map(|n| Some((n.id.as_str(), *w.wans.get(&n.id)?)))
+        .collect();
+    let fresh: BTreeMap<&str, WanRate> = in_view
         .iter()
         .filter(|(_, r)| now >= r.at && now - r.at <= max_age)
-        .map(|(id, r)| (id.as_str(), *r))
+        .copied()
         .collect();
-    out.wan_updated = w.wans.values().map(|r| r.at).max().unwrap_or(0);
+    out.wan_updated = in_view.iter().map(|(_, r)| r.at).max().unwrap_or(0);
     out.wan_stale = fresh.is_empty();
     let find = |id: &str| view.nodes.iter().find(|n| n.id == id);
     let card = |n: &web_contract::topology::Node| {
@@ -291,7 +300,7 @@ fn join(view: &TopologyView, t: &Telemetry, now: u64) -> TopologyThroughput {
     TopologyThroughput {
         updated: t.updated,
         stale: !live,
-        complete: live && placement_current && unmapped == 0,
+        complete: live && placement_current && unmapped == 0 && t.unparsed == 0,
         reason: if live {
             None
         } else {
@@ -386,6 +395,7 @@ mod tests {
             stale: false,
             reason: None,
             hosts,
+            unparsed: 0,
         }
     }
 
@@ -791,6 +801,22 @@ mod tests {
             (node(&t, "core").down_bps, node(&t, "core").source.as_str()),
             (90_000_000, SOURCE_MIKROTIK)
         );
+    }
+
+    #[test]
+    fn a_fresh_rate_for_a_wan_outside_the_view_does_not_count() {
+        let w = wan_rates(&[("wan-9", 50_000_000, 105)]);
+        let t = compute(&core_view(), Some(&sample(100, &[])), Some(&w), 110);
+        assert!(t.wan_stale);
+        assert_eq!(t.wan_updated, 0);
+    }
+
+    #[test]
+    fn unused_circuit_rows_make_the_result_partial() {
+        let mut s = sample(100, &[]);
+        s.unparsed = 1;
+        let t = compute(&view(false), Some(&s), None, 101);
+        assert!(!t.stale && !t.complete);
     }
 
     #[test]

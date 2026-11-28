@@ -526,7 +526,7 @@ async fn throughput_joins_the_service_caches_without_a_service_call() {
         json!([{"from": "wan-1", "to": "source:ppp", "wan": null, "down_bps": 12_500_000, "up_bps": 2_000_000,
             "source": "libreqos"}])
     );
-    // The view marks wan-1 as a group node, so the WAN rate does not apply; the field says so.
-    assert_eq!(body["wan_stale"], json!(false), "{body}");
+    // The view marks wan-1 as a group node: its WAN rate has no WAN card, so it does not count.
+    assert_eq!(body["wan_stale"], json!(true), "{body}");
     assert_eq!(seen.lock().unwrap().len(), before, "no service call");
 }

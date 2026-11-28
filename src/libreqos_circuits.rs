@@ -22,7 +22,8 @@ pub struct Report {
     pub stale: bool,
     pub reason: Option<String>,
     pub libreqos_version: Option<String>,
-    /// Circuit rows with an address shape that this reader does not know.
+    /// Circuit rows that this reader did not use: an unknown address shape, or an address that
+    /// an earlier row already has.
     pub unparsed: u64,
     /// One key, `libreqos`: the circuit address to its rate.
     pub hosts: BTreeMap<String, BTreeMap<IpAddr, Rate>>,
@@ -108,6 +109,10 @@ pub fn parse(responses: &[Value]) -> anyhow::Result<(BTreeMap<IpAddr, Rate>, u64
         let rtt_ms = number(rtt.and_then(|r| get(r, "down")))
             .or_else(|| number(rtt.and_then(|r| get(r, "up"))))
             .map(|n| n / 1e6);
+        if hosts.contains_key(&ip) {
+            unparsed += 1;
+            continue;
+        }
         hosts.insert(
             ip,
             Rate {
@@ -166,8 +171,13 @@ impl Tracker {
 pub(crate) struct Poller {
     tracker: Tracker,
     version: Option<String>,
+    /// The package version was read at least once.
+    checked: bool,
     failed: bool,
+    /// The last read started an outage: read the version once on the next tick.
+    outage_started: bool,
     pub(crate) warned: bool,
+    pub(crate) version_reads: u32,
 }
 
 impl Poller {
@@ -175,8 +185,11 @@ impl Poller {
         if !s.v3 {
             return;
         }
-        // An upgrade can change the bus: read the package version again after a failure.
-        if self.version.is_none() || self.failed {
+        // An upgrade can change the bus: read the package version (about 1 MB of dpkg status) at
+        // start and once after each outage starts, not on every failed poll.
+        if !self.checked || self.outage_started {
+            self.checked = true;
+            self.version_reads += 1;
             self.version = std::fs::read_to_string(&s.dpkg_status)
                 .ok()
                 .and_then(|t| crate::detect::package_version(&t, "libreqos"));
@@ -187,6 +200,7 @@ impl Poller {
                 .await
                 .and_then(|r| parse(&r));
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
+        self.outage_started = error.is_some() && !self.failed;
         self.failed = error.is_some();
         self.tracker.record(result, now, self.version.clone());
         let written = serde_json::to_vec(&self.tracker.report)
@@ -329,6 +343,17 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_address_keeps_the_first_row_and_is_counted() {
+        let rows = vec![
+            row(v4([10, 0, 0, 5]), 1_000_000, 0, Value::Null),
+            row(v4([10, 0, 0, 5]), 2_000_000, 0, Value::Null),
+        ];
+        let (hosts, unparsed) = parse(&[circuit_data(rows)]).unwrap();
+        assert_eq!(hosts[&ip("10.0.0.5")].down_mbps, Some(8.0));
+        assert_eq!(unparsed, 1);
+    }
+
+    #[test]
     fn a_reply_that_is_not_circuit_data_is_an_error() {
         let e = parse(&[Value::Text("Fail".into())]).unwrap_err();
         assert!(e.downcast_ref::<crate::lqos_bus::FormatError>().is_some());
@@ -418,6 +443,28 @@ mod tests {
         );
         assert!(!hosts.is_empty());
         assert_eq!(unparsed, 0);
+    }
+
+    #[tokio::test]
+    async fn the_package_version_is_read_at_start_and_once_per_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = crate::worker_util::Settings {
+            v3: true,
+            socket: String::new(),
+            nic_socket: String::new(),
+            nic_config: String::new(),
+            state: dir.path().display().to_string(),
+            bus_socket: dir.path().join("missing").display().to_string(),
+            dpkg_status: dir.path().join("dpkg").display().to_string(),
+        };
+        let mut p = Poller::default();
+        for now in [100, 102, 104, 106, 108] {
+            p.tick(&settings, now).await;
+        }
+        assert_eq!(
+            p.version_reads, 2,
+            "at start, and once after the outage starts"
+        );
     }
 
     #[tokio::test]

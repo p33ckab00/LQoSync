@@ -513,8 +513,12 @@ pub(crate) fn live_chip(
         Some(t) if !t.stale && t.complete => (
             format!("Live · {}s ago", now.saturating_sub(t.updated)),
             "ok",
-            "Inner band: live download from LibreQoS. WAN and Core cards: MikroTik interface counters."
-                .into(),
+            if t.wan_stale {
+                "Inner band: live download from LibreQoS. The MikroTik WAN rates are stale: WAN and Core cards show LibreQoS sums."
+            } else {
+                "Inner band: live download from LibreQoS. WAN and Core cards: MikroTik interface counters."
+            }
+            .into(),
         ),
         Some(t) if t.stale && !t.wan_stale => (
             "WAN live only".into(),
@@ -1040,6 +1044,23 @@ mod tests {
         let (text, state, why) = live_chip(Some(&t), 100);
         assert_eq!((text.as_str(), state), ("WAN live only", "warn"));
         assert_eq!(why, "LibreQoS rates are stale: LibreQoS bus unavailable");
+    }
+
+    #[test]
+    fn the_live_chip_says_when_wan_rates_are_stale() {
+        use web_contract::topology::TopologyThroughput;
+        let t = TopologyThroughput {
+            updated: 95,
+            complete: true,
+            wan_stale: true,
+            ..Default::default()
+        };
+        let (text, state, why) = live_chip(Some(&t), 100);
+        assert_eq!((text.as_str(), state), ("Live · 5s ago", "ok"));
+        assert_eq!(
+            why,
+            "Inner band: live download from LibreQoS. The MikroTik WAN rates are stale: WAN and Core cards show LibreQoS sums."
+        );
     }
 
     #[test]
