@@ -213,6 +213,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
                     wan: input
                         .routing
                         .and_then(|r| r.assigned.get(s["id"].as_str()?).cloned()),
+                    speed: serde_json::from_value(s["speed"].clone()).ok(),
                 },
             ))
         })

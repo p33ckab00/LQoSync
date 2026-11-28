@@ -498,6 +498,25 @@ pub struct Subscriber {
     pub active: Option<Active>,
 }
 
+/// One step of a speed read (UX Phase 4B): the source, the text it read, and the result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeedStepView {
+    /// For example `profile_name`, `system_fallback`, `local_plan`, or `speed_rules`.
+    pub source: String,
+    pub text: String,
+    /// `used`, `empty`, `no_valid_rate`, `not_read`, or `changed`.
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mbps: Option<[f64; 2]>,
+}
+
+/// How the service found the rate of a subscriber: the winning source and each step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeedExplain {
+    pub source: String,
+    pub steps: Vec<SpeedStepView>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Active {
     pub node: String,
@@ -508,6 +527,9 @@ pub struct Active {
     /// The routing WAN node of the subscriber (`RoutingState.assigned`). `None`: no assignment.
     #[serde(default)]
     pub wan: Option<String>,
+    /// How the service found the rate. `None`: an older view or no step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedExplain>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1274,5 +1296,23 @@ mod canvas_tests {
             serde_json::from_value(serde_json::json!({"id": "s", "name": "S", "kind": "wan"}))
                 .unwrap();
         assert!(s.auto_parents.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod speed_explain_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_view_without_speed_parses() {
+        let a: Active = serde_json::from_value(serde_json::json!({"node": "n", "ips": [],
+            "min_mbps": [1.0, 1.0], "max_mbps": [2.0, 2.0], "fallback": false}))
+        .unwrap();
+        assert!(a.speed.is_none());
+        let json = serde_json::to_value(&a).unwrap();
+        assert!(
+            json.get("speed").is_none(),
+            "no speed field when there is none"
+        );
     }
 }

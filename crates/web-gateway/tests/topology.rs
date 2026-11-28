@@ -20,6 +20,7 @@ fn subscriber(i: usize, plan: Option<&str>, active: bool) -> Subscriber {
             max_mbps: [2.0, 2.0],
             fallback: false,
             wan: None,
+            speed: None,
         }),
     }
 }

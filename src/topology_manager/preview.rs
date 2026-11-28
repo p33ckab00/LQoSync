@@ -46,6 +46,9 @@ pub struct SubscriberView {
     pub max_mbps: (f64, f64),
     /// True when the subscriber is in a fallback node because no source knows it.
     pub fallback: bool,
+    /// How the service found the rate (UX Phase 4B). Absent: no step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<super::speed_explain::SpeedView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -168,6 +171,31 @@ pub(super) fn build(
             .collect();
         identities.sort();
         identities.dedup();
+        let in_fallback = placement
+            .target_id
+            .as_deref()
+            .is_some_and(|t| fallback.contains(&t));
+        let profile = placement
+            .profile_id
+            .as_deref()
+            .and_then(|id| catalog.profiles.iter().find(|p| p.id == id));
+        let local = profile.and_then(|p| match p.base {
+            super::catalog::BaseRateAuthority::Local(rate) => Some((p.name.as_str(), rate)),
+            super::catalog::BaseRateAuthority::SourceRead => None,
+        });
+        // The accounts agree on the rate; the first one tells how it was read.
+        let steps = active
+            .accounts
+            .first()
+            .map_or(&[][..], |a| &a.policy.speed.0[..]);
+        let no_account_rate = active.accounts.iter().all(|a| a.policy.plan.is_none());
+        let speed = super::speed_explain::explain(
+            steps,
+            local,
+            in_fallback && no_account_rate,
+            placement.base,
+            placement.rates.max,
+        );
         subscribers.push(SubscriberView {
             identities,
             id: active.subscriber_id.clone(),
@@ -180,10 +208,8 @@ pub(super) fn build(
             profile: placement.profile_id.clone(),
             min_mbps: mbps(placement.rates.min)?,
             max_mbps: mbps(placement.rates.max)?,
-            fallback: placement
-                .target_id
-                .as_deref()
-                .is_some_and(|t| fallback.contains(&t)),
+            fallback: in_fallback,
+            speed,
         });
     }
     subscribers.sort_by(|a, b| a.account_ref.cmp(&b.account_ref));

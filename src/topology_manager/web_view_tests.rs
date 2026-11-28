@@ -267,6 +267,39 @@ fn preview_of_the_current_revision_adds_capacity_and_endpoints() {
 }
 
 #[test]
+fn the_view_copies_the_speed_explanation() {
+    let d = doc();
+    let mut p = preview(7);
+    p["subscribers"][0]["speed"] = json!({"source": "profile_name", "steps": [
+        {"source": "profile_comment", "text": "VIP gold", "result": "no_valid_rate"},
+        {"source": "profile_name", "text": "PPP-50M", "result": "used", "mbps": [50.0, 25.0]}]});
+    let v = project(&input(Some(&d), Some(&p), None));
+    let speed = v
+        .subscribers
+        .iter()
+        .find(|s| s.id == "sub-1")
+        .unwrap()
+        .active
+        .as_ref()
+        .unwrap()
+        .speed
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(speed.source, "profile_name");
+    assert_eq!(speed.steps[0].result, "no_valid_rate");
+    assert_eq!(speed.steps[1].mbps, Some([50.0, 25.0]));
+    // A preview without an explanation: no speed, never an empty one.
+    let plain = project(&input(Some(&d), Some(&preview(7)), None));
+    assert!(
+        plain
+            .subscribers
+            .iter()
+            .all(|s| s.active.as_ref().is_none_or(|a| a.speed.is_none()))
+    );
+}
+
+#[test]
 fn an_older_preview_keeps_its_revision_and_is_stale() {
     let d = doc();
     let p = preview(6);
