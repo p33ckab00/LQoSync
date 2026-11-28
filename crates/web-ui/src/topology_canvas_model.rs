@@ -567,6 +567,212 @@ pub(crate) fn tier_name(id: &str) -> Option<&'static str> {
     }
 }
 
+/// The configuration part that only the canvas knows: its edit queue and open editors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfigState {
+    Clean,
+    Draft,
+    Saving,
+    Invalid,
+}
+
+/// The three independent status parts (UX design 7.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StatusParts {
+    /// `Clean`, `Draft`, `Saving`, `Invalid`, or `Committed`.
+    pub configuration: &'static str,
+    pub output: String,
+    /// `Healthy`, `Degraded`, `Stale`, or `Unknown`.
+    pub runtime: &'static str,
+    pub runtime_warning: Option<String>,
+}
+
+const FAILED_PHASES: [&str; 4] = [
+    "write_failed",
+    "apply_failed",
+    "verify_timeout",
+    "interrupted",
+];
+const RUNNING_PHASES: [&str; 3] = ["intent", "pending", "import_confirmed"];
+
+fn phase(s: &web_contract::topology::TopologySummary) -> Option<&str> {
+    s.publication.as_ref().map(|p| p.phase.as_str())
+}
+
+fn applied_revision(s: &web_contract::topology::TopologySummary) -> Option<&str> {
+    s.publication
+        .as_ref()
+        .filter(|p| p.phase == "applied")
+        .and_then(|p| p.policy_revision.as_deref())
+}
+
+/// (shaping write failed, routing list write failed).
+fn failures(s: &web_contract::topology::TopologySummary) -> (bool, bool) {
+    let shaping = s
+        .publication
+        .as_ref()
+        .is_some_and(|p| p.failed || FAILED_PHASES.contains(&p.phase.as_str()));
+    let lists = s.wan_lists.as_ref().is_some_and(|l| l.state == "failed");
+    (shaping, lists)
+}
+
+/// "12s ago", "4 min ago", or "3 h ago".
+pub(crate) fn age_text(seconds: u64) -> String {
+    match seconds {
+        s if s < 60 => format!("{s}s ago"),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s => format!("{} h ago", s / 3600),
+    }
+}
+
+pub(crate) fn status_parts(
+    s: &web_contract::topology::TopologySummary,
+    config: ConfigState,
+    now: u64,
+) -> StatusParts {
+    let publishing = s.writer == "topology" && s.mode == "apply";
+    let waiting = publishing
+        && s.registry_revision.is_some()
+        && s.registry_revision.as_deref() != applied_revision(s);
+    let configuration = match config {
+        ConfigState::Invalid => "Invalid",
+        ConfigState::Saving => "Saving",
+        ConfigState::Draft => "Draft",
+        ConfigState::Clean if waiting => "Committed",
+        ConfigState::Clean => "Clean",
+    };
+    let (shaping_failed, lists_failed) = failures(s);
+    let output = if shaping_failed || lists_failed {
+        "Failed".to_string()
+    } else if s.writer == "legacy" {
+        "Not publishing (legacy writer)".into()
+    } else if s.writer != "topology" {
+        "Not publishing (writer unknown)".into()
+    } else if s.mode != "apply" {
+        format!("Not publishing ({} mode)", s.mode)
+    } else if phase(s).is_some_and(|p| RUNNING_PHASES.contains(&p)) {
+        "Applying".into()
+    } else if s.publication.is_some() && waiting {
+        "Queued".into()
+    } else if applied_revision(s).is_some() {
+        "Applied".into()
+    } else {
+        "No write yet".into()
+    };
+    let stale = now > s.updated.saturating_add(s.fresh_for);
+    let wan_state = |state: &str| -> Vec<&str> {
+        s.nodes
+            .iter()
+            .filter(|n| n.kind == "wan")
+            .filter(|n| n.wan_health.as_ref().is_some_and(|h| h.state == state))
+            .map(|n| n.name.as_str())
+            .collect()
+    };
+    let down = wan_state("unavailable");
+    let degraded = wan_state("degraded");
+    let router_failed = s
+        .collection
+        .iter()
+        .any(|r| matches!(r.state.as_str(), "failed" | "unreachable"));
+    let runtime = if stale {
+        "Stale"
+    } else if !down.is_empty() || !degraded.is_empty() || router_failed {
+        "Degraded"
+    } else if s.observed.is_none() {
+        "Unknown"
+    } else {
+        "Healthy"
+    };
+    let runtime_warning = match (down.as_slice(), degraded.first()) {
+        ([one], _) => Some(format!("{one} down")),
+        ([_, _, ..], _) => Some(format!("{} WANs down", down.len())),
+        ([], Some(name)) => Some(format!("{name} degraded")),
+        ([], None) if router_failed => Some("router read failed".into()),
+        ([], None) if stale => Some("view stale".into()),
+        _ => None,
+    };
+    StatusParts {
+        configuration,
+        output,
+        runtime,
+        runtime_warning,
+    }
+}
+
+/// The header chip: text and `data-state`. First match wins (UX design 7.4).
+pub(crate) fn status_chip(
+    s: &web_contract::topology::TopologySummary,
+    parts: &StatusParts,
+    now: u64,
+) -> (String, &'static str) {
+    match failures(s) {
+        (true, true) => return ("Failed · shaping write and routing lists".into(), "bad"),
+        (true, false) => return ("Failed · shaping write".into(), "bad"),
+        (false, true) => return ("Failed · routing lists".into(), "bad"),
+        (false, false) => {}
+    }
+    if s.writer == "legacy" {
+        return ("Not publishing · legacy writer".into(), "warn");
+    }
+    if s.writer != "topology" {
+        return ("Not publishing · writer unknown".into(), "warn");
+    }
+    if s.mode != "apply" {
+        return (format!("Not publishing · {} mode", s.mode), "warn");
+    }
+    if phase(s).is_some_and(|p| RUNNING_PHASES.contains(&p)) {
+        let revision = s
+            .publication
+            .as_ref()
+            .and_then(|p| p.policy_revision.as_deref());
+        return (
+            revision.map_or("Applying".into(), |r| format!("Applying · rev {r}")),
+            "warn",
+        );
+    }
+    match parts.configuration {
+        "Draft" => return ("Draft changes".into(), "warn"),
+        "Saving" => return ("Saving…".into(), "warn"),
+        "Invalid" => return ("Not saved".into(), "bad"),
+        _ => {}
+    }
+    let Some(revision) = applied_revision(s) else {
+        return ("No write yet".into(), "muted");
+    };
+    let updated = s.publication.as_ref().map_or(now, |p| p.updated);
+    let mut text = format!("Applied · rev {revision}");
+    if let Some(target) = &s.output_target {
+        text.push_str(&format!(" · {target}"));
+    }
+    text.push_str(&format!(" · {}", age_text(now.saturating_sub(updated))));
+    match &parts.runtime_warning {
+        Some(w) => (format!("{text} · {w}"), "warn"),
+        None => (text, "ok"),
+    }
+}
+
+/// A notice when the canvas shows a snapshot from before a restart or of an older revision.
+pub(crate) fn observed_notice(
+    s: &web_contract::topology::TopologySummary,
+    now: u64,
+) -> Option<String> {
+    let o = s.observed.as_ref()?;
+    let mut parts = Vec::new();
+    if o.restored {
+        parts.push(format!(
+            "Last observed {}, before the service restart. Refresh observations for current data.",
+            age_text(now.saturating_sub(o.collected_at))
+        ));
+    }
+    if o.stale {
+        parts.push(
+            "The saved configuration is newer than this snapshot. Refresh observations to see it."
+                .to_string(),
+        );
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1163,5 +1369,266 @@ mod tests {
         );
         assert!(cards[0].1[1] >= 500.0);
         assert!(cards[1].1[1] >= cards[0].1[1] + CARD_H);
+    }
+
+    // --- Studio status (UX Phase 1) ---
+
+    fn summary_with(
+        writer: &str,
+        mode: &str,
+        phase: Option<&str>,
+        policy_revision: Option<&str>,
+    ) -> web_contract::topology::TopologySummary {
+        web_contract::topology::TopologySummary {
+            updated: 100,
+            fresh_for: 600,
+            registry_revision: policy_revision.map(Into::into),
+            mode: mode.into(),
+            writer: writer.into(),
+            observed: Some(serde_json::from_value(serde_json::json!({"revision": "52",
+                "collected_at": 90, "generation": 1, "state": "ok", "stale": false})).unwrap()),
+            publication: phase.map(|p| {
+                serde_json::from_value(serde_json::json!({"write_id": "w", "phase": p, "started": 0,
+                    "updated": 100, "policy_revision": policy_revision, "files": [], "failed": false,
+                    "accepted": p == "applied", "superseded_by": null}))
+                .unwrap()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn wan_lists(state: &str) -> web_contract::topology::WanListsView {
+        serde_json::from_value(serde_json::json!({"state": state})).unwrap()
+    }
+
+    fn wan_node(name: &str, state: &str) -> Node {
+        serde_json::from_value(serde_json::json!({"id": name, "name": name, "parent": null,
+            "kind": "wan", "source_id": null, "capacity": {"mode": "automatic"}, "alias": false,
+            "calculated_mbps": null, "exported_mbps": null, "members": null,
+            "wan_health": {"state": state, "quality_percent": null}}))
+        .unwrap()
+    }
+
+    fn chip(
+        s: &web_contract::topology::TopologySummary,
+        c: ConfigState,
+        now: u64,
+    ) -> (String, &'static str) {
+        status_chip(s, &status_parts(s, c, now), now)
+    }
+
+    #[test]
+    fn a_failure_wins_over_every_other_state() {
+        let mut s = summary_with("topology", "apply", Some("write_failed"), Some("52"));
+        s.wan_lists = Some(wan_lists("failed"));
+        assert_eq!(
+            chip(&s, ConfigState::Draft, 100),
+            ("Failed · shaping write and routing lists".into(), "bad")
+        );
+        assert_eq!(status_parts(&s, ConfigState::Clean, 100).output, "Failed");
+    }
+
+    #[test]
+    fn the_legacy_writer_never_shows_applied() {
+        let s = summary_with("legacy", "apply", Some("applied"), None);
+        let p = status_parts(&s, ConfigState::Clean, 100);
+        assert_eq!(
+            status_chip(&s, &p, 100),
+            ("Not publishing · legacy writer".into(), "warn")
+        );
+        assert_eq!(p.output, "Not publishing (legacy writer)");
+        let unknown = summary_with("unknown", "apply", None, None);
+        assert_eq!(
+            chip(&unknown, ConfigState::Clean, 100).0,
+            "Not publishing · writer unknown"
+        );
+    }
+
+    #[test]
+    fn shadow_mode_is_not_publishing() {
+        let s = summary_with("topology", "shadow", Some("applied"), Some("52"));
+        assert_eq!(
+            chip(&s, ConfigState::Clean, 100),
+            ("Not publishing · shadow mode".into(), "warn")
+        );
+        assert_eq!(
+            status_parts(&s, ConfigState::Clean, 100).output,
+            "Not publishing (shadow mode)"
+        );
+    }
+
+    #[test]
+    fn a_running_write_is_applying() {
+        let s = summary_with("topology", "apply", Some("pending"), Some("53"));
+        assert_eq!(
+            chip(&s, ConfigState::Clean, 100),
+            ("Applying · rev 53".into(), "warn")
+        );
+        assert_eq!(status_parts(&s, ConfigState::Clean, 100).output, "Applying");
+    }
+
+    #[test]
+    fn draft_saving_and_refused_edits_show_before_applied() {
+        let s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        assert_eq!(
+            chip(&s, ConfigState::Draft, 100),
+            ("Draft changes".into(), "warn")
+        );
+        assert_eq!(
+            chip(&s, ConfigState::Saving, 100),
+            ("Saving…".into(), "warn")
+        );
+        assert_eq!(
+            chip(&s, ConfigState::Invalid, 100),
+            ("Not saved".into(), "bad")
+        );
+        assert_eq!(
+            status_parts(&s, ConfigState::Invalid, 100).configuration,
+            "Invalid"
+        );
+    }
+
+    #[test]
+    fn applied_names_revision_target_and_age() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.output_target = Some("v3_pair".into());
+        s.publication.as_mut().unwrap().updated = 0;
+        let p = status_parts(&s, ConfigState::Clean, 100);
+        assert_eq!(
+            status_chip(&s, &p, 100),
+            ("Applied · rev 52 · v3_pair · 1 min ago".into(), "ok")
+        );
+        assert_eq!(
+            (p.configuration, p.output.as_str(), p.runtime),
+            ("Clean", "Applied", "Healthy")
+        );
+        s.output_target = None;
+        assert_eq!(
+            chip(&s, ConfigState::Clean, 100).0,
+            "Applied · rev 52 · 1 min ago"
+        );
+    }
+
+    #[test]
+    fn a_down_wan_adds_a_runtime_warning() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.output_target = Some("v3_pair".into());
+        s.publication.as_mut().unwrap().updated = 0;
+        s.nodes = vec![wan_node("WAN1", "unavailable"), wan_node("WAN2", "up")];
+        let p = status_parts(&s, ConfigState::Clean, 100);
+        assert_eq!(p.runtime, "Degraded");
+        assert_eq!(p.runtime_warning.as_deref(), Some("WAN1 down"));
+        assert_eq!(
+            status_chip(&s, &p, 100),
+            (
+                "Applied · rev 52 · v3_pair · 1 min ago · WAN1 down".into(),
+                "warn"
+            )
+        );
+        s.nodes = vec![
+            wan_node("WAN1", "unavailable"),
+            wan_node("WAN2", "unavailable"),
+        ];
+        assert_eq!(
+            status_parts(&s, ConfigState::Clean, 100)
+                .runtime_warning
+                .as_deref(),
+            Some("2 WANs down")
+        );
+    }
+
+    #[test]
+    fn a_stale_view_is_stale_runtime() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.updated = 0;
+        s.fresh_for = 60;
+        let p = status_parts(&s, ConfigState::Clean, 100);
+        assert_eq!(
+            (p.runtime, p.runtime_warning.as_deref()),
+            ("Stale", Some("view stale"))
+        );
+        s.updated = 100;
+        s.observed = None;
+        assert_eq!(status_parts(&s, ConfigState::Clean, 100).runtime, "Unknown");
+    }
+
+    #[test]
+    fn a_saved_revision_waiting_for_the_writer_is_committed_and_queued() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.registry_revision = Some("53".into());
+        let p = status_parts(&s, ConfigState::Clean, 100);
+        assert_eq!(
+            (p.configuration, p.output.as_str()),
+            ("Committed", "Queued")
+        );
+    }
+
+    #[test]
+    fn no_publication_is_no_write_yet() {
+        let s = summary_with("topology", "apply", None, Some("52"));
+        assert_eq!(
+            chip(&s, ConfigState::Clean, 100),
+            ("No write yet".into(), "muted")
+        );
+        assert_eq!(
+            status_parts(&s, ConfigState::Clean, 100).output,
+            "No write yet"
+        );
+    }
+
+    #[test]
+    fn a_failed_routing_list_write_is_not_applied() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.wan_lists = Some(wan_lists("failed"));
+        assert_eq!(
+            chip(&s, ConfigState::Clean, 100),
+            ("Failed · routing lists".into(), "bad")
+        );
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_shows_zero_age() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.publication.as_mut().unwrap().updated = 200;
+        assert!(chip(&s, ConfigState::Clean, 100).0.ends_with("· 0s ago"));
+    }
+
+    #[test]
+    fn age_text_uses_seconds_minutes_and_hours() {
+        assert_eq!(
+            (age_text(12), age_text(240), age_text(3 * 3600)),
+            ("12s ago".into(), "4 min ago".into(), "3 h ago".into())
+        );
+    }
+
+    #[test]
+    fn the_observed_notice_explains_a_restored_or_older_snapshot() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        assert_eq!(observed_notice(&s, 100), None);
+        let o = s.observed.as_mut().unwrap();
+        o.restored = true;
+        o.collected_at = 0;
+        assert_eq!(
+            observed_notice(&s, 100).as_deref(),
+            Some(
+                "Last observed 1 min ago, before the service restart. Refresh observations for current data."
+            )
+        );
+        let o = s.observed.as_mut().unwrap();
+        o.restored = false;
+        o.stale = true;
+        assert_eq!(
+            observed_notice(&s, 100).as_deref(),
+            Some(
+                "The saved configuration is newer than this snapshot. Refresh observations to see it."
+            )
+        );
+        s.observed.as_mut().unwrap().restored = true;
+        assert_eq!(
+            observed_notice(&s, 100).as_deref(),
+            Some(
+                "Last observed 1 min ago, before the service restart. Refresh observations for current data. The saved configuration is newer than this snapshot. Refresh observations to see it."
+            )
+        );
     }
 }
