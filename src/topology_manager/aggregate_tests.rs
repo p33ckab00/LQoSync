@@ -36,6 +36,7 @@ fn observed(i: u32) -> AccountObservation {
     AccountObservation {
         account_ref: format!("account-{i:05}"),
         policy: ObservedPolicy {
+            speed: Default::default(),
             profile: ProfileObservation::Known(Some("provider-profile-id".into())),
             plan: Some(rate(50_000_000, 10_000_000)),
         },

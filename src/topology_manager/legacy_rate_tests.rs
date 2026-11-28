@@ -207,3 +207,103 @@ fn hotspot_conversion_keeps_explicit_directional_capacity() {
         })
     );
 }
+
+// --- Speed steps (UX Phase 4B) ---
+
+fn ppp_order(sources: Vec<crate::config::PppSource>) -> CompiledPriority {
+    let speed = crate::config::Speed {
+        pppoe_sources: sources,
+        ..Default::default()
+    };
+    LegacyPriority::ppp(&speed, "10M/2M")
+        .unwrap()
+        .compile(SourceKind::Ppp)
+        .unwrap()
+}
+
+fn steps(
+    c: &CompiledPriority,
+    a: &CurrentAccount,
+    p: Option<&CurrentProfile>,
+) -> Vec<(StepSource, String, StepResult, Option<[f64; 2]>)> {
+    let (_, steps) = c.read_explained(a, p, &[]).unwrap();
+    steps
+        .into_iter()
+        .map(|s| (s.source, s.text, s.result, s.mbps))
+        .collect()
+}
+
+#[test]
+fn read_explained_records_each_source_until_a_rate() {
+    use crate::config::PppSource as P;
+    let c = ppp_order(vec![P::ActiveComment, P::ProfileComment, P::ProfileName]);
+    let mut a = account();
+    a.active_comments = vec![Some(String::new())];
+    let p = CurrentProfile {
+        comment: Some("VIP gold".into()),
+        ..profile()
+    };
+    let (rate, _) = c.read_explained(&a, Some(&p), &[]).unwrap();
+    assert_eq!(rate.unwrap().down, 100_000_000);
+    assert_eq!(
+        steps(&c, &a, Some(&p)),
+        vec![
+            (
+                StepSource::ActiveComment,
+                String::new(),
+                StepResult::Empty,
+                None
+            ),
+            (
+                StepSource::ProfileComment,
+                "VIP gold".into(),
+                StepResult::NoValidRate,
+                None
+            ),
+            (
+                StepSource::ProfileName,
+                "100M".into(),
+                StepResult::Used,
+                Some([100.0, 100.0])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn read_explained_ends_with_the_system_fallback() {
+    use crate::config::PppSource as P;
+    let c = ppp_order(vec![P::ProfileComment]);
+    let p = CurrentProfile {
+        comment: Some("no rate here".into()),
+        ..profile()
+    };
+    let got = steps(&c, &account(), Some(&p));
+    assert_eq!(
+        got.last().unwrap(),
+        &(
+            StepSource::SystemFallback,
+            String::new(),
+            StepResult::Used,
+            Some([10.0, 2.0])
+        )
+    );
+}
+
+#[test]
+fn a_source_without_input_is_not_read() {
+    use crate::config::PppSource as P;
+    let c = ppp_order(vec![P::ProfileComment, P::ProfileName]);
+    let got = steps(&c, &account(), None);
+    assert_eq!(got[0].2, StepResult::NotRead);
+    assert_eq!(got[1].2, StepResult::NotRead);
+    assert_eq!(got[2].0, StepSource::SystemFallback);
+}
+
+#[test]
+fn read_still_gives_the_same_rate() {
+    use crate::config::PppSource as P;
+    let c = ppp_order(vec![P::SecretComment, P::ProfileRateLimit]);
+    let (rate, _) = c.read_explained(&account(), Some(&profile()), &[]).unwrap();
+    assert_eq!(rate, c.read(&account(), Some(&profile()), &[]).unwrap());
+}

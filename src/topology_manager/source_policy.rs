@@ -4,6 +4,7 @@ use super::model::SourceKind;
 use super::normalize::{CurrentAccount, CurrentProfile, CurrentRouter, CurrentService};
 use super::observation::{ObservedPolicy, ProfileObservation};
 use super::source_rate::{RateFormat, parse_rate_limit};
+use super::speed_explain::{StepSource, authority};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -183,6 +184,11 @@ impl SourcePolicy {
                     rate(binding.rate, profile.rate_limit.as_deref()).map(|plan| ObservedPolicy {
                         profile: ProfileObservation::Known(Some(binding.source_ref.clone())),
                         plan,
+                        speed: authority(
+                            StepSource::ProfileBindingRate,
+                            profile.rate_limit.as_deref().unwrap_or_default(),
+                            plan,
+                        ),
                     });
                 ensure!(
                     profiles.insert(profile.row_ref.clone(), observed).is_none(),
@@ -223,17 +229,15 @@ impl CompiledPolicy<'_, '_> {
     /// An unbound profile: its name and only its router `rate-limit` (absent or unreadable: none).
     fn unknown(&self, account: &CurrentAccount, reference: &str) -> ObservedPolicy {
         let profile = self.index.profiles_by_ref.get(&(account.kind, reference));
+        let text = profile.and_then(|p| p.rate_limit.as_deref());
+        let plan = parse_rate_limit(text, self.unknown_format).ok().flatten();
         ObservedPolicy {
             profile: ProfileObservation::Known(Some(format!(
                 "unbound:{}",
                 profile.map_or(reference, |p| p.name.as_str())
             ))),
-            plan: parse_rate_limit(
-                profile.and_then(|p| p.rate_limit.as_deref()),
-                self.unknown_format,
-            )
-            .ok()
-            .flatten(),
+            plan,
+            speed: authority(StepSource::RouterRateLimit, text.unwrap_or_default(), plan),
         }
     }
 
@@ -249,6 +253,7 @@ impl CompiledPolicy<'_, '_> {
             return Ok(ObservedPolicy {
                 profile: ProfileObservation::Known(None),
                 plan: Some(*rate),
+                speed: authority(StepSource::DhcpOverride, "", Some(*rate)),
             });
         }
         self.observe(account)
@@ -265,9 +270,15 @@ impl CompiledPolicy<'_, '_> {
                 None => return Err(SourcePolicyIssue::MissingProfileMapping),
             }
         } else {
+            let plan = rate(self.unprofiled_rate, account.direct_rate_limit.as_deref())?;
             ObservedPolicy {
                 profile: ProfileObservation::Known(None),
-                plan: rate(self.unprofiled_rate, account.direct_rate_limit.as_deref())?,
+                plan,
+                speed: authority(
+                    StepSource::ProfileBindingRate,
+                    account.direct_rate_limit.as_deref().unwrap_or_default(),
+                    plan,
+                ),
             }
         };
         if let Some(priority) = &self.priority {
@@ -281,8 +292,8 @@ impl CompiledPolicy<'_, '_> {
                         .copied()
                 })
                 .collect();
-            observed.plan = priority
-                .read(
+            let (plan, steps) = priority
+                .read_explained(
                     account,
                     account.profile_ref.as_deref().and_then(|id| {
                         self.index.profiles_by_ref.get(&(account.kind, id)).copied()
@@ -290,6 +301,8 @@ impl CompiledPolicy<'_, '_> {
                     &services,
                 )
                 .map_err(|_| SourcePolicyIssue::InvalidSourceRate)?;
+            observed.plan = plan;
+            observed.speed = super::speed_explain::SpeedSteps(steps);
         }
         Ok(observed)
     }

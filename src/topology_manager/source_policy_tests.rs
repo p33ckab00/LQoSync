@@ -419,3 +419,65 @@ fn known_profiles_are_unchanged() {
         ProfileObservation::Known(Some("stable-gold".into()))
     );
 }
+
+// --- Speed steps (UX Phase 4B) ---
+
+fn sources(
+    p: &ObservedPolicy,
+) -> Vec<(
+    super::super::speed_explain::StepSource,
+    super::super::speed_explain::StepResult,
+)> {
+    p.speed.0.iter().map(|s| (s.source, s.result)).collect()
+}
+
+#[test]
+fn observe_records_the_authority_step() {
+    use super::super::speed_explain::{StepResult as R, StepSource as S};
+    // A profile binding with a router rate-limit read.
+    let policy = SourcePolicy {
+        profiles: vec![binding("gold", "ref", enabled())],
+        ..Default::default()
+    };
+    let profiles = vec![profile("*p", "gold", Some("10M/5M"))];
+    let bound = policy
+        .compile(SourceKind::Ppp, &index(&profiles))
+        .unwrap()
+        .observe(&account(Some("*p"), None))
+        .unwrap();
+    assert_eq!(sources(&bound), [(S::ProfileBindingRate, R::Used)]);
+    // An unbound profile: only its router rate-limit.
+    let open = SourcePolicy::default();
+    let unbound_profiles = vec![profile("*u", "staff", Some("20M/4M"))];
+    let unknown = open
+        .compile(SourceKind::Ppp, &index(&unbound_profiles))
+        .unwrap()
+        .accept_unknown()
+        .observe(&account(Some("*u"), None))
+        .unwrap();
+    assert_eq!(sources(&unknown), [(S::RouterRateLimit, R::Used)]);
+    assert_eq!(unknown.speed.0[0].text, "20M/4M");
+}
+
+#[test]
+fn a_dhcp_override_is_one_step() {
+    use super::super::speed_explain::{StepResult as R, StepSource as S};
+    let policy = SourcePolicy {
+        dhcp_overrides: vec![DhcpOverrideBinding {
+            legacy_client_index: 0,
+            account_ref: "verified".into(),
+            rate: RateBps {
+                down: 20_000_000,
+                up: 7_000_000,
+            },
+        }],
+        ..Default::default()
+    };
+    let source_index = index(&[]);
+    let compiled = policy.compile(SourceKind::Dhcp, &source_index).unwrap();
+    let observed = compiled
+        .observe_identified(&account(None, None), "verified")
+        .unwrap();
+    assert_eq!(sources(&observed), [(S::DhcpOverride, R::Used)]);
+    assert_eq!(observed.speed.0[0].mbps, Some([20.0, 7.0]));
+}

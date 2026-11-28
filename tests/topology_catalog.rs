@@ -240,6 +240,7 @@ fn public_scoped_action_keeps_pins_and_persists_through_the_revision_checked_sto
                     format!("account-{i}")
                 },
                 policy: ObservedPolicy {
+                    speed: Default::default(),
                     profile: ProfileObservation::Known(Some("provider-profile".into())),
                     plan: None,
                 },

@@ -18,6 +18,8 @@ pub enum ProfileObservation {
 pub struct ObservedPolicy {
     pub profile: ProfileObservation,
     pub plan: Option<super::rates::RateBps>,
+    /// How the read found `plan` (UX Phase 4B). It takes no part in equality.
+    pub speed: super::speed_explain::SpeedSteps,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +285,7 @@ mod tests {
     fn fresh_policy_evidence_survives_reconciliation_without_durable_session_data() {
         let mut observed = account("account", vec![endpoint("s", "192.0.2.1", None)]);
         observed.policy = ObservedPolicy {
+            speed: Default::default(),
             profile: ProfileObservation::Known(Some("current-profile".into())),
             plan: Some(super::super::rates::RateBps {
                 down: 50_000_000,
@@ -307,10 +310,12 @@ mod tests {
     fn invalid_fresh_policy_evidence_fails_the_snapshot() {
         for policy in [
             ObservedPolicy {
+                speed: Default::default(),
                 profile: ProfileObservation::Known(Some(" ".into())),
                 plan: None,
             },
             ObservedPolicy {
+                speed: Default::default(),
                 profile: ProfileObservation::Unread,
                 plan: Some(super::super::rates::RateBps {
                     down: 0,

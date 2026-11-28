@@ -33,6 +33,7 @@ fn observed(number: u32) -> AccountObservation {
     AccountObservation {
         account_ref: format!("account-{number:05}"),
         policy: ObservedPolicy {
+            speed: Default::default(),
             profile: ProfileObservation::Known(Some("provider-profile-id".into())),
             plan: Some(rate(50_000_000, 10_000_000)),
         },
@@ -351,6 +352,25 @@ fn source_backed_ancestor_restricts_a_broad_explicit_pool() {
     let result = run(&r, 8);
     assert_eq!(count(&result, "group2"), 8);
     assert_eq!(count(&result, "group1"), 0);
+}
+
+#[test]
+fn two_accounts_with_other_steps_still_agree() {
+    use super::super::speed_explain::{SpeedStep, SpeedSteps, StepResult, StepSource};
+    let mut r = collect(&registry(), vec![observed(0), observed(1)]).registry;
+    let second = r.subscribers.pop().unwrap();
+    r.subscribers[0].identities.extend(second.identities);
+    r.catalog.as_mut().unwrap().profiles[0].base = BaseRateAuthority::SourceRead;
+    let mut a = observed(1);
+    a.policy.speed = SpeedSteps(vec![SpeedStep {
+        source: StepSource::ProfileName,
+        text: "other".into(),
+        result: StepResult::Used,
+        mbps: None,
+    }]);
+    let result = resolve(collect(&r, vec![observed(0), a])).unwrap();
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert_eq!(result.placements.len(), 1);
 }
 
 #[test]

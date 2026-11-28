@@ -21,6 +21,7 @@ pub(crate) fn input(count: u32) -> AuthorizedReconciliation {
                 mac: None,
             }],
             policy: ObservedPolicy {
+                speed: Default::default(),
                 profile: ProfileObservation::Known(Some("provider-profile-id".into())),
                 plan: Some(RateBps {
                     down: 50_000_000,

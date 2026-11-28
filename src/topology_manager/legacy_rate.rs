@@ -3,6 +3,7 @@ use super::model::SourceKind;
 use super::normalize::{AuthorityEvidence, CurrentAccount, CurrentProfile, CurrentService};
 use super::rates::RateBps;
 use super::source_rate::RateFormat;
+use super::speed_explain::{SpeedStep, StepResult, StepSource, cut, rated};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -146,12 +147,25 @@ pub(super) struct CompiledPriority {
     parser: crate::speed::SpeedParser,
 }
 impl CompiledPriority {
+    /// The rate only. The service uses `read_explained`; the tests compare the two.
+    #[cfg(test)]
     pub fn read(
         &self,
         account: &CurrentAccount,
         profile: Option<&CurrentProfile>,
         services: &[&CurrentService],
     ) -> anyhow::Result<Option<RateBps>> {
+        Ok(self.read_explained(account, profile, services)?.0)
+    }
+
+    /// The rate and one step for each source tried, in the configured order. The steps are
+    /// those of the first active session; all sessions must agree on the rate.
+    pub fn read_explained(
+        &self,
+        account: &CurrentAccount,
+        profile: Option<&CurrentProfile>,
+        services: &[&CurrentService],
+    ) -> anyhow::Result<(Option<RateBps>, Vec<SpeedStep>)> {
         ensure!(
             account.kind == self.rule.kind,
             "current account protocol mismatch"
@@ -160,55 +174,109 @@ impl CompiledPriority {
             AuthorityEvidence::LocalAccount { comment, .. }
             | AuthorityEvidence::EndpointOnly { comment, .. } => comment.as_deref(),
         };
-        let read = |active_comment: Option<&str>| -> anyhow::Result<Option<RateBps>> {
-            for source in &self.rule.sources {
-                if *source == LegacyRateSource::Settings {
-                    return Ok(Some(self.rule.settings));
+        let no_session = account.active_comments.is_empty();
+        let read =
+            |active_comment: Option<&str>| -> anyhow::Result<(Option<RateBps>, Vec<SpeedStep>)> {
+                let mut steps = Vec::new();
+                for source in &self.rule.sources {
+                    if *source == LegacyRateSource::Settings {
+                        steps.push(rated(
+                            StepSource::Settings,
+                            "",
+                            StepResult::Used,
+                            self.rule.settings,
+                        ));
+                        return Ok((Some(self.rule.settings), steps));
+                    }
+                    // The text that the source reads; `None`: the source has no input.
+                    let text: Option<&str> = match source {
+                        LegacyRateSource::AccountComment => Some(comment.unwrap_or_default()),
+                        LegacyRateSource::ActiveComment => {
+                            (!no_session).then(|| active_comment.unwrap_or_default())
+                        }
+                        LegacyRateSource::ProfileComment => {
+                            profile.map(|p| p.comment.as_deref().unwrap_or_default())
+                        }
+                        LegacyRateSource::ProfileRateLimit => {
+                            profile.map(|p| p.rate_limit.as_deref().unwrap_or_default())
+                        }
+                        LegacyRateSource::ProfileName => profile.map(|p| p.name.as_str()),
+                        LegacyRateSource::ServerComment => {
+                            ensure!(
+                                services.len() == 1,
+                                "DHCP priority requires one current service"
+                            );
+                            Some(services[0].comment.as_deref().unwrap_or_default())
+                        }
+                        LegacyRateSource::Settings => unreachable!(),
+                    };
+                    let value = text.and_then(|t| match source {
+                        LegacyRateSource::ProfileRateLimit => self.parser.rate_limit(t),
+                        LegacyRateSource::ProfileName => self.parser.profile_name(t),
+                        _ => self.parser.comment(t),
+                    });
+                    let step_source = step_source(*source);
+                    match (text, value) {
+                        (_, Some(value)) => {
+                            let rate = RateBps::try_from(value)?;
+                            steps.push(rated(
+                                step_source,
+                                text.unwrap_or_default(),
+                                StepResult::Used,
+                                rate,
+                            ));
+                            return Ok((Some(rate), steps));
+                        }
+                        (None, None) => steps.push(SpeedStep {
+                            source: step_source,
+                            text: String::new(),
+                            result: StepResult::NotRead,
+                            mbps: None,
+                        }),
+                        (Some(t), None) => steps.push(SpeedStep {
+                            source: step_source,
+                            text: cut(t),
+                            result: if t.trim().is_empty() {
+                                StepResult::Empty
+                            } else {
+                                StepResult::NoValidRate
+                            },
+                            mbps: None,
+                        }),
+                    }
                 }
-                let value = match source {
-                    LegacyRateSource::AccountComment => {
-                        self.parser.comment(comment.unwrap_or_default())
-                    }
-                    LegacyRateSource::ActiveComment => {
-                        self.parser.comment(active_comment.unwrap_or_default())
-                    }
-                    LegacyRateSource::ProfileComment => profile.and_then(|p| {
-                        self.parser
-                            .comment(p.comment.as_deref().unwrap_or_default())
-                    }),
-                    LegacyRateSource::ProfileRateLimit => profile.and_then(|p| {
-                        self.parser
-                            .rate_limit(p.rate_limit.as_deref().unwrap_or_default())
-                    }),
-                    LegacyRateSource::ProfileName => {
-                        profile.and_then(|p| self.parser.profile_name(&p.name))
-                    }
-                    LegacyRateSource::ServerComment => {
-                        ensure!(
-                            services.len() == 1,
-                            "DHCP priority requires one current service"
-                        );
-                        self.parser
-                            .comment(services[0].comment.as_deref().unwrap_or_default())
-                    }
-                    LegacyRateSource::Settings => unreachable!(),
-                };
-                if let Some(value) = value {
-                    return Ok(Some(RateBps::try_from(value)?));
+                if let Some(rate) = self.rule.fallback {
+                    steps.push(rated(
+                        StepSource::SystemFallback,
+                        "",
+                        StepResult::Used,
+                        rate,
+                    ));
                 }
-            }
-            Ok(self.rule.fallback)
-        };
+                Ok((self.rule.fallback, steps))
+            };
         let first = read(account.active_comments.first().and_then(|s| s.as_deref()))?;
         if self.rule.sources.contains(&LegacyRateSource::ActiveComment) {
             for comment in account.active_comments.iter().skip(1) {
                 ensure!(
-                    read(comment.as_deref())? == first,
+                    read(comment.as_deref())?.0 == first.0,
                     "current sessions have conflicting source speeds"
                 );
             }
         }
         Ok(first)
+    }
+}
+
+fn step_source(source: LegacyRateSource) -> StepSource {
+    match source {
+        LegacyRateSource::AccountComment => StepSource::AccountComment,
+        LegacyRateSource::ActiveComment => StepSource::ActiveComment,
+        LegacyRateSource::ProfileComment => StepSource::ProfileComment,
+        LegacyRateSource::ProfileRateLimit => StepSource::ProfileRateLimit,
+        LegacyRateSource::ProfileName => StepSource::ProfileName,
+        LegacyRateSource::ServerComment => StepSource::ServerComment,
+        LegacyRateSource::Settings => StepSource::Settings,
     }
 }
 
