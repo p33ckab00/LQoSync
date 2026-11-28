@@ -164,6 +164,8 @@ mod tests {
             state: "online".into(),
             fallback: false,
             live_bps: Some([12_300_000, 1_000_000]),
+            speed: None,
+            wan_reason: None,
         }
     }
 

@@ -357,6 +357,8 @@ fn row(
         .into(),
         fallback: s.active.as_ref().is_some_and(|a| a.fallback),
         live_bps,
+        speed: s.active.as_ref().and_then(|a| a.speed.clone()),
+        wan_reason: s.active.as_ref().and_then(|a| a.wan_reason.clone()),
     }
 }
 
@@ -626,6 +628,38 @@ mod subscriber_row_tests {
         assert!(
             live(&t).iter().all(Option::is_none),
             "an old sample is stale"
+        );
+    }
+
+    #[test]
+    fn subscriber_rows_carry_the_explanation() {
+        let mut v = view();
+        let a = v.subscribers[0].active.as_mut().unwrap();
+        a.speed = Some(SpeedExplain {
+            source: "profile_name".into(),
+            steps: vec![SpeedStepView {
+                source: "profile_name".into(),
+                text: "PPP-50M".into(),
+                result: "used".into(),
+                mbps: Some([50.0, 25.0]),
+            }],
+        });
+        a.wan_reason = Some(WanReasonView {
+            kind: "pin".into(),
+            from: Some("wan-north".into()),
+            at: 50,
+        });
+        let r = &rows(&v, None, PageQuery::default())[0];
+        assert_eq!(r.speed.as_ref().unwrap().source, "profile_name");
+        assert_eq!(r.wan_reason.as_ref().unwrap().kind, "pin");
+    }
+
+    #[test]
+    fn rows_of_an_old_view_have_no_explanation() {
+        let rows = rows(&view(), None, PageQuery::default());
+        assert!(
+            rows.iter()
+                .all(|r| r.speed.is_none() && r.wan_reason.is_none())
         );
     }
 

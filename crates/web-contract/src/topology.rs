@@ -720,6 +720,12 @@ pub struct SubscriberRow {
     /// Sum of the LibreQoS host rates of `ips`, bits/s down and up. `None`: stale, absent, or
     /// no host.
     pub live_bps: Option<[u64; 2]>,
+    /// How the service found the rate (UX Phase 4B). `None`: no explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedExplain>,
+    /// Why the subscriber is on `wan`. `None`: no saved reason for this WAN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_reason: Option<WanReasonView>,
 }
 
 /// One saved subscriber and the observation rows that link to it.
