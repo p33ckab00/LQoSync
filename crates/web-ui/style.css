@@ -1332,11 +1332,10 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .canvas-draft-wan{position:absolute;box-sizing:border-box;inline-size:176px;min-block-size:84px;display:grid;align-content:center;gap:4px;padding:12px 16px;border:2px dashed var(--accent);border-radius:12px;background:var(--surface);color:var(--text)}
 .canvas-draft-wan small{color:var(--muted)}
 
-/* Subscriber table (UX Phase 4A): a side panel over the right part of the canvas, below the
-   toolbar rows. The canvas stays visible, so the path of the selected subscriber shows next to
-   the table. */
+/* Subscriber table (UX Phase 4A): a panel over the bottom part of the canvas. The Sankey fits
+   above it, so the path of the selected subscriber stays in view. */
 .canvas-find{inline-size:200px;min-block-size:32px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-size:13px}
-.subscriber-side{position:absolute;z-index:5;inset-block-start:172px;inset-inline-end:80px;inline-size:min(760px,calc(100% - 104px));max-block-size:calc(100% - 252px);display:flex;flex-direction:column;gap:8px;padding:14px 16px;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 10px 30px rgb(0 0 0 / .18);overflow:hidden}
+.subscriber-side{position:absolute;z-index:5;inset-inline:12px 80px;inset-block-end:12px;block-size:min(46%,460px);display:flex;flex-direction:column;gap:8px;padding:14px 16px;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 10px 30px rgb(0 0 0 / .18);overflow:auto}
 .subscriber-side>header{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .subscriber-side h2{margin:0;font-size:16px}
 .subscriber-side input[type=search]{min-block-size:36px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
@@ -1348,9 +1347,11 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .subscriber-table thead th{position:sticky;inset-block-start:0;background:var(--surface);font-weight:600;color:var(--muted)}
 .subscriber-table tbody th button{padding:0;border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
 .subscriber-table tr.picked{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-@media(max-width:900px){.subscriber-side{inset-inline:8px;inline-size:auto;inset-block-start:110px;max-block-size:calc(100% - 190px)}.canvas-find{inline-size:150px}}
+@media(max-width:900px){.subscriber-side{inset-inline:8px;block-size:62%}.canvas-find{inline-size:150px}}
 .subscriber-card{display:grid;gap:6px;padding-block-start:10px;border-block-start:1px solid var(--border)}
 .subscriber-card h3{margin:0;font-size:15px}
-.subscriber-card dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 16px;margin:0}
+.subscriber-card dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px 16px;margin:0}
 .subscriber-card dt{font-size:12px;color:var(--muted)}
 .subscriber-card dd{margin:0;font-size:13px}
+/* The path of the selected subscriber: one thin line over the dimmed ribbons. */
+.canvas-wires path.sankey-path{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}

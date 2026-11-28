@@ -1040,8 +1040,30 @@ pub(crate) fn Canvas(
         }
     };
     // One filled band for each WAN stream between two cards. The selection dims the others.
+    // The path of the selected subscriber: WAN → LibreQoS → distro → profile → service.
+    let thread = Memo::new(move |_| {
+        let r = picked.get()?;
+        let card = |id: &str| {
+            nodes.with(|ns| {
+                ns.iter()
+                    .find(|n| n.id == id)
+                    .map(|n| crate::sankey::card_of(n).to_string())
+            })
+        };
+        let (wan, node) = (card(r.wan.as_deref()?)?, card(r.node.as_deref()?)?);
+        sk.with(|k| {
+            let (i, o) = k.as_ref()?;
+            let mut ids = crate::sankey::route(i, &wan, &node)?;
+            let tier = format!("tier:{}", r.kind);
+            if o.cards.iter().any(|c| c.id == tier) {
+                ids.push(tier);
+            }
+            crate::sankey::thread(o, &ids)
+        })
+    });
     let ribbons = move || {
         let sel = selected.get();
+        let traced = thread.with(Option::is_some);
         let link = selected_link.get();
         let (wans, list) = sk.with(|k| {
             k.as_ref()
@@ -1054,7 +1076,7 @@ pub(crate) fn Canvas(
                     || link
                         .as_ref()
                         .is_some_and(|(a, b, w)| *a == r.from && *b == r.to && *w == r.wan);
-                let dim = (sel.is_some() || link.is_some()) && !active;
+                let dim = ((sel.is_some() || link.is_some()) && !active) || traced;
                 // A stream into a profile or service card takes its service color.
                 let tone = r
                     .service
@@ -1439,7 +1461,8 @@ pub(crate) fn Canvas(
         [x0, y0, (vx + vw).max(w) - x0, (vy + vh).max(h) - y0]
     };
     // Fit every card in the part of the canvas that the floating controls leave free.
-    let fit_view = move || {
+    // Fit every card above `below` pixels at the bottom of the view (the subscriber panel).
+    let fit_above = move |below: f64| {
         // A frame callback can run after the canvas left the page: then its values are gone.
         let Some(b) = world_points.try_with_untracked(|p| {
             p.iter()
@@ -1460,6 +1483,7 @@ pub(crate) fn Canvas(
             return;
         }
         let [top, right, bottom, left] = FIT_PAD;
+        let bottom = bottom.max(below);
         let (z, x, y) = fit(b, [w - left - right, h - top - bottom]);
         zoom.set(z);
         pan.set([
@@ -1468,6 +1492,25 @@ pub(crate) fn Canvas(
         ]);
         auto_fit.set_value(true);
     };
+    // The subscriber panel covers the bottom of the view: every fit keeps the cards above it, so
+    // the path of the selected subscriber stays in view.
+    let fit_view = move || {
+        let below = document()
+            .query_selector(".subscriber-side")
+            .ok()
+            .flatten()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+            .map_or(0.0, |e| f64::from(e.offset_height()) + 24.0);
+        fit_above(below);
+    };
+    // Opening or closing the panel fits the view again.
+    Effect::new(move |was: Option<bool>| {
+        let open = table_query.with(Option::is_some);
+        if was.is_some_and(|w| w != open) {
+            request_animation_frame(fit_view);
+        }
+        open
+    });
     let refit = window_event_listener(leptos::ev::resize, move |_| {
         if inline_card.with_untracked(Option::is_some) {
             request_animation_frame(edit_camera);
@@ -2006,7 +2049,8 @@ pub(crate) fn Canvas(
                 <div class="canvas-pan-ground canvas-world-ground" aria-hidden="true"></div>
                 <div class="canvas-saved-layer" style="display:contents" inert=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) data-preview=move||projection.with(Option::is_some).to_string()>
                 <svg class="canvas-wires sankey-ribbons" aria-hidden="true" width=move||size().0 height=move||size().1>
-                  <g transform=format!("translate({MARGIN} {SANKEY_TOP})")>{ribbons}</g>
+                  <g transform=format!("translate({MARGIN} {SANKEY_TOP})")>{ribbons}
+                    {move||thread.get().map(|d|view!{<path class="sankey-path" d=d/>})}</g>
                 </svg>
                 <For each=move||card_list.get() key=|c|{let n=&c.node; format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",c.id,n.name,n.kind,n.geo,n.capacity,n.exported_mbps,c.members,n.router_id,(n.auto_members,&n.wan_health,n.routed,n.tree_excluded))} children=card/>
                 {move||tiers().1.into_iter().filter(|c|tier_name(&c.id).is_some()).map(tier_card).collect_view()}

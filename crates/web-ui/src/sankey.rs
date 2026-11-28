@@ -88,7 +88,7 @@ pub const MIN_H: f64 = 112.0;
 pub const MAX_BAND: f64 = 280.0;
 
 /// The card of a node: the instances of one source, or the copies of one router, share one card.
-fn card_of(n: &web_contract::topology::Node) -> &str {
+pub(crate) fn card_of(n: &web_contract::topology::Node) -> &str {
     if n.card_id.is_empty() {
         &n.id
     } else {
@@ -350,6 +350,64 @@ pub fn with_pending(mut i: Input, s: &TopologySummary, routers: &[String]) -> In
         }
     }
     i
+}
+
+/// The card IDs from `from` to `to` along the structure and the streams, both ends included.
+/// `None` when no such path exists. The shortest path wins; ties keep the input order.
+pub fn route(i: &Input, from: &str, to: &str) -> Option<Vec<String>> {
+    let pairs: Vec<(&str, &str)> = i
+        .edges
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .chain(i.segments.iter().map(|s| (s.from.as_str(), s.to.as_str())))
+        .collect();
+    let mut back: HashMap<&str, &str> = HashMap::new();
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(at) = queue.pop_front() {
+        if at == to {
+            let mut path = vec![to.to_string()];
+            let mut cur = to;
+            while cur != from {
+                cur = back[cur];
+                path.push(cur.to_string());
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for &(a, b) in &pairs {
+            if a == at && b != from && !back.contains_key(b) {
+                back.insert(b, a);
+                queue.push_back(b);
+            }
+        }
+    }
+    None
+}
+
+/// One SVG path through the cards: from the right middle of each card to the left middle of the
+/// next, and across each card in between. Layout coordinates, as the ribbons.
+pub fn thread(s: &Sankey, ids: &[String]) -> Option<String> {
+    let boxes: Vec<&CardBox> = ids
+        .iter()
+        .map(|id| s.cards.iter().find(|c| c.id == *id))
+        .collect::<Option<_>>()?;
+    let (first, rest) = boxes.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mid = |c: &CardBox| c.y + c.h / 2.0;
+    let mut d = format!("M{},{}", first.x + first.w, mid(first));
+    let mut prev = *first;
+    for (n, c) in rest.iter().enumerate() {
+        let (x0, y0, x1, y1) = (prev.x + prev.w, mid(prev), c.x, mid(c));
+        let m = (x0 + x1) / 2.0;
+        d += &format!(" C{m},{y0} {m},{y1} {x1},{y1}");
+        if n + 1 < rest.len() {
+            d += &format!(" L{},{y1}", c.x + c.w);
+        }
+        prev = c;
+    }
+    Some(d)
 }
 
 /// The LibreQoS card: every stream from a WAN passes through it.
@@ -1872,6 +1930,57 @@ mod tests {
         // Without a flow the router waits in the first column.
         let empty = with_pending(input(&TopologySummary::default(), None), &s, &routers);
         assert_eq!(card(&layout(&empty, &[]), &distro_id("r2")).column, 0);
+    }
+
+    #[test]
+    fn a_subscriber_route_passes_libreqos_and_its_distro() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let i = input(&s, None);
+        let want: Vec<String> = vec![
+            "wan-1".into(),
+            LQOS.into(),
+            distro_id("r1"),
+            "source:g".into(),
+        ];
+        assert_eq!(route(&i, "wan-1", "source:g"), Some(want));
+    }
+
+    #[test]
+    fn no_route_without_a_path() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let i = input(&s, None);
+        assert_eq!(
+            route(&i, "source:g", "wan-1"),
+            None,
+            "streams have a direction"
+        );
+        assert_eq!(route(&i, "wan-1", "missing"), None);
+    }
+
+    #[test]
+    fn the_thread_is_one_path_through_the_cards() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let i = input(&s, None);
+        let k = layout(&i, &[]);
+        let ids = route(&i, "wan-1", "source:g").unwrap();
+        let d = thread(&k, &ids).unwrap();
+        let w = card(&k, "wan-1");
+        assert!(
+            d.starts_with(&format!("M{},{}", w.x + w.w, w.y + w.h / 2.0)),
+            "{d}"
+        );
+        assert_eq!(d.matches('C').count(), 3, "one curve for each card pair");
+        let missing = [ids[0].clone(), "missing".to_string()];
+        assert_eq!(thread(&k, &missing), None);
     }
 
     #[test]

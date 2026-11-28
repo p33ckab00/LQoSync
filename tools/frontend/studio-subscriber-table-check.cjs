@@ -82,6 +82,11 @@ const fs=require('node:fs');
       await card.getByText(t,{exact:true}).waitFor();
     await card.getByRole('button',{name:'Change or release pin',exact:true}).waitFor();
     await card.getByRole('button',{name:'Change plan',exact:true}).waitFor();
+    // The Sankey fits above the panel: the path cards stay in view.
+    {const top=(await panel.boundingBox()).y;
+     for(const id of ['tm-node-wan-north','lqos','tier:ppp']){
+       const b=await canvas.locator(`[data-node-id="${id}"]`).first().boundingBox();
+       assert.ok(b.y+b.height<=top+1,`${id} is above the subscriber panel`);}}
     await page.screenshot({path:`${out}/subscriber-card.png`});
     // Pin: the existing review dialog sends one subscriber.pin edit.
     await panel.getByRole('button',{name:'Select account-02',exact:true}).click();
@@ -93,9 +98,17 @@ const fs=require('node:fs');
     for(let i=0;i<50&&!writes.length;i++)await page.waitForTimeout(100);
     assert.deepEqual(writes[0],{kind:'subscriber.pin',subscriber_id:'tm-sub-0000000000000002',wan_node_id:'tm-node-wan-south'});
     await change.getByRole('button',{name:'Close',exact:true}).first().click();await change.waitFor({state:'hidden'});
+    // The selected subscriber has one path through its cards; the other ribbons are dimmed.
+    const path=canvas.locator('path.sankey-path');await path.waitFor({state:'attached'});
+    assert.equal(await path.count(),1,'one path');
+    assert.equal(await canvas.locator('path.sankey-ribbon:not(.dim)').count(),0,'every ribbon is dimmed');
+    assert.equal((await path.getAttribute('d')).match(/C/g).length,4,'WAN, LibreQoS, distro, profile, and service: four curves');
     // An offline subscriber has no path.
     await panel.getByRole('button',{name:'Select account-04',exact:true}).click();
     await page.getByRole('region',{name:'Subscriber account-04'}).getByText('Offline. No path on the canvas.',{exact:true}).waitFor();
+    assert.equal(await path.count(),0,'no path for an offline subscriber');
+    // The Service card stays selected: only its own ribbons stay bright.
+    assert.ok(await canvas.locator('path.sankey-ribbon:not(.dim)').count()>0,'the path no longer dims every ribbon');
     // A locked topology writer disables the actions.
     await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const d=await res.json();d.writer='unknown';await r.fulfill({response:res,json:d});});
     await page.getByRole('button',{name:'Reload view',exact:true}).click();
@@ -103,6 +116,10 @@ const fs=require('node:fs');
     await panel.getByRole('button',{name:'Select account-03',exact:true}).click();
     assert.equal(await card.getByRole('button',{name:'Change or release pin',exact:true}).isDisabled(),true,'no pin change while the writer is unknown');
     await page.unroute('**/api/v1/topology');await page.getByRole('button',{name:'Reload view',exact:true}).click();
+    // Closing the panel clears the selection and the path.
+    await panel.getByRole('button',{name:'Close subscribers',exact:true}).click();await panel.waitFor({state:'hidden'});
+    assert.equal(await canvas.locator('path.sankey-path').count(),0,'no path after close');
+    assert.ok(await canvas.locator('path.sankey-ribbon:not(.dim)').count()>0,'not every ribbon is dimmed after close');
     assert.deepEqual(errors,[]);
     console.log('subscriber table check passed');
   }finally{await browser.close();}
