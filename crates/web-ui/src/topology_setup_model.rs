@@ -22,7 +22,7 @@ pub(crate) struct SetupStep {
 
 const SUBSCRIBER_ROLES: [&str; 3] = ["ppp", "dhcp", "hotspot"];
 
-fn by_name<'a>(mut v: Vec<&'a RouterSummary>) -> Vec<&'a RouterSummary> {
+fn by_name(mut v: Vec<&RouterSummary>) -> Vec<&RouterSummary> {
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }
@@ -177,6 +177,26 @@ pub(crate) fn group_rows(s: &TopologySummary, router_id: &str) -> Vec<GroupRow> 
         .collect();
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     rows
+}
+
+/// Excluded sources whose router is not in the router list: no router section shows them, so
+/// the Services step lists them with their own "Read again". By name.
+pub(crate) fn orphan_excluded<'a>(
+    s: &'a TopologySummary,
+    routers: &[RouterSummary],
+) -> Vec<&'a web_contract::topology::Source> {
+    let mut v: Vec<_> = s
+        .sources
+        .iter()
+        .filter(|x| x.excluded)
+        .filter(|x| {
+            x.router_id
+                .as_deref()
+                .is_none_or(|id| !routers.iter().any(|r| r.id == id))
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
 }
 
 /// The services that a router reads, for its card: `Reads PPP · DHCP`.
@@ -415,6 +435,29 @@ mod tests {
         assert_eq!(
             services_line(&router("C", true, &["wan"])),
             "Reads no subscriber service"
+        );
+    }
+
+    #[test]
+    fn an_excluded_source_without_a_known_router_keeps_its_read_again() {
+        let mut s = summary();
+        let mut orphan = source("src-old", "gone", "ppp", true);
+        orphan.router_id = None;
+        s.sources = vec![
+            orphan,
+            source("src-lost", "id-Removed", "dhcp", true),
+            source("src-ok", "id-Access-01", "ppp", true),
+            source("src-read", "id-Access-01", "ppp", false),
+        ];
+        let routers = [router("Access-01", true, &["ppp"])];
+        let ids: Vec<&str> = orphan_excluded(&s, &routers)
+            .iter()
+            .map(|x| x.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["src-lost", "src-old"],
+            "by name; a known router's source is in its section"
         );
     }
 }

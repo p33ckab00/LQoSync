@@ -1185,7 +1185,7 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .canvas-setup-hint{margin:0;color:var(--muted)}
 
 .canvas-step-routers li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.canvas-card-cog{position:absolute;z-index:2;inline-size:36px;block-size:36px}
+.canvas-card-cog{position:absolute;z-index:2;inline-size:44px;block-size:44px}
 .canvas-discover{display:grid;gap:8px;margin-block-start:12px;padding-block-start:12px;border-block-start:1px solid var(--border)}
 .canvas-discover h3{margin:0;font-size:14px}
 .canvas-distro{display:grid;gap:8px;margin-block-start:12px}

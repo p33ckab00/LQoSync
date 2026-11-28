@@ -107,6 +107,7 @@ mod topology_discovery_model;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod topology_group_model;
+#[cfg(any(target_arch = "wasm32", test))]
 mod topology_setup_model;
 
 #[cfg(target_arch = "wasm32")]

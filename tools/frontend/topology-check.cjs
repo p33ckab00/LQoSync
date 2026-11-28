@@ -139,7 +139,7 @@ const fs=require('node:fs');
     // opens a WAN form that saves automatically, with no review step.
     await page.setViewportSize({width:1440,height:1000});
     await page.goto('http://127.0.0.1:19581/topology');
-    {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:'WANs',exact:true}).click();
+    {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:/^WANs, /}).click();
     const inventory=page.getByRole('dialog',{name:'WANs'});
     await inventory.waitFor();
     const core=inventory.getByRole('region',{name:'Core-01',exact:true});
@@ -157,7 +157,7 @@ const fs=require('node:fs');
     assert.ok(!writes.some(w=>w.includes('/proposals')),'no review request');
     // Subscriber sources and observations are in the Services read step.
     await page.keyboard.press('Escape');await inventory.waitFor({state:'hidden'});
-    {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:'Services read',exact:true}).click();
+    {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:/^Services read, /}).click();
     const services=page.getByRole('dialog',{name:'Services read'});await services.waitFor();
     await services.getByRole('button',{name:'Discover sources'}).click();
     const found=services.getByRole('region',{name:'Access-01',exact:true}).getByRole('table',{name:'Subscriber sources'});

@@ -20,7 +20,7 @@ pub(crate) fn StudioHelp(selected: Option<Node>) -> impl IntoView {
         <h3>"Configuration steps"</h3>
         <ol>
           <li><strong>"Register a router."</strong>" Use Routers for its connection and credentials. Enable collection explicitly."</li>
-          <li><strong>"Select sources."</strong>" Use Router inventory for current PPPoE, DHCP/IPoE, Hotspot, and WAN sources."</li>
+          <li><strong>"Select sources."</strong>" Use the cog on a router card, or the WANs and Services read setup steps, for current PPPoE, DHCP/IPoE, Hotspot, and WAN sources."</li>
           <li><strong>"Set groups and rates."</strong>" Keep the subscriber plan separate from node capacity and WAN allocation."</li>
           <li><strong>"Connect parents."</strong>" One card can use several WAN parents. Each circuit keeps one effective shaping parent."</li>
           <li><strong>"Inspect a preview."</strong>" Preview and evidence shows cached observations, conflicts, and publication state. It starts no router read."</li>

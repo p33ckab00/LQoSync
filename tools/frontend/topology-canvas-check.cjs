@@ -110,9 +110,16 @@ const fs=require('node:fs');
     const stepTexts=async()=>(await setup.getByRole('listitem').allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim());
     assert.deepEqual(await stepTexts(),['✓ Core router','✓ WANs','3 LibreQoS','✓ Distro routers','✓ Services read']);
     assert.equal(await setup.locator('[aria-current="step"]').innerText().then(t=>t.replace(/\s+/g,' ').trim()),'3 LibreQoS');
+    // A screen reader hears which steps are done.
+    await setup.getByRole('button',{name:'WANs, done',exact:true}).waitFor();
+    await setup.getByRole('button',{name:'LibreQoS, next step',exact:true}).waitFor();
+    // B: a live poll keeps the control and its focus.
+    await toggle.focus();const toggleHandle=await toggle.elementHandle();
+    await page.waitForTimeout(6500);
+    assert.ok(await toggleHandle.evaluate(e=>e.isConnected&&document.activeElement===e),'the setup control survives a poll with its focus');
     await page.getByText('Next step: LibreQoS is not detected. Check libreqos.target in the LQoSync configuration.',{exact:true}).waitFor();
     // Keyboard: a step opens its panel; Escape closes it and returns focus to the step.
-    const wansStep=setup.getByRole('button',{name:'WANs',exact:true});
+    const wansStep=setup.getByRole('button',{name:/^WANs, /});
     await wansStep.focus();await page.keyboard.press('Enter');
     const wansPanel=page.getByRole('dialog',{name:'WANs'});await wansPanel.waitFor();
     await wansPanel.getByRole('group',{name:'WAN failover'}).waitFor();
@@ -122,7 +129,7 @@ const fs=require('node:fs');
     await page.keyboard.press('Escape');await wansPanel.waitFor({state:'hidden'});
     assert.ok(await wansStep.evaluate(b=>document.activeElement===b),'focus returns to the step');
     for(const [step,has] of [['Core router','Add router'],['LibreQoS','Not detected'],['Distro routers','Rebalance all sources'],['Services read','Refresh observations']]){
-      await setup.getByRole('button',{name:step,exact:true}).click();
+      await setup.getByRole('button',{name:new RegExp('^'+step+', ')}).click();
       const panel=page.getByRole('dialog',{name:step});await panel.waitFor();
       await panel.getByText(has,{exact:false}).first().waitFor();
       await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
@@ -135,12 +142,18 @@ const fs=require('node:fs');
     await discover.getByRole('button',{name:'Find WAN interfaces'}).waitFor();
     assert.equal(await discover.getByRole('heading',{name:'Access-02'}).count(),0,'only this router');
     assert.equal(await coreCard.getByRole('table',{name:'Group nodes'}).count(),0,'a core-only router has no group table');
+    // The WANs hint path: Find WAN interfaces, then Add, shows the WAN form in this card.
+    await discover.getByRole('button',{name:'Find WAN interfaces'}).click();
+    await discover.getByText('WAN interfaces read.').first().waitFor({timeout:15000});
+    await discover.getByRole('button',{name:'Add pppoe-out3 as a WAN',exact:true}).click();
+    const cardWanForm=coreCard.locator('.canvas-wan-form');await cardWanForm.waitFor();
+    assert.equal(await cardWanForm.getByLabel('Name').inputValue(),'pppoe-out3');
     await page.keyboard.press('Escape');await coreCard.waitFor({state:'hidden'});
     await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     const wanSettings=page.getByRole('group',{name:'WAN North',exact:true});await wanSettings.waitFor();
     await page.keyboard.press('Escape');await wanSettings.waitFor({state:'hidden'});
     // A router opens from its step panel too, with or without a card on the canvas.
-    await setup.getByRole('button',{name:'Distro routers',exact:true}).click();
+    await setup.getByRole('button',{name:/^Distro routers, /}).click();
     const distroPanel=page.getByRole('dialog',{name:'Distro routers'});await distroPanel.waitFor();
     // The distro card: the services it reads and its group nodes, read-only.
     await distroPanel.getByRole('button',{name:'Configure Access-01',exact:true}).click();
@@ -152,10 +165,20 @@ const fs=require('node:fs');
     assert.equal(await groups.locator('input,select,textarea').count(),0,'the group table is read-only');
     await access01.getByText('Speed calculation and factors for each profile come with the PPP speed settings.',{exact:true}).waitFor();
     await page.keyboard.press('Escape');await access01.waitFor({state:'hidden'});
-    await setup.getByRole('button',{name:'Distro routers',exact:true}).click();await distroPanel.waitFor();
+    await setup.getByRole('button',{name:/^Distro routers, /}).click();await distroPanel.waitFor();
     await distroPanel.getByRole('button',{name:'Configure Access-02',exact:true}).click();
     const accessCard=page.getByRole('group',{name:'Access-02',exact:true});await accessCard.waitFor();
     await page.keyboard.press('Escape');await accessCard.waitFor({state:'hidden'});
+    // Review Focus 1: a slow router list shows loading, a failed one shows its error, never steps.
+    await page.route('**/api/v1/routers',async r=>{await new Promise(z=>setTimeout(z,4000));await r.continue().catch(()=>{});});
+    await page.reload();
+    await page.getByRole('navigation',{name:'Setup'}).getByText('Loading routers…',{exact:true}).waitFor();
+    await page.unroute('**/api/v1/routers');
+    await page.route('**/api/v1/routers',r=>r.abort());
+    await page.reload();
+    await page.getByRole('navigation',{name:'Setup'}).getByText(/^Routers not loaded: /).waitFor();
+    assert.equal(await page.locator('.canvas-setup-step').count(),0,'no step state without the router list');
+    await page.unroute('**/api/v1/routers');
     // A complete install: the strip collapses to one button that expands it again.
     await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const j=await res.json();j.output_target='v3_pair';await r.fulfill({response:res,json:j});});
     await page.reload();
@@ -168,7 +191,7 @@ const fs=require('node:fs');
     await page.reload();
     await canvas.locator('.canvas-node').nth(3).waitFor();
     // A setup step opens the panel that holds the parts of the old tools.
-    const step=async name=>{{const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name,exact:true}).click();
+    const step=async name=>{{const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:new RegExp('^'+name+', ')}).click();
       const d=page.getByRole('dialog',{name});await d.waitFor();return d;};
     const dock=page.getByRole('toolbar',{name:'Topology tools'});
     // The tools whose content has a new place are gone; the Studio dialog stays until its checks move.
@@ -252,11 +275,13 @@ const fs=require('node:fs');
     await dialog.getByRole('alert').waitFor();
     await page.keyboard.press('Escape');
     // Inventory: discovery adds nothing until a WAN is placed.
+    const readsBefore=reads.length;
     const inventory=await step('WANs');
+    assert.equal(await inventory.locator('.canvas-wan-form').count(),0,'a closed router card leaves no WAN form behind');
     // One section for each router. Opening reads no router; Find reads only that router.
     const core=inventory.getByRole('region',{name:'Core-01',exact:true});await core.waitFor();
     await inventory.getByRole('region',{name:'Access-01',exact:true}).waitFor();
-    assert.equal(reads.length,0,'opening the inventory reads no router');
+    assert.equal(reads.length,readsBefore,'opening the inventory reads no router');
     const coreWans=core.getByRole('table',{name:'WAN interfaces'});
     await coreWans.getByRole('row',{name:/pppoe-out1/}).getByText('On canvas as WAN North').waitFor();
     await coreWans.getByRole('row',{name:/pppoe-out3/}).getByText('Default route, not configured').waitFor();

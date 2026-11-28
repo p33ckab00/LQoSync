@@ -8,7 +8,7 @@ use crate::topology_forms::{blocked, new_key, post, run_read, settle, structural
 use crate::topology_inventory::InventoryPart;
 use crate::topology_model::*;
 use crate::topology_setup_model::{
-    Step, core_routers, distro_routers, group_rows, services_line, setup_steps,
+    Step, core_routers, distro_routers, group_rows, orphan_excluded, services_line, setup_steps,
 };
 use leptos::prelude::*;
 use std::collections::{HashMap, VecDeque};
@@ -854,13 +854,21 @@ pub(crate) fn Canvas(
           // A WAN card's cog: a sibling of the card button, on its corner, as buttons cannot nest.
           {is_wan.then(||view!{<button type="button" class="canvas-tool canvas-card-cog" aria-label=cog_label.clone() title="Settings"
             aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)
-            style:left=move||format!("{}px",pos()[0]+CARD_W-40.0) style:top=move||format!("{}px",pos()[1]+4.0)
+            style:left=move||format!("{}px",pos()[0]+CARD_W-48.0) style:top=move||format!("{}px",pos()[1]+2.0)
             on:click=move|_|{ selected.set(Some(id.get_value())); popover.set(false); open(Panel::Node); }>{icon(ICON_SETTINGS)}</button>})}
         }
     };
     // Inventory actions from the router reads.
     let read_action = RwSignal::new(None::<Change>);
     let wan_form = RwSignal::new(None::<(Change, Draft, String)>);
+    // A WAN form started in a router card ends with that card.
+    Effect::new(move |was_open: Option<bool>| {
+        let open = inline_card.with(|c| matches!(c, Some(CanvasEditor::Router(_))));
+        if was_open == Some(true) && !open {
+            wan_form.set(None);
+        }
+        open
+    });
     let wan_factor = RwSignal::new([String::new(), String::new()]);
     // A WAN card keeps its draft across close; another interface starts a new draft.
     let open_wan = move |router_id: String, router: String, iface: String, at: [f64; 2]| {
@@ -1532,7 +1540,7 @@ pub(crate) fn Canvas(
           list.into_iter().map(|r|{
             let (id,name,line)=(r.id.clone(),r.name.clone(),services_line(r));
             view!{<li><strong>{name.clone()}</strong>{distro.then(||view!{<small>{line}</small>})}
-              <button type="button" class="quiet" disabled=locked on:click=move|_|{
+              <button type="button" class="quiet" disabled=move||router_busy.get() on:click=move|_|{
                 close();
                 let at=router_points.with_untracked(|p|p.iter().find(|(x,_)|x==&id).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
                 open_editor(CanvasEditor::Router(id.clone()),at);
@@ -1540,7 +1548,7 @@ pub(crate) fn Canvas(
           }).collect_view()
         }))}
       </ul>
-      <div class="form-actions"><button type="button" class="quiet" disabled=locked
+      <div class="form-actions"><button type="button" class="quiet" disabled=move||router_busy.get()
         on:click=move|_|{close();open_editor(CanvasEditor::AddRouter,add_at());}>"Add router"</button></div>
     }.into_any()
     };
@@ -1577,7 +1585,9 @@ pub(crate) fn Canvas(
     };
     // The setup strip: collapsed to one button when every step is done.
     let setup_open = RwSignal::new(false);
-    let steps = move || {
+    // A memo: the 5 s topology poll rebuilds the control only when a step really changes, so
+    // keyboard focus on it survives.
+    let steps = Memo::new(move |_| {
         data.with(|d| {
             d.as_ref().and_then(|s| {
                 router_workspace
@@ -1586,7 +1596,7 @@ pub(crate) fn Canvas(
                     .with(|i| i.as_ref().map(|i| setup_steps(s, &i.routers)))
             })
         })
-    };
+    });
 
     view! {
       <section class="canvas-shell" aria-label="Topology canvas workspace"
@@ -1884,7 +1894,7 @@ pub(crate) fn Canvas(
                       </div></Show>}.into_any(),
                       Some(CanvasEditor::Group(router_id,kind,_))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::GroupCard state=router_workspace router_id kind visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       Some(CanvasEditor::Router(id))=>{let discover_id=id.clone();view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id.clone() visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider>
-                        {distro_card(discover_id.clone())}<section class="canvas-discover" aria-label="Discover"><h3>"Discover"</h3>{inventory(InventoryPart::All,Some(discover_id))}</section></div>}.into_any()},
+                        {distro_card(discover_id.clone())}<section class="canvas-discover" aria-label="Discover"><h3>"Discover"</h3>{wan_form_view()}{inventory(InventoryPart::All,Some(discover_id))}</section></div>}.into_any()},
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>
@@ -1905,8 +1915,11 @@ pub(crate) fn Canvas(
           // The setup strip: one compact control above the zoom; its steps open on demand, so it
           // covers no card until the operator opens it.
           <nav class="canvas-setup" aria-label="Setup">
-            {move||match steps(){
-              None=>view!{<p class="canvas-setup-loading">"Loading routers…"</p>}.into_any(),
+            {move||match steps.get(){
+              None=>view!{<p class="canvas-setup-loading">{move||{
+                let e=router_workspace.error.get();
+                if e.is_empty(){"Loading routers…".to_string()}else{format!("Routers not loaded: {e}")}
+              }}</p>}.into_any(),
               Some(list)=>{
                 let done=list.iter().filter(|x|x.done).count();
                 let open_step=list.iter().find(|x|x.hint.is_some()).map(|x|x.label);
@@ -1921,14 +1934,17 @@ pub(crate) fn Canvas(
                         let (step,done,label)=(x.step,x.done,x.label);
                         let current=x.hint.is_some();
                         // As the dock tools: no step panel over a preview overlay or an open editor.
-                        view!{<li><button type="button" class="canvas-setup-step" data-done=done.to_string() aria-haspopup="dialog"
+                        // The name says the state: the mark is hidden from screen readers.
+                        let name=format!("{label}, {}",if done{"done"}else if current{"next step"}else{"not done"});
+                        view!{<li><button type="button" class="canvas-setup-step" data-done=done.to_string() aria-haspopup="dialog" aria-label=name
                           disabled=move||projection.with(Option::is_some)||inline_card.with(Option::is_some)
                           aria-current=current.then_some("step") on:click=move|_|{measure();open(Panel::Step(step));}>
                           <span class="canvas-setup-mark" aria-hidden="true">{if done{"✓".to_string()}else{(i+1).to_string()}}</span>{label}</button></li>}
                       }).collect_view()}
                     </ol>
                     {hint.clone().map(|h|view!{<p class="canvas-setup-hint">{format!("Next step: {h}")}</p>})}
-                    <button type="button" class="quiet" disabled=locked on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>"+ Add router"</button>
+                    // Router actions use the router API: a not yet initialized topology does not block them.
+                    <button type="button" class="quiet" disabled=move||router_busy.get() on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>"+ Add router"</button>
                   </div>
                 }.into_any()
               }
@@ -1993,7 +2009,7 @@ pub(crate) fn Canvas(
             <div><h2 id="canvas-dialog-title">{move||match panel.get(){
               Some(Panel::Node)=>selected_node().map(|n|n.name).unwrap_or("Node".into()),
               Some(Panel::Preview)=>"Preview and evidence".into(),
-              Some(Panel::Step(step))=>steps().and_then(|list|list.into_iter().find(|x|x.step==step).map(|x|x.label.to_string())).unwrap_or_default(),
+              Some(Panel::Step(step))=>steps.get().and_then(|list|list.into_iter().find(|x|x.step==step).map(|x|x.label.to_string())).unwrap_or_default(),
               None=>String::new(),
             }}</h2></div>
             <Show when=move||selected_node().is_some_and(|n|n.router_id.is_some())>
@@ -2034,6 +2050,15 @@ pub(crate) fn Canvas(
               }.into_any(),
               Some(Panel::Step(Step::Services))=>view!{
                 {inventory(InventoryPart::Sources,None)}
+                {move||router_workspace.ctx.inventory.with(|i|data.with(|d|d.as_ref().map(|s|{
+                  let orphans:Vec<(String,String)>=orphan_excluded(s,i.as_ref().map_or(&[][..],|i|&i.routers[..])).into_iter().map(|x|(x.id.clone(),x.name.clone())).collect();
+                  (!orphans.is_empty()).then(||view!{<section class="canvas-discover" aria-label="Excluded sources without a router">
+                    <h3>"Excluded sources without a router"</h3>
+                    <ul class="plain-list">{orphans.into_iter().map(|(id,name)|view!{<li><strong>{name.clone()}</strong><small>"Not read"</small>
+                      <button type="button" class="quiet" disabled=locked aria-label=format!("Read {name} again")
+                        on:click=move|_|submit(BuilderEdit::SourceExclude{source_id:id.clone(),excluded:false})>"Read again"</button></li>}).collect_view()}</ul>
+                  </section>})
+                }))).flatten()}
               }.into_any(),
               None=>().into_any(),
             }}
@@ -2283,7 +2308,7 @@ fn NodeEditor(
             })}
             <span class="canvas-actions-gap"></span>
             {group_source.map(|source|view!{
-              <button type="button" class="quiet danger" disabled=locked title="LQoSync stops reading and shaping this source. Excluded sources can read it again."
+              <button type="button" class="quiet danger" disabled=locked title="LQoSync stops reading and shaping this source. Read again in the Services read step brings it back."
                 on:click=move|_|{
                   if confirm_exclude.get_untracked(){
                     send.run(BuilderEdit::SourceExclude{source_id:source.clone(),excluded:true});
