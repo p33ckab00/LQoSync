@@ -158,6 +158,9 @@ const fs=require('node:fs');
     await page.getByRole('region',{name:'Subscribers · "192.0.2.16"'}).waitFor();
     assert.equal(await page.getByRole('region',{name:'Subscriber account-03'}).count(),0,'no old card');
     assert.equal(await canvas.locator('path.sankey-path').count(),0,'no old path');
+    // A rebalance move names the WAN it came from.
+    await page.getByRole('region',{name:'Subscribers · "192.0.2.16"'}).getByRole('button',{name:'Select client-06',exact:true}).click();
+    await page.getByRole('region',{name:'Subscriber client-06'}).getByText(/^WAN South · Rebalance from WAN North · since \d\d:\d\d$/).waitFor();
     await page.keyboard.press('Escape');
     // An online subscriber whose profile card is not in the Sankey: the card says why there is no path.
     await page.route('**/api/v1/topology/subscribers*',async r=>{const res=await r.fetch();const j=await res.json();

@@ -489,6 +489,24 @@ mod tests {
             ),
             "WAN North · Placement from WAN South · since 10:42"
         );
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("failback", Some("tm-node-wan-south"), 1)),
+                &name,
+                &clock
+            ),
+            "WAN North · Failback from WAN South · since 10:42"
+        );
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("rebalance", Some("tm-node-wan-south"), 1)),
+                &name,
+                &clock
+            ),
+            "WAN North · Rebalance from WAN South · since 10:42"
+        );
         assert_eq!(wan_line("WAN North", None, &name, &clock), "WAN North");
     }
 

@@ -8,7 +8,6 @@ use web_contract::topology::*;
 /// The topology part of a broker reply stays under this size. The reply limit is 64 KiB.
 pub const BUDGET: usize = 60 * 1024;
 /// The service cache grows with the subscriber count: about 400 bytes per subscriber.
-const MAX_CACHE: u64 = 64 * 1024 * 1024;
 /// Web changes in the summary, newest first.
 const HISTORY: usize = 20;
 /// The summary keeps this much room for the first conflicts.

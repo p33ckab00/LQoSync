@@ -668,7 +668,8 @@ async fn main() -> anyhow::Result<()> {
     // with both PPPoE and DHCP identities, and observation-only rows.
     let ident = |kind: &str, account: &str| serde_json::json!({"router_id":"lq3-00000000000000a1","source_id":format!("access-{kind}"),"kind":kind,"account_ref":account});
     let active = |node: &str, ip: &str, wan: &str| serde_json::json!({"node":node,"ips":[ip],"min_mbps":[50.0,25.0],"max_mbps":[100.0,50.0],"fallback":false,"wan":wan});
-    // UX Phase 4B: speed steps and WAN reasons for three subscribers; account-04 has none.
+    // UX Phase 4B: speed steps and WAN reasons (allocation, failover, rebalance); account-04 has
+    // none.
     let mut a02 = active("tm-node-ppp-north", "192.0.2.12", "tm-node-wan-north");
     a02["speed"] = serde_json::json!({"source":"profile_name","steps":[
         {"source":"active_comment","text":"","result":"empty"},
@@ -680,6 +681,7 @@ async fn main() -> anyhow::Result<()> {
     let mut a06 = active("tm-node-dhcp-south", "192.0.2.16", "tm-node-wan-south");
     a06["speed"] = serde_json::json!({"source":"local_plan","steps":[
         {"source":"local_plan","text":"Access 100","result":"used","mbps":[100.0,50.0]}]});
+    a06["wan_reason"] = serde_json::json!({"kind":"rebalance","from":"tm-node-wan-north","at":at.saturating_sub(300)});
     let obs = |kind: &str,
                name: &str,
                ip: &str,

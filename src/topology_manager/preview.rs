@@ -68,6 +68,17 @@ pub struct PreviewView {
     pub inventory: Vec<SourceView>,
 }
 
+/// The policy that tells how the rate was read: the first with a plan, as the resolver uses,
+/// else the first.
+fn explaining<'a>(
+    mut policies: impl Iterator<Item = &'a super::observation::ObservedPolicy> + Clone,
+) -> Option<&'a super::observation::ObservedPolicy> {
+    policies
+        .clone()
+        .find(|p| p.plan.is_some())
+        .or_else(|| policies.next())
+}
+
 fn mbps(rate: RateBps) -> anyhow::Result<(f64, f64)> {
     let r = crate::speed::Rate::try_from(rate)?;
     Ok((r.down, r.up))
@@ -183,11 +194,8 @@ pub(super) fn build(
             super::catalog::BaseRateAuthority::Local(rate) => Some((p.name.as_str(), rate)),
             super::catalog::BaseRateAuthority::SourceRead => None,
         });
-        // The accounts agree on the rate; the first one tells how it was read.
-        let steps = active
-            .accounts
-            .first()
-            .map_or(&[][..], |a| &a.policy.speed.0[..]);
+        let steps = explaining(active.accounts.iter().map(|a| &a.policy))
+            .map_or(&[][..], |p| &p.speed.0[..]);
         let no_account_rate = active.accounts.iter().all(|a| a.policy.plan.is_none());
         let speed = super::speed_explain::explain(
             steps,
@@ -249,6 +257,21 @@ mod tests {
     use crate::topology_manager::policy_draft::tests::{candidate, scenario};
 
     const GOLD: &str = "lq3-3fac2a02b0faebac";
+
+    #[test]
+    fn the_steps_come_from_the_first_account_with_a_plan() {
+        use crate::topology_manager::observation::ObservedPolicy;
+        let none = ObservedPolicy::default();
+        let rated = ObservedPolicy {
+            plan: Some(crate::topology_manager::rates::RateBps { down: 1, up: 1 }),
+            ..ObservedPolicy::default()
+        };
+        let both = [none.clone(), rated.clone()];
+        assert_eq!(super::explaining(both.iter()), Some(&rated));
+        let only = [none.clone()];
+        assert_eq!(super::explaining(only.iter()), Some(&none));
+        assert_eq!(super::explaining([].iter()), None);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn scenario_view_lists_every_node_with_calculated_and_exported_ceilings() {

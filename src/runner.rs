@@ -3004,10 +3004,13 @@ where
             .iter()
             .map(|s| s.id.as_str())
             .collect();
+        // The pins come from the pair, so a cycle does not copy the registry.
+        let pins = crate::topology_manager::routing_balance::pins(&pair.candidate().subscribers);
         let routing = self.route(
             &crate::topology_manager::routing_balance::placed_of(pair),
             catalog,
             &registered,
+            &pins,
         );
         crate::topology_manager::wan_lists::wanted(pair, catalog, &routing).map(Some)
     }
@@ -3049,12 +3052,7 @@ where
         self.api_document()
             .ok()
             .flatten()
-            .map(|d| {
-                d.subscribers
-                    .iter()
-                    .filter_map(|s| Some((s.id.clone(), s.policy.pin.clone()?)))
-                    .collect()
-            })
+            .map(|d| crate::topology_manager::routing_balance::pins(&d.subscribers))
             .unwrap_or_default()
     }
 
@@ -3114,6 +3112,7 @@ where
         placed: &[crate::topology_manager::routing_balance::Placed],
         catalog: &crate::topology_manager::catalog::TopologyCatalog,
         registered: &std::collections::HashSet<&str>,
+        pins: &std::collections::BTreeMap<String, String>,
     ) -> crate::topology_manager::routing_balance::RoutingState {
         use crate::topology_manager::routing_balance::{
             RoutingState, balance, candidates, carry_absent, demands,
@@ -3127,7 +3126,6 @@ where
             .as_ref()
             .map(|m| m.snapshot(now))
             .unwrap_or_default();
-        let pins = self.routing_pins();
         let wans = candidates(catalog, &wan);
         let down = wans
             .iter()
@@ -3138,7 +3136,7 @@ where
         let mut next = balance(&demands(placed, catalog), &wans, previous);
         carry_absent(&mut next, previous, registered);
         crate::topology_manager::routing_balance::explain(
-            previous, &mut next, &pins, &down, false, now,
+            previous, &mut next, pins, &down, false, now,
         );
         if &next != previous {
             if let Err(e) = next.save(&dir) {

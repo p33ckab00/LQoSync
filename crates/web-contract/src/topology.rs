@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const CACHE: &str = "topology.json";
+/// The web gateway reads at most this many bytes of the cache.
+pub const MAX_CACHE: u64 = 64 * 1024 * 1024;
 pub const VERSION: u32 = 1;
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]

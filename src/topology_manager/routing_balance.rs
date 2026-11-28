@@ -47,6 +47,14 @@ pub struct WanReason {
 /// Set `next.reasons` from `previous`: a kept WAN keeps its reason and time; a change gets a
 /// new reason at `now`. `pins`: subscriber to pinned WAN node. `down`: WAN nodes that are not
 /// up. `rebalance`: the routing rebalance made `next`. A subscriber without a WAN has no reason.
+/// Subscriber to pinned WAN node, from the subscriber policies.
+pub fn pins(subscribers: &[super::model::SubscriberRecord]) -> BTreeMap<String, String> {
+    subscribers
+        .iter()
+        .filter_map(|s| Some((s.id.clone(), s.policy.pin.clone()?)))
+        .collect()
+}
+
 pub fn explain(
     previous: &RoutingState,
     next: &mut RoutingState,
@@ -71,14 +79,15 @@ pub fn explain(
                 at: now,
             },
             Some(old) => {
+                // A down WAN comes before a failback: A to B, then B down, is a failover.
                 let kind = if pins.get(id) == Some(wan) {
                     ReasonKind::Pin
+                } else if down.contains(old) {
+                    ReasonKind::Failover
                 } else if kept
                     .is_some_and(|r| r.kind == ReasonKind::Failover && r.from.as_ref() == Some(wan))
                 {
                     ReasonKind::Failback
-                } else if down.contains(old) {
-                    ReasonKind::Failover
                 } else if rebalance {
                     ReasonKind::Rebalance
                 } else {
@@ -526,6 +535,23 @@ mod tests {
     }
 
     #[test]
+    fn pins_list_only_pinned_subscribers() {
+        use crate::topology_manager::model::{SubscriberPolicy, SubscriberRecord};
+        let record = |id: &str, pin: Option<&str>| SubscriberRecord {
+            id: id.into(),
+            identities: vec![],
+            policy: SubscriberPolicy {
+                pin: pin.map(Into::into),
+                ..SubscriberPolicy::default()
+            },
+        };
+        assert_eq!(
+            super::pins(&[record("s0", Some("w2")), record("s1", None)]),
+            pins(&[("s0", "w2")])
+        );
+    }
+
+    #[test]
     fn a_new_subscriber_is_an_allocation() {
         let mut next = prev(&[("s0", "w1")]);
         explain(
@@ -581,6 +607,24 @@ mod tests {
         assert_eq!(
             reason(&next, "s0"),
             (ReasonKind::Failback, Some("w2".into()), 100)
+        );
+    }
+
+    #[test]
+    fn the_way_back_from_a_down_wan_is_a_failover() {
+        // A to B, then B goes down: the move back to A is a failover, not a failback.
+        let before = with_reason(
+            prev(&[("s0", "w2")]),
+            "s0",
+            ReasonKind::Failover,
+            Some("w1"),
+            50,
+        );
+        let mut next = prev(&[("s0", "w1")]);
+        explain(&before, &mut next, &pins(&[]), &down(&["w2"]), false, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Failover, Some("w2".into()), 100)
         );
     }
 

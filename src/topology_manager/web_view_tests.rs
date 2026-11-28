@@ -489,6 +489,45 @@ fn the_view_holds_no_secret_or_path() {
 }
 
 #[test]
+fn a_view_over_the_limit_drops_the_speed_steps_but_keeps_the_source() {
+    use web_contract::topology::{Active, SpeedExplain, SpeedStepView};
+    let d = doc();
+    let mut v = project(&input(Some(&d), None, None));
+    v.subscribers[0].active = Some(Active {
+        node: "n".into(),
+        ips: vec![],
+        min_mbps: [1.0, 1.0],
+        max_mbps: [2.0, 2.0],
+        fallback: false,
+        wan: None,
+        speed: Some(SpeedExplain {
+            source: "profile_name".into(),
+            steps: vec![SpeedStepView {
+                source: "profile_name".into(),
+                text: "x".repeat(64),
+                result: "used".into(),
+                mbps: Some([2.0, 2.0]),
+            }],
+        }),
+        wan_reason: None,
+    });
+    let full = encode(&v, usize::MAX).unwrap();
+    let back: TopologyView = serde_json::from_slice(&full).unwrap();
+    assert_eq!(back, v, "under the limit the view is complete");
+    let cut = encode(&v, full.len() - 1).unwrap();
+    let back: TopologyView = serde_json::from_slice(&cut).unwrap();
+    let speed = back.subscribers[0]
+        .active
+        .as_ref()
+        .unwrap()
+        .speed
+        .as_ref()
+        .unwrap();
+    assert_eq!(speed.source, "profile_name");
+    assert!(speed.steps.is_empty(), "over the limit the steps go");
+}
+
+#[test]
 fn publish_writes_a_private_file_that_reads_back() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

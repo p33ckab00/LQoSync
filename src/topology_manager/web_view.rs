@@ -629,6 +629,28 @@ fn link(
     }
 }
 
+/// The JSON of `view`. Over `limit` bytes, the speed steps go and each speed source stays, so
+/// the gateway can still read the view (near 50k subscribers with long comments).
+pub fn encode(view: &TopologyView, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(view)?;
+    if bytes.len() <= limit {
+        return Ok(bytes);
+    }
+    eprintln!(
+        "warning: topology.json is {} bytes; the speed steps are not in the view",
+        bytes.len()
+    );
+    let mut small = view.clone();
+    for speed in small
+        .subscribers
+        .iter_mut()
+        .filter_map(|s| s.active.as_mut()?.speed.as_mut())
+    {
+        speed.steps.clear();
+    }
+    Ok(serde_json::to_vec(&small)?)
+}
+
 /// Write `topology.json` with mode 0600 through a temporary file and a rename.
 pub fn publish(directory: &Path, view: &TopologyView) -> anyhow::Result<()> {
     use std::io::Write;
@@ -640,7 +662,7 @@ pub fn publish(directory: &Path, view: &TopologyView) -> anyhow::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&temp)?;
-    file.write_all(&serde_json::to_vec(view)?)?;
+    file.write_all(&encode(view, web_contract::topology::MAX_CACHE as usize)?)?;
     file.sync_all()?;
     std::fs::rename(temp, directory.join(CACHE))?;
     Ok(())
