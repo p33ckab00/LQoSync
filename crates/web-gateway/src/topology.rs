@@ -24,6 +24,8 @@ pub enum Read {
     Assignments(PageQuery),
     Observations(PageQuery),
     Subscriber(String),
+    /// The subscriber table: rows with their live rates.
+    Subscribers(PageQuery),
 }
 
 impl Read {
@@ -33,7 +35,7 @@ impl Read {
         match self {
             Read::Summary => true,
             Read::Subscriber(id) => !id.is_empty() && id.len() <= 128,
-            Read::Assignments(q) | Read::Observations(q) => [
+            Read::Assignments(q) | Read::Observations(q) | Read::Subscribers(q) => [
                 &q.kind,
                 &q.router_id,
                 &q.state,
@@ -75,6 +77,7 @@ pub fn answer(view: &TopologyView, read: &Read) -> TopologyReply {
                 None => TopologyReply::Expired,
             }
         }
+        Read::Subscribers(q) => subscriber_rows(view, None, q, 0),
         Read::Subscriber(id) => match view.subscribers.iter().find(|s| s.id == *id) {
             Some(s) => TopologyReply::Subscriber(Box::new(SubscriberDetail {
                 subscriber: s.clone(),
@@ -237,6 +240,109 @@ fn subscriber_matches(s: &Subscriber, q: &PageQuery) -> bool {
         && text(q, &[&[s.id.as_str()][..], &refs].concat())
 }
 
+/// One page of the subscriber table. The live rate is the sum of the LibreQoS host rates of the
+/// subscriber addresses, only from a fresh sample.
+pub fn subscriber_rows(
+    view: &TopologyView,
+    telemetry: Option<&crate::throughput::Telemetry>,
+    q: &PageQuery,
+    now: u64,
+) -> TopologyReply {
+    let telemetry = telemetry.filter(|t| t.version == 1 && crate::throughput::fresh(t, now));
+    let rows: Vec<SubscriberRow> = view
+        .subscribers
+        .iter()
+        .filter(|s| {
+            q.kind
+                .as_ref()
+                .is_none_or(|k| s.identities.iter().any(|i| i.kind == *k))
+        })
+        .map(|s| row(view, s, telemetry))
+        .filter(|r| {
+            let state = match q.state.as_deref() {
+                None => true,
+                Some("fallback") => r.fallback,
+                Some(state) => r.state == state,
+            };
+            let mut words = vec![r.id.as_str(), r.name.as_str()];
+            words.extend(r.ips.iter().map(String::as_str));
+            words.extend(r.macs.iter().map(String::as_str));
+            state && text(q, &words)
+        })
+        .collect();
+    match page(view, q, rows.iter()) {
+        Some(p) => TopologyReply::Subscribers(p),
+        None => TopologyReply::Expired,
+    }
+}
+
+fn row(
+    view: &TopologyView,
+    s: &Subscriber,
+    telemetry: Option<&crate::throughput::Telemetry>,
+) -> SubscriberRow {
+    let linked: Vec<&Observation> = view
+        .observations
+        .iter()
+        .filter(|o| o.subscriber_id.as_deref() == Some(s.id.as_str()))
+        .collect();
+    let first = s.identities.first();
+    let name = linked.first().map(|o| o.name.clone()).unwrap_or_else(|| {
+        first
+            .map(|i| {
+                i.account_ref
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .unwrap_or_else(|| s.id.clone())
+    });
+    let mut macs: Vec<String> = Vec::new();
+    for o in &linked {
+        if !o.mac.is_empty() && !macs.contains(&o.mac) {
+            macs.push(o.mac.clone());
+        }
+    }
+    let ips = s.active.as_ref().map_or(Vec::new(), |a| a.ips.clone());
+    let live_bps = telemetry.and_then(|t| {
+        let rates: Vec<&crate::throughput::HostRate> = ips
+            .iter()
+            .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
+            .flat_map(|ip| t.hosts.values().filter_map(move |h| h.get(&ip)))
+            .collect();
+        (!rates.is_empty()).then(|| {
+            rates.iter().fold([0, 0], |[d, u], r| {
+                [
+                    d + crate::throughput::bps(r.down_mbps),
+                    u + crate::throughput::bps(r.up_mbps),
+                ]
+            })
+        })
+    });
+    SubscriberRow {
+        id: s.id.clone(),
+        name,
+        kind: first.map(|i| i.kind.clone()).unwrap_or_default(),
+        router_id: first.map(|i| i.router_id.clone()),
+        ips,
+        macs,
+        node: s.active.as_ref().map(|a| a.node.clone()),
+        wan: s.active.as_ref().and_then(|a| a.wan.clone()),
+        pin: s.pin.clone(),
+        plan_id: s.plan_id.clone(),
+        max_mbps: s.active.as_ref().map(|a| a.max_mbps),
+        state: if s.active.is_some() {
+            "online"
+        } else {
+            "offline"
+        }
+        .into(),
+        fallback: s.active.as_ref().is_some_and(|a| a.fallback),
+        live_bps,
+    }
+}
+
 /// The filter without its cursor, as a short stable digest.
 fn filter_digest(q: &PageQuery) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -379,5 +485,137 @@ mod status_field_tests {
         let mut v = old_view();
         v.output_target = Some("v3_pair".into());
         assert_eq!(summary(&v).output_target.as_deref(), Some("v3_pair"));
+    }
+}
+
+#[cfg(test)]
+mod subscriber_row_tests {
+    use super::*;
+    use crate::throughput::Telemetry;
+    use serde_json::json;
+
+    /// The four subscribers of the browser fixture and their observations.
+    fn view() -> TopologyView {
+        let ident = |kind: &str, r: &str| json!({"router_id": "lq3-a1", "source_id": format!("src-{kind}"), "kind": kind, "account_ref": r});
+        let active = |node: &str, ip: &str, wan: &str| json!({"node": node, "ips": [ip], "min_mbps": [10.0, 5.0], "max_mbps": [100.0, 50.0], "fallback": false, "wan": wan});
+        let obs = |kind: &str, name: &str, ip: &str, mac: &str, state: &str, sub: Option<&str>| json!({"router_id": "lq3-a1", "router": "Access-01", "kind": kind, "name": name, "ipv4": ip, "mac": mac, "state": state, "link": if sub.is_some() {"verified"} else {"none"}, "subscriber_id": sub});
+        serde_json::from_value(json!({
+            "version": 1, "updated": 1, "fresh_for": 60, "snapshot_id": "s",
+            "registry_revision": "2", "mode": "apply", "writer": "topology", "enrolled": true,
+            "nodes": [], "sources": [], "plans": [], "collection": [], "conflicts": [],
+            "subscribers": [
+                {"id": "sub-02", "identities": [ident("ppp", "ppp-name/v1/account-02"), ident("dhcp", "dhcp-mac/v1/02:00:00:00:00:02")], "plan_id": "plan-100", "pin": null, "assignment": null, "active": active("ppp-north", "192.0.2.12", "wan-north")},
+                {"id": "sub-03", "identities": [ident("ppp", "ppp-name/v1/account-03")], "plan_id": "plan-100", "pin": "wan-south", "assignment": null, "active": active("ppp-north", "192.0.2.13", "wan-north")},
+                {"id": "sub-04", "identities": [ident("ppp", "ppp-name/v1/account-04")], "plan_id": "plan-100", "pin": "wan-north", "assignment": null, "active": null},
+                {"id": "sub-06", "identities": [ident("dhcp", "dhcp-mac/v1/02:00:00:00:00:06")], "plan_id": "plan-100", "pin": null, "assignment": null, "active": active("dhcp-south", "192.0.2.16", "wan-south")}
+            ],
+            "observations": [
+                obs("ppp", "account-02", "192.0.2.12", "", "online", Some("sub-02")),
+                obs("ppp", "account-03", "192.0.2.13", "", "online", Some("sub-03")),
+                obs("ppp", "account-04", "", "", "offline", Some("sub-04")),
+                obs("dhcp", "client-02", "192.0.2.22", "02:00:00:00:00:02", "bound", Some("sub-02")),
+                obs("dhcp", "client-06", "192.0.2.16", "02:00:00:00:00:06", "bound", Some("sub-06")),
+                obs("dhcp", "unknown-host", "192.0.2.30", "02:00:00:00:00:30", "bound", None)
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn ids(reply: TopologyReply) -> Vec<String> {
+        match reply {
+            TopologyReply::Subscribers(p) => p.items.into_iter().map(|r| r.id).collect(),
+            other => panic!("not a subscriber page: {other:?}"),
+        }
+    }
+
+    fn rows(view: &TopologyView, t: Option<&Telemetry>, q: PageQuery) -> Vec<SubscriberRow> {
+        match subscriber_rows(view, t, &q, 100) {
+            TopologyReply::Subscribers(p) => p.items,
+            other => panic!("not a subscriber page: {other:?}"),
+        }
+    }
+
+    fn q(f: impl FnOnce(&mut PageQuery)) -> PageQuery {
+        let mut q = PageQuery::default();
+        f(&mut q);
+        q
+    }
+
+    #[test]
+    fn subscriber_rows_filter_by_kind_and_list_two_identities_once() {
+        let v = view();
+        let ppp = q(|q| q.kind = Some("ppp".into()));
+        assert_eq!(
+            ids(subscriber_rows(&v, None, &ppp, 100)),
+            ["sub-02", "sub-03", "sub-04"]
+        );
+        let dhcp = q(|q| q.kind = Some("dhcp".into()));
+        assert_eq!(
+            ids(subscriber_rows(&v, None, &dhcp, 100)),
+            ["sub-02", "sub-06"]
+        );
+        let r = &rows(&v, None, ppp)[0];
+        assert_eq!(r.name, "account-02");
+        assert_eq!(r.kind, "ppp");
+        assert_eq!(r.macs, ["02:00:00:00:00:02"]);
+        assert_eq!(r.max_mbps, Some([100.0, 50.0]));
+        assert_eq!(r.state, "online");
+    }
+
+    #[test]
+    fn subscriber_rows_find_by_ip_and_mac() {
+        let v = view();
+        let find = |t: &str| ids(subscriber_rows(&v, None, &q(|q| q.q = Some(t.into())), 100));
+        assert_eq!(find("192.0.2.16"), ["sub-06"]);
+        assert_eq!(find("02:00:00:00:00:06"), ["sub-06"]);
+        assert_eq!(find("ACCOUNT-03"), ["sub-03"]);
+    }
+
+    #[test]
+    fn subscriber_rows_state_filter() {
+        let mut v = view();
+        let state = |v: &TopologyView, s: &str| {
+            ids(subscriber_rows(
+                v,
+                None,
+                &q(|q| q.state = Some(s.into())),
+                100,
+            ))
+        };
+        assert_eq!(state(&v, "offline"), ["sub-04"]);
+        assert!(state(&v, "fallback").is_empty());
+        v.subscribers[3].active.as_mut().unwrap().fallback = true;
+        assert_eq!(state(&v, "fallback"), ["sub-06"]);
+    }
+
+    #[test]
+    fn subscriber_rows_join_live_rates_only_when_fresh() {
+        let v = view();
+        let mut t: Telemetry =
+            serde_json::from_value(json!({"version": 1, "updated": 98, "stale": false,
+            "hosts": {"account-02": {"192.0.2.12": {"down_mbps": 40.0, "up_mbps": 5.0}}}}))
+            .unwrap();
+        let live = |t: &Telemetry| -> Vec<Option<[u64; 2]>> {
+            rows(&v, Some(t), PageQuery::default())
+                .into_iter()
+                .map(|r| r.live_bps)
+                .collect()
+        };
+        assert_eq!(live(&t), [Some([40_000_000, 5_000_000]), None, None, None]);
+        t.stale = true;
+        assert!(live(&t).iter().all(Option::is_none));
+        t.stale = false;
+        t.updated = 50;
+        assert!(
+            live(&t).iter().all(Option::is_none),
+            "an old sample is stale"
+        );
+    }
+
+    #[test]
+    fn subscriber_read_input_is_bounded() {
+        let long = Read::Subscribers(q(|q| q.q = Some("x".repeat(129))));
+        assert!(!long.valid());
+        assert!(Read::Subscribers(PageQuery::default()).valid());
     }
 }

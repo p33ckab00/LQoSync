@@ -654,6 +654,33 @@ pub struct PageQuery {
     pub cursor: Option<String>,
 }
 
+/// One row of the subscriber table. The browser shows it; it calculates nothing from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubscriberRow {
+    pub id: String,
+    /// The name of the first linked observation, else the last `/` part of the first account
+    /// reference.
+    pub name: String,
+    /// `ppp`, `dhcp`, or `hotspot`: the kind of the first identity.
+    pub kind: String,
+    pub router_id: Option<String>,
+    pub ips: Vec<String>,
+    /// Non-empty MAC addresses of the linked observations, without duplicates.
+    pub macs: Vec<String>,
+    /// The profile (group) node: `Active.node`.
+    pub node: Option<String>,
+    pub wan: Option<String>,
+    pub pin: Option<String>,
+    pub plan_id: Option<String>,
+    pub max_mbps: Option<[f64; 2]>,
+    /// `online` when active in the preview, else `offline`.
+    pub state: String,
+    pub fallback: bool,
+    /// Sum of the LibreQoS host rates of `ips`, bits/s down and up. `None`: stale, absent, or
+    /// no host.
+    pub live_bps: Option<[u64; 2]>,
+}
+
 /// One saved subscriber and the observation rows that link to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubscriberDetail {
@@ -669,6 +696,8 @@ pub enum TopologyReply {
     Assignments(Page<Subscriber>),
     Observations(Page<Observation>),
     Subscriber(Box<SubscriberDetail>),
+    /// One page of the subscriber table.
+    Subscribers(Page<SubscriberRow>),
     /// The cursor belongs to another snapshot or filter. Load the first page again.
     Expired,
     /// No such subscriber in this snapshot.

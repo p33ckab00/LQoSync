@@ -60,7 +60,12 @@ pub struct HostRate {
     pub rtt_ms: Option<f64>,
 }
 
-fn bps(mbps: Option<f64>) -> u64 {
+/// A LibreQoS sample that is not stale and not older than `MAX_AGE`.
+pub(crate) fn fresh(t: &Telemetry, now: u64) -> bool {
+    !t.stale && t.updated > 0 && now >= t.updated && now - t.updated <= MAX_AGE
+}
+
+pub(crate) fn bps(mbps: Option<f64>) -> u64 {
     mbps.filter(|v| v.is_finite() && *v >= 0.0)
         .map_or(0, |v| (v * 1_000_000.0).round() as u64)
 }
@@ -208,7 +213,7 @@ fn overlay_wans(
 
 /// The LibreQoS part: circuit rates by placement.
 fn join(view: &TopologyView, t: &Telemetry, now: u64) -> TopologyThroughput {
-    let live = !t.stale && t.updated > 0 && now >= t.updated && now - t.updated <= MAX_AGE;
+    let live = fresh(t, now);
     let owner: HashMap<IpAddr, (&str, Option<&str>)> = view
         .subscribers
         .iter()

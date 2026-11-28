@@ -317,6 +317,7 @@ async fn topology_read(s: &WebState, h: &HeaderMap, read: crate::topology::Read)
             TopologyReply::Assignments(v) => Json(v).into_response(),
             TopologyReply::Observations(v) => Json(v).into_response(),
             TopologyReply::Subscriber(v) => Json(v).into_response(),
+            TopologyReply::Subscribers(v) => Json(v).into_response(),
             TopologyReply::Expired => return Err(StatusCode::CONFLICT),
             TopologyReply::NotFound => return Err(StatusCode::NOT_FOUND),
         },
@@ -484,6 +485,13 @@ async fn topology_assignments(
     Query(q): Query<web_contract::topology::PageQuery>,
 ) -> ApiResult {
     topology_read(&s, &h, crate::topology::Read::Assignments(q)).await
+}
+async fn topology_subscribers(
+    State(s): State<WebState>,
+    h: HeaderMap,
+    Query(q): Query<web_contract::topology::PageQuery>,
+) -> ApiResult {
+    topology_read(&s, &h, crate::topology::Read::Subscribers(q)).await
 }
 async fn topology_observations(
     State(s): State<WebState>,
@@ -683,6 +691,7 @@ pub fn router(state: WebState, dist: PathBuf) -> Router {
             )),
         )
         .route("/api/v1/topology/assignments", get(topology_assignments))
+        .route("/api/v1/topology/subscribers", get(topology_subscribers))
         .route("/api/v1/topology/observations", get(topology_observations))
         .route(
             "/api/v1/topology/subscribers/{id}",

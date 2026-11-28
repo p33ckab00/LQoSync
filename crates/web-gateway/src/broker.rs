@@ -358,8 +358,15 @@ pub async fn serve(
                     Request::Topology { read } => {
                         ensure!(read.valid(), "invalid input");
                         reply.topology = tokio::task::spawn_blocking(move || {
-                            crate::topology::load(&root)
-                                .map(|view| crate::topology::answer(&view, &read))
+                            crate::topology::load(&root).map(|view| match &read {
+                                // The subscriber table joins the LibreQoS host rates.
+                                crate::topology::Read::Subscribers(q) => {
+                                    let t: Option<crate::throughput::Telemetry> =
+                                        crate::overview::read(&root, crate::throughput::TELEMETRY);
+                                    crate::topology::subscriber_rows(&view, t.as_ref(), q, now())
+                                }
+                                _ => crate::topology::answer(&view, &read),
+                            })
                         })
                         .await?;
                         reply.ok = reply.topology.is_some();
