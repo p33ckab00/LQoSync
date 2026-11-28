@@ -2,6 +2,7 @@
 //! Columns come from the graph (longest path), card height follows the card value, and each WAN
 //! is a separate stream that stacks on the card edges.
 
+use std::collections::HashMap;
 use web_contract::topology::{TopologySummary, TopologyThroughput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,14 +306,197 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
             None => card_live.push((card.to_string(), mbps)),
         }
     }
-    Input {
-        cards,
-        segments,
-        edges,
-        wans,
-        metric,
-        card_live,
+    layered(
+        Input {
+            cards,
+            segments,
+            edges,
+            wans,
+            metric,
+            card_live,
+        },
+        summary,
+    )
+}
+
+/// The LibreQoS card: every stream from a WAN passes through it.
+pub const LQOS: &str = "lqos";
+
+/// The Core card of a router: the router of the WAN sources.
+pub fn core_id(router: &str) -> String {
+    format!("core:{router}")
+}
+
+/// The Distro card of a router: the router of the subscriber sources.
+pub fn distro_id(router: &str) -> String {
+    format!("distro:{router}")
+}
+
+/// The six columns of the Studio (UX Phase 3): Core → WAN → LibreQoS → Distro → Profile → Service.
+/// Adds display cards for the core routers, LibreQoS, and the distro routers that have no router
+/// card of their own, and routes the existing streams through them. Each stream keeps its WAN;
+/// values and live values add up.
+pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
+    let source = |id: Option<&str>| id.and_then(|id| s.sources.iter().find(|x| x.id == id));
+    // (WAN card, WAN node, source router, capacity)
+    let wans: Vec<(String, String, Option<String>, f64)> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "wan")
+        .map(|n| {
+            let router = source(n.source_id.as_deref())
+                .filter(|x| x.kind == "wan")
+                .and_then(|x| x.router_id.clone());
+            let cap = n
+                .calculated_mbps
+                .or(n.exported_mbps)
+                .map(|m| m[0])
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            (card_of(n).to_string(), n.id.clone(), router, cap)
+        })
+        .collect();
+    let wan_cards: Vec<&str> = wans.iter().map(|w| w.0.as_str()).collect();
+    if wan_cards.is_empty() {
+        return i;
     }
+    let router_cards: Vec<&str> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind != "wan" && n.kind != "group" && n.router_id.is_some())
+        .map(card_of)
+        .collect();
+    let group_router: HashMap<&str, String> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "group")
+        .filter_map(|n| {
+            let r = source(n.source_id.as_deref())?.router_id.clone()?;
+            Some((card_of(n), r))
+        })
+        .collect();
+    // The Distro card before a card that hangs directly below LibreQoS.
+    let via = |to: &str| -> Option<String> {
+        if router_cards.contains(&to) {
+            None
+        } else {
+            group_router.get(to).map(|r| distro_id(r))
+        }
+    };
+    let mut out: Vec<Segment> = Vec::new();
+    let push = |out: &mut Vec<Segment>,
+                    from: &str,
+                    to: &str,
+                    wan: &Option<String>,
+                    value: f64,
+                    live: Option<f64>| {
+        match out
+            .iter_mut()
+            .find(|x| x.from == from && x.to == to && &x.wan == wan)
+        {
+            Some(x) => {
+                x.value += value;
+                x.live = match (x.live, live) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+                };
+            }
+            None => out.push(Segment {
+                from: from.to_string(),
+                to: to.to_string(),
+                wan: wan.clone(),
+                value,
+                live,
+            }),
+        }
+    };
+    for seg in std::mem::take(&mut i.segments) {
+        if wan_cards.contains(&seg.from.as_str()) && !wan_cards.contains(&seg.to.as_str()) {
+            push(&mut out, &seg.from, LQOS, &seg.wan, seg.value, seg.live);
+            match via(&seg.to) {
+                Some(d) => {
+                    push(&mut out, LQOS, &d, &seg.wan, seg.value, seg.live);
+                    push(&mut out, &d, &seg.to, &seg.wan, seg.value, seg.live);
+                }
+                None => push(&mut out, LQOS, &seg.to, &seg.wan, seg.value, seg.live),
+            }
+        } else {
+            push(&mut out, &seg.from, &seg.to, &seg.wan, seg.value, seg.live);
+        }
+    }
+    let mut edges: Vec<(String, String)> = Vec::new();
+    fn edge(edges: &mut Vec<(String, String)>, a: &str, b: &str) {
+        let pair = (a.to_string(), b.to_string());
+        if a != b && !edges.contains(&pair) {
+            edges.push(pair);
+        }
+    }
+    for (a, b) in std::mem::take(&mut i.edges) {
+        if wan_cards.contains(&a.as_str()) && !wan_cards.contains(&b.as_str()) {
+            edge(&mut edges, &a, LQOS);
+            match via(&b) {
+                Some(d) => {
+                    edge(&mut edges, LQOS, &d);
+                    edge(&mut edges, &d, &b);
+                }
+                None => edge(&mut edges, LQOS, &b),
+            }
+        } else {
+            edge(&mut edges, &a, &b);
+        }
+    }
+    // A WAN with a source router and no card above it gets its Core card.
+    let mut cores: Vec<String> = Vec::new();
+    for (card, node, router, cap) in &wans {
+        let Some(r) = router else { continue };
+        if out.iter().any(|x| &x.to == card) || edges.iter().any(|(_, b)| b == card) {
+            continue;
+        }
+        let core = core_id(r);
+        let leaving = || out.iter().filter(|x| &x.from == card);
+        let value = match i.metric {
+            Metric::Capacity => *cap,
+            Metric::Subscribers => leaving().map(|x| x.value).sum(),
+        };
+        // MikroTik rate of the WAN when fresh, else the LibreQoS sum that leaves it.
+        let live = i
+            .card_live
+            .iter()
+            .find(|(c, _)| c == card)
+            .map(|(_, v)| *v)
+            .or_else(|| leaving().filter_map(|x| x.live).reduce(|a, b| a + b));
+        let wan = Some(node.clone());
+        push(&mut out, &core, card, &wan, value, live);
+        edge(&mut edges, &core, card);
+        if !cores.contains(&core) {
+            cores.push(core);
+        }
+    }
+    let distros: Vec<String> = {
+        let mut d: Vec<String> = out
+            .iter()
+            .filter(|x| x.from.starts_with("distro:"))
+            .map(|x| x.from.clone())
+            .collect();
+        d.dedup();
+        d.sort();
+        d.dedup();
+        d
+    };
+    let last_wan = i
+        .cards
+        .iter()
+        .rposition(|c| wan_cards.contains(&c.as_str()))
+        .map_or(0, |p| p + 1);
+    let mut cards = cores;
+    cards.extend(i.cards[..last_wan].iter().cloned());
+    cards.push(LQOS.to_string());
+    cards.extend(distros);
+    cards.extend(i.cards[last_wan..].iter().cloned());
+    i.cards = cards;
+    i.segments = out;
+    i.edges = edges;
+    i
 }
 
 /// `order`: the card order of the last layout, for stable columns.
@@ -846,8 +1030,9 @@ mod tests {
                     .all(|s| s.wan.is_none() && s.live.is_none())
             );
             assert!(
-                i.segments
-                    .contains(&seg("wan-1", "source:src-ppp", None, 7.0))
+                // One stream for each WAN into LibreQoS: 7 PPPoE + 3 DHCP subscribers.
+                i.segments.contains(&seg("wan-1", LQOS, None, 10.0))
+                    && i.segments.contains(&seg(LQOS, "source:src-ppp", None, 7.0))
             );
             assert!(
                 i.segments
@@ -927,8 +1112,10 @@ mod tests {
         assert_eq!(i.metric, Metric::Capacity);
         let got = flows(&i);
         for want in [
-            ("wan-1", "router:r", Some("wan-1"), 400.0, None),
-            ("wan-2", "router:r", Some("wan-2"), 100.0, None),
+            ("wan-1", LQOS, Some("wan-1"), 400.0, None),
+            (LQOS, "router:r", Some("wan-1"), 400.0, None),
+            ("wan-2", LQOS, Some("wan-2"), 100.0, None),
+            (LQOS, "router:r", Some("wan-2"), 100.0, None),
             ("router:r", "source:g", Some("wan-1"), 300.0, None),
             ("router:r", "source:g", Some("wan-2"), 100.0, None),
             ("source:g", "tier:ppp", Some("wan-1"), 300.0, None),
@@ -936,7 +1123,8 @@ mod tests {
         ] {
             assert!(got.contains(&want), "{want:?} in {got:?}");
         }
-        assert_eq!(got.len(), 6);
+        // Each WAN → router stream now passes LibreQoS: two more segments.
+        assert_eq!(got.len(), 8);
     }
 
     #[test]
@@ -957,9 +1145,10 @@ mod tests {
         };
         let with_live = input(&capacity_summary(), Some(&t));
         let got = flows(&with_live);
-        assert!(got.contains(&("wan-1", "router:r", Some("wan-1"), 400.0, Some(120.0))));
+        assert!(got.contains(&("wan-1", LQOS, Some("wan-1"), 400.0, Some(120.0))));
+        assert!(got.contains(&(LQOS, "router:r", Some("wan-1"), 400.0, Some(120.0))));
         assert!(got.contains(&("source:g", "tier:ppp", Some("wan-1"), 300.0, Some(90.0))));
-        assert!(got.contains(&("wan-2", "router:r", Some("wan-2"), 100.0, None)));
+        assert!(got.contains(&(LQOS, "router:r", Some("wan-2"), 100.0, None)));
         t.stale = true;
         let i = input(&capacity_summary(), Some(&t));
         assert_eq!(
@@ -1015,7 +1204,7 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            got.contains(&("wan-1", "router:r", Some("wan-1"), 400.0, None)),
+            got.contains(&(LQOS, "router:r", Some("wan-1"), 400.0, None)),
             "{got:?}"
         );
         t.wan_stale = true;
@@ -1156,8 +1345,8 @@ mod tests {
         assert_eq!(columns(&with_hosts), columns(&without));
         assert_eq!(
             card(&with_hosts, "dhcp-1").column,
-            1,
-            "an idle group keeps its column"
+            2,
+            "an idle group keeps its column (after the LibreQoS column)"
         );
         assert!(
             with_hosts.cards.iter().any(|c| c.id == "tier:dhcp"),
@@ -1229,11 +1418,11 @@ mod tests {
         let i = input(&summary, None);
         let got = flows(&i);
         assert!(
-            got.contains(&("wan-1", "router:d", Some("wan-1"), 207.5, None)),
+            got.contains(&(LQOS, "router:d", Some("wan-1"), 207.5, None)),
             "{got:?}"
         );
         assert!(
-            got.contains(&("wan-2", "router:d", Some("wan-2"), 35.0, None)),
+            got.contains(&(LQOS, "router:d", Some("wan-2"), 35.0, None)),
             "{got:?}"
         );
         assert!(got.contains(&("router:d", "source:a", Some("wan-1"), 100.0, None)));
@@ -1254,8 +1443,243 @@ mod tests {
             .map(|f| (f.0, f.1, f.2, f.3))
             .collect::<Vec<_>>();
         assert!(
-            got.contains(&("wan-1", "router:d", Some("wan-1"), 250.0)),
+            got.contains(&(LQOS, "router:d", Some("wan-1"), 250.0)),
             "{got:?}"
         );
+    }
+
+    // --- Phase 3: the layered columns ---
+
+    /// WAN nodes with WAN sources on routers, groups with subscriber sources on routers.
+    /// `wans`: (node, card, source router, capacity). `groups`: (node, parent, card, source
+    /// router, capacity).
+    fn layered_summary(
+        wans: &[(&str, &str, Option<&str>, f64)],
+        groups: &[(&str, &str, &str, Option<&str>, f64)],
+    ) -> TopologySummary {
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut sources: Vec<Source> = Vec::new();
+        for (id, card, router, mbps) in wans {
+            let src = format!("src-{id}");
+            nodes.push(serde_json::from_value(json!({"id": id, "name": id, "parent": null, "kind": "wan",
+                "source_id": src, "capacity": {"mode": "automatic"}, "alias": false,
+                "calculated_mbps": [mbps, mbps / 2.0], "exported_mbps": null, "members": null, "card_id": card})).unwrap());
+            sources.push(
+                serde_json::from_value(
+                    json!({"id": src, "name": src, "kind": "wan", "router_id": router}),
+                )
+                .unwrap(),
+            );
+        }
+        for (id, parent, card, router, mbps) in groups {
+            let src = format!("src-{card}");
+            nodes.push(serde_json::from_value(json!({"id": id, "name": id, "parent": parent, "kind": "group",
+                "source_id": src, "capacity": {"mode": "automatic"}, "alias": false,
+                "calculated_mbps": [mbps, mbps / 2.0], "exported_mbps": null, "members": null, "card_id": card})).unwrap());
+            if !sources.iter().any(|s| s.id == src) {
+                sources.push(
+                    serde_json::from_value(json!({"id": src, "name": src, "kind": "subscribers",
+                    "router_id": router, "access": "ppp"}))
+                    .unwrap(),
+                );
+            }
+        }
+        TopologySummary {
+            nodes,
+            sources,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn six_columns_in_order() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let k = layout(&input(&s, None), &[]);
+        let cols: Vec<usize> = [
+            core_id("r0").as_str(),
+            "wan-1",
+            LQOS,
+            distro_id("r1").as_str(),
+            "source:g",
+            "tier:ppp",
+        ]
+        .iter()
+        .map(|id| card(&k, id).column)
+        .collect();
+        assert_eq!(cols, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn streams_keep_their_wan_through_the_new_cards() {
+        let s = layered_summary(
+            &[
+                ("wan-1", "wan-1", Some("r0"), 1000.0),
+                ("wan-2", "wan-2", Some("r0"), 500.0),
+            ],
+            &[
+                ("g1", "wan-1", "source:g", Some("r1"), 300.0),
+                ("g2", "wan-2", "source:g", Some("r1"), 100.0),
+            ],
+        );
+        let t = TopologyThroughput {
+            updated: 1,
+            flows: vec![FlowThroughput {
+                from: "wan-1".into(),
+                to: "source:g".into(),
+                wan: Some("wan-1".into()),
+                down_bps: 90_000_000,
+                up_bps: 0,
+                source: web_contract::topology::SOURCE_LIBREQOS.into(),
+            }],
+            ..Default::default()
+        };
+        let i = input(&s, Some(&t));
+        let got = flows(&i);
+        let d = distro_id("r1");
+        assert!(
+            got.contains(&("wan-1", LQOS, Some("wan-1"), 300.0, Some(90.0))),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&(LQOS, d.as_str(), Some("wan-1"), 300.0, Some(90.0))),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&(LQOS, d.as_str(), Some("wan-2"), 100.0, None)),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&(d.as_str(), "source:g", Some("wan-1"), 300.0, Some(90.0))),
+            "{got:?}"
+        );
+        // The MikroTik WAN rate is not fresh here: the core stream carries the LibreQoS sum.
+        assert!(
+            got.contains(&(
+                core_id("r0").as_str(),
+                "wan-1",
+                Some("wan-1"),
+                1000.0,
+                Some(90.0)
+            )),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn two_core_routers_get_one_core_card_each() {
+        let s = layered_summary(
+            &[
+                ("wan-1", "wan-1", Some("r0"), 1000.0),
+                ("wan-2", "wan-2", Some("r9"), 500.0),
+            ],
+            &[
+                ("g1", "wan-1", "source:g", Some("r1"), 300.0),
+                ("g2", "wan-2", "source:g", Some("r1"), 100.0),
+            ],
+        );
+        let got = flows(&input(&s, None))
+            .into_iter()
+            .map(|f| (f.0.to_string(), f.1.to_string()))
+            .collect::<Vec<_>>();
+        assert!(got.contains(&(core_id("r0"), "wan-1".into())));
+        assert!(got.contains(&(core_id("r9"), "wan-2".into())));
+        assert!(!got.contains(&(core_id("r0"), "wan-2".into())));
+    }
+
+    #[test]
+    fn an_existing_router_card_is_the_distro_column() {
+        let i = input(&capacity_summary(), None);
+        assert!(
+            i.cards.iter().all(|c| !c.starts_with("distro:")),
+            "{:?}",
+            i.cards
+        );
+        assert!(flows(&i).iter().any(|f| f.0 == LQOS && f.1 == "router:r"));
+    }
+
+    #[test]
+    fn a_wan_without_a_source_router_has_no_core_card() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", None, 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        assert!(
+            input(&s, None)
+                .cards
+                .iter()
+                .all(|c| !c.starts_with("core:"))
+        );
+    }
+
+    #[test]
+    fn a_group_without_a_source_router_goes_straight_from_libreqos() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", None, 300.0)],
+        );
+        let i = input(&s, None);
+        assert!(i.cards.iter().all(|c| !c.starts_with("distro:")));
+        assert!(flows(&i).iter().any(|f| f.0 == LQOS && f.1 == "source:g"));
+    }
+
+    #[test]
+    fn without_wan_cards_there_is_no_libreqos_card() {
+        let s = layered_summary(&[], &[("g1", "", "source:g", Some("r1"), 300.0)]);
+        assert!(!input(&s, None).cards.iter().any(|c| c == LQOS));
+    }
+
+    #[test]
+    fn in_equals_out_for_libreqos_and_distro() {
+        let s = layered_summary(
+            &[
+                ("wan-1", "wan-1", Some("r0"), 1000.0),
+                ("wan-2", "wan-2", Some("r0"), 500.0),
+            ],
+            &[
+                ("g1", "wan-1", "source:g", Some("r1"), 300.0),
+                ("g2", "wan-2", "source:h", Some("r1"), 100.0),
+            ],
+        );
+        let i = input(&s, None);
+        for id in [LQOS.to_string(), distro_id("r1")] {
+            let inflow: f64 = i
+                .segments
+                .iter()
+                .filter(|x| x.to == id)
+                .map(|x| x.value)
+                .sum();
+            let outflow: f64 = i
+                .segments
+                .iter()
+                .filter(|x| x.from == id)
+                .map(|x| x.value)
+                .sum();
+            assert_eq!(inflow, outflow, "{id}");
+        }
+    }
+
+    #[test]
+    fn without_capacity_the_six_columns_count_subscribers() {
+        let mut s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        for n in &mut s.nodes {
+            n.calculated_mbps = None;
+        }
+        s.flows = vec![Flow {
+            from: "wan-1".into(),
+            to: "source:g".into(),
+            subscribers: 7,
+        }];
+        let i = input(&s, None);
+        assert_eq!(i.metric, Metric::Subscribers);
+        let k = layout(&i, &[]);
+        assert_eq!(card(&k, LQOS).column, 2);
+        assert_eq!(card(&k, &distro_id("r1")).column, 3);
+        assert!(flows(&i).contains(&(LQOS, distro_id("r1").as_str(), None, 7.0, None)));
     }
 }
