@@ -1184,6 +1184,11 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .canvas-card-cog{position:absolute;z-index:2;inline-size:36px;block-size:36px}
 .canvas-discover{display:grid;gap:8px;margin-block-start:12px;padding-block-start:12px;border-block-start:1px solid var(--border)}
 .canvas-discover h3{margin:0;font-size:14px}
+.canvas-distro{display:grid;gap:8px;margin-block-start:12px}
+.canvas-distro-services{margin:0;font-weight:600}
+.canvas-service-badge{display:inline-block;padding:1px 8px;border-radius:9px;font-size:12px;font-weight:600;color:#0b111b;background:#93c5fd}
+.canvas-service-badge[data-service=DHCP]{background:#c4b5fd}
+.canvas-service-badge[data-service=Hotspot]{background:#fcd34d}
 @media(max-width:900px){.canvas-setup{max-inline-size:calc(100% - 24px)}}
 .studio-status-details .studio-status-sub{padding-inline-start:12px;color:var(--muted)}
 .studio-status-head{font-size:12px;color:var(--muted)}

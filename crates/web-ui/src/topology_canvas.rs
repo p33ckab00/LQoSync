@@ -7,7 +7,9 @@ use crate::topology_canvas_model::*;
 use crate::topology_forms::{blocked, new_key, post, run_read, settle, structural_blocked};
 use crate::topology_inventory::InventoryPart;
 use crate::topology_model::*;
-use crate::topology_setup_model::{Step, core_routers, distro_routers, services_line, setup_steps};
+use crate::topology_setup_model::{
+    Step, core_routers, distro_routers, group_rows, services_line, setup_steps,
+};
 use leptos::prelude::*;
 use std::collections::{HashMap, VecDeque};
 use wasm_bindgen::JsCast;
@@ -1565,6 +1567,37 @@ pub(crate) fn Canvas(
         on:click=move|_|{close();open_editor(CanvasEditor::AddRouter,add_at());}>"Add router"</button></div>
     }.into_any()
     };
+    // The distro part of a router card: the services it reads and its group nodes, read-only
+    // until the PPP speed settings make the factor of each profile editable.
+    let distro_card = move |router_id: String| {
+        view! {
+          {move||{
+            let router=router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|distro_routers(&i.routers).into_iter().find(|r|r.id==router_id).cloned()));
+            router.map(|r|{
+              let rows=data.with(|d|d.as_ref().map(|s|group_rows(s,&r.id)).unwrap_or_default());
+              let empty=rows.is_empty();
+              view!{<section class="canvas-distro" aria-label="Distro configuration">
+                <p class="canvas-distro-services">{services_line(&r)}</p>
+                <div class="inv-wrap" role="region" tabindex="0" aria-label="Group nodes of this router">
+                  <table class="inv-table" aria-label="Group nodes">
+                    <thead><tr><th scope="col">"Group"</th><th scope="col">"Source"</th><th scope="col">"Service"</th><th scope="col">"Factor"</th><th scope="col">"Allocation"</th><th scope="col" class="inv-num">"Members"</th></tr></thead>
+                    <tbody>
+                      {rows.into_iter().map(|g|view!{<tr data-node-id=g.node_id.clone()>
+                        <th scope="row">{g.name.clone()}</th><td>{g.source.clone()}</td>
+                        <td><span class="canvas-service-badge" data-service=g.access.clone()>{g.access.clone()}</span></td>
+                        <td>{g.factor.clone()}</td><td>{g.allocation.clone()}</td>
+                        <td class="inv-num">{g.members.map_or("—".to_string(),|m|m.to_string())}</td></tr>}).collect_view()}
+                      {empty.then(||view!{<tr><td colspan="6" class="inv-empty">"No group node of this router is on the canvas yet."</td></tr>})}
+                    </tbody>
+                  </table>
+                </div>
+                <p class="field-help">"Speed calculation and factors for each profile come with the PPP speed settings."</p>
+              </section>}
+            })
+          }}
+        }
+        .into_any()
+    };
     // The setup strip: collapsed to one button when every step is done.
     let setup_open = RwSignal::new(false);
     let steps = move || {
@@ -1874,7 +1907,7 @@ pub(crate) fn Canvas(
                       </div></Show>}.into_any(),
                       Some(CanvasEditor::Group(router_id,kind,_))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::GroupCard state=router_workspace router_id kind visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
                       Some(CanvasEditor::Router(id))=>{let discover_id=id.clone();view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id.clone() visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider>
-                        <section class="canvas-discover" aria-label="Discover"><h3>"Discover"</h3>{inventory(InventoryPart::All,Some(discover_id))}</section></div>}.into_any()},
+                        {distro_card(discover_id.clone())}<section class="canvas-discover" aria-label="Discover"><h3>"Discover"</h3>{inventory(InventoryPart::All,Some(discover_id))}</section></div>}.into_any()},
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>

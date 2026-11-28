@@ -128,6 +128,7 @@ const fs=require('node:fs');
     const discover=coreCard.getByRole('region',{name:'Discover'});
     await discover.getByRole('button',{name:'Find WAN interfaces'}).waitFor();
     assert.equal(await discover.getByRole('heading',{name:'Access-02'}).count(),0,'only this router');
+    assert.equal(await coreCard.getByRole('table',{name:'Group nodes'}).count(),0,'a core-only router has no group table');
     await page.keyboard.press('Escape');await coreCard.waitFor({state:'hidden'});
     await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     const wanSettings=page.getByRole('group',{name:'WAN North',exact:true});await wanSettings.waitFor();
@@ -135,6 +136,17 @@ const fs=require('node:fs');
     // A router opens from its step panel too, with or without a card on the canvas.
     await setup.getByRole('button',{name:/Distro routers$/}).click();
     const distroPanel=page.getByRole('dialog',{name:'Distro routers'});await distroPanel.waitFor();
+    // The distro card: the services it reads and its group nodes, read-only.
+    await distroPanel.getByRole('button',{name:'Configure Access-01',exact:true}).click();
+    const access01=page.getByRole('group',{name:'Access-01',exact:true});await access01.waitFor();
+    await access01.getByText('Reads PPP · DHCP',{exact:true}).waitFor();
+    const groups=access01.getByRole('table',{name:'Group nodes'});await groups.waitFor();
+    assert.deepEqual(await groups.locator('thead th').allInnerTexts(),['Group','Source','Service','Factor','Allocation','Members']);
+    assert.ok(await groups.locator('tbody tr').count()>=1,'one row for each group node of this router');
+    assert.equal(await groups.locator('input,select,textarea').count(),0,'the group table is read-only');
+    await access01.getByText('Speed calculation and factors for each profile come with the PPP speed settings.',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');await access01.waitFor({state:'hidden'});
+    await setup.getByRole('button',{name:/Distro routers$/}).click();await distroPanel.waitFor();
     await distroPanel.getByRole('button',{name:'Configure Access-02',exact:true}).click();
     const accessCard=page.getByRole('group',{name:'Access-02',exact:true});await accessCard.waitFor();
     await page.keyboard.press('Escape');await accessCard.waitFor({state:'hidden'});
