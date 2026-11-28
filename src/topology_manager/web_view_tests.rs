@@ -184,6 +184,8 @@ fn input<'a>(
     Input {
         doc,
         preview,
+        preview_restored: false,
+        output_target: None,
         collection: report,
         mode: "observe",
         writer: "legacy",
@@ -1044,4 +1046,23 @@ fn view_gives_each_active_subscriber_its_routing_wan() {
     assert_eq!(wan(&v, "sub-2"), None, "no routing assignment");
     let v = project(&input(Some(&d), Some(&p), None));
     assert_eq!(wan(&v, "sub-1"), None, "no routing state");
+}
+
+#[test]
+fn a_restored_preview_is_marked() {
+    let d = doc();
+    let p = preview(7);
+    let mut i = input(Some(&d), Some(&p), None);
+    assert!(!project(&i).observed.unwrap().restored);
+    i.preview_restored = true;
+    assert!(project(&i).observed.unwrap().restored);
+}
+
+#[test]
+fn the_output_target_is_copied() {
+    let d = doc();
+    let mut i = input(Some(&d), None, None);
+    assert_eq!(project(&i).output_target, None);
+    i.output_target = Some("v3_network");
+    assert_eq!(project(&i).output_target.as_deref(), Some("v3_network"));
 }

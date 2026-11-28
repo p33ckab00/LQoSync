@@ -518,5 +518,8 @@ where
             "conflicts": [],
             "rounded": rounded,
         }));
+        if let Some(preview) = self.last_preview.clone() {
+            self.remember_preview(&preview);
+        }
     }
 }

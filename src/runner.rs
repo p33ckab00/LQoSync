@@ -84,6 +84,20 @@ pub struct EnrollOutcome {
     pub rounded: Vec<crate::topology_manager::publication::NodeExportAdjustment>,
 }
 
+/// The last good topology preview, for the web view after a restart (`Runner::last_good_preview`).
+const PREVIEW_FILE: &str = "topology-manager/preview.json";
+
+/// The LibreQoS output target for the web view. `None`: `auto` that cannot be resolved.
+fn output_target(cfg: &crate::config::Config) -> Option<&'static str> {
+    use crate::config::Target;
+    match crate::detect::resolve(&cfg.libreqos).ok()?.target {
+        Target::V2Pair => Some("v2_pair"),
+        Target::V3Pair => Some("v3_pair"),
+        Target::V3Network => Some("v3_network"),
+        Target::Auto => None,
+    }
+}
+
 /// Runs cycles. The router sessions stay open between cycles.
 pub struct Runner<C: Connector + 'static> {
     pub cfg: Config,
@@ -122,6 +136,13 @@ pub struct Runner<C: Connector + 'static> {
     last_cycle_started: Option<u64>,
     /// The latest on-demand preview. It is for display only.
     last_preview: Option<serde_json::Value>,
+    /// The last preview with state `ok`, also in `PREVIEW_FILE`. The web view shows it when
+    /// `last_preview` is empty. It never feeds an edit, a pin, a plan, or the routing balance.
+    last_good_preview: Option<serde_json::Value>,
+    /// `last_good_preview` came from the file: it is from before the service restart.
+    last_good_restored: bool,
+    /// The file was read once in this process.
+    last_good_loaded: bool,
     /// The last `wan.discover` answer. `wan.create` checks candidates against it.
     wan_discovery: Option<serde_json::Value>,
     /// The cycle of the last WAN discovery read by the cycle. `None`: no read since the start.
@@ -297,6 +318,9 @@ where
             last_topology_generation: 0,
             last_cycle_started: None,
             last_preview: None,
+            last_good_preview: None,
+            last_good_restored: false,
+            last_good_loaded: false,
             wan_discovery: None,
             wan_read_at: None,
             edit_proposal: None,
@@ -726,6 +750,7 @@ where
     /// Write the web Topology view: registry, cached preview, and the last collection. No router
     /// I/O. The cycle, each registry commit, and each preview refresh call it.
     fn publish_web_view(&mut self, now: u64) {
+        self.load_last_good_preview();
         let routed = self.rebalanced(now);
         let routing_moves = routed.as_ref().map_or(0, |(current, _, fresh)| {
             crate::topology_manager::routing_balance::moves(current, fresh)
@@ -751,7 +776,12 @@ where
         let view =
             crate::topology_manager::web_view::project(&crate::topology_manager::web_view::Input {
                 doc: doc.as_ref(),
-                preview: self.last_preview.as_ref(),
+                preview: self
+                    .last_preview
+                    .as_ref()
+                    .or(self.last_good_preview.as_ref()),
+                preview_restored: self.last_preview.is_none() && self.last_good_restored,
+                output_target: output_target(&self.cfg),
                 collection: self.collection.as_ref(),
                 mode: &mode,
                 writer: self.writer(),
@@ -774,6 +804,36 @@ where
         if let Err(error) = crate::topology_manager::web_view::publish(state_dir, &view) {
             eprintln!("warning: cannot write topology.json: {error:#}");
         }
+    }
+
+    /// Keep a preview with state `ok` as the last good one, in memory and in `PREVIEW_FILE`.
+    fn remember_preview(&mut self, value: &serde_json::Value) {
+        if value["state"] != "ok" {
+            return;
+        }
+        self.last_good_preview = Some(value.clone());
+        self.last_good_restored = false;
+        let path = Path::new(&self.cfg.runtime.state_dir).join(PREVIEW_FILE);
+        let written = serde_json::to_vec(value)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| crate::files::write_private(&path, &b));
+        if let Err(error) = written {
+            eprintln!("warning: cannot write the last good preview: {error:#}");
+        }
+    }
+
+    /// Read the last good preview of the previous process, once. A missing or invalid file
+    /// leaves none.
+    fn load_last_good_preview(&mut self) {
+        if std::mem::replace(&mut self.last_good_loaded, true) || self.last_good_preview.is_some() {
+            return;
+        }
+        let path = Path::new(&self.cfg.runtime.state_dir).join(PREVIEW_FILE);
+        self.last_good_preview = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .filter(|v| v["state"] == "ok");
+        self.last_good_restored = self.last_good_preview.is_some();
     }
 
     /// A restart installed an interrupted pair: ask LibreQoS to import it, as after a write.
@@ -1826,6 +1886,7 @@ where
             },
         };
         self.last_preview = Some(value.clone());
+        self.remember_preview(&value);
         self.publish_web_view(collected_at);
         Ok(value)
     }

@@ -18,6 +18,10 @@ pub struct Input<'a> {
     pub doc: Option<&'a RegistryDocument>,
     /// The cached preview of `topology.preview.refresh`, as the API returns it.
     pub preview: Option<&'a Value>,
+    /// `preview` is the last good preview from before the service restart (display only).
+    pub preview_restored: bool,
+    /// `v2_pair`, `v3_pair`, or `v3_network`.
+    pub output_target: Option<&'a str>,
     pub collection: Option<&'a Report>,
     pub mode: &'a str,
     pub writer: &'a str,
@@ -60,7 +64,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
             generation: p["generation"].as_u64(),
             state: p["state"].as_str().unwrap_or("unknown").into(),
             stale: doc.is_none_or(|d| d.revision != revision),
-            restored: false,
+            restored: input.preview_restored,
         }
     });
     let snapshot_id = format!(
@@ -282,7 +286,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
         enrolled: doc.is_some_and(|d| d.export_ownership.is_some()),
         frontend_initialized: doc.is_some_and(|d| d.frontend_initialized),
         observed,
-        output_target: None,
+        output_target: input.output_target.map(Into::into),
         nodes,
         sources: serde_json::from_value(field("sources")).unwrap_or_default(),
         fallback: serde_json::from_value(field("fallback")).unwrap_or_default(),

@@ -1039,6 +1039,108 @@ mod preview {
         assert!(!v["rounded"].as_array().unwrap().is_empty());
     }
 
+    fn view_of(e: &Env) -> web_contract::topology::TopologyView {
+        let path = e.state.join(web_contract::topology::CACHE);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn preview_file(e: &Env) -> std::path::PathBuf {
+        e.state.join("topology-manager/preview.json")
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_the_last_good_preview_in_the_view() {
+        let e = env();
+        let mut r = shadow_with_policy(&e).await;
+        let v = r.api_preview_refresh().await.unwrap();
+        assert!(preview_file(&e).exists());
+        // A restart: the old process is gone, with its lock.
+        let cfg = r.cfg.clone();
+        drop(r);
+        let mut again = runner(&e, cfg);
+        again.lock().unwrap();
+        again.publish_web_view(v["collected_at"].as_u64().unwrap() + 60);
+        let view = view_of(&e);
+        let observed = view.observed.clone().expect("a restored preview");
+        assert!(observed.restored);
+        assert!(!observed.stale);
+        assert_eq!(view.nodes.len(), 4);
+        assert!(view.nodes.iter().any(|n| n.calculated_mbps.is_some()));
+        // Display only: edits, pins, and plans still see no preview.
+        assert_eq!(again.api_preview_get().unwrap(), Value::Null);
+        // A new preview replaces the restored one.
+        again.api_preview_refresh().await.unwrap();
+        assert!(!view_of(&e).observed.unwrap().restored);
+    }
+
+    #[tokio::test]
+    async fn a_garbage_preview_file_is_ignored() {
+        let e = env();
+        let r = shadow_with_policy(&e).await;
+        std::fs::create_dir_all(preview_file(&e).parent().unwrap()).unwrap();
+        std::fs::write(preview_file(&e), b"{not json").unwrap();
+        // A restart: the old process is gone, with its lock.
+        let cfg = r.cfg.clone();
+        drop(r);
+        let mut again = runner(&e, cfg);
+        again.lock().unwrap();
+        again.publish_web_view(1_000);
+        assert!(view_of(&e).observed.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_restored_preview_of_an_older_registry_is_stale() {
+        let e = env();
+        let mut r = shadow_with_policy(&e).await;
+        r.api_preview_refresh().await.unwrap();
+        let mut saved: Value =
+            serde_json::from_slice(&std::fs::read(preview_file(&e)).unwrap()).unwrap();
+        saved["registry_revision"] = json!(0);
+        std::fs::write(preview_file(&e), saved.to_string()).unwrap();
+        // A restart: the old process is gone, with its lock.
+        let cfg = r.cfg.clone();
+        drop(r);
+        let mut again = runner(&e, cfg);
+        again.lock().unwrap();
+        again.publish_web_view(1_000);
+        let view = view_of(&e);
+        let observed = view.observed.unwrap();
+        assert!(observed.restored && observed.stale);
+        assert_eq!(view.nodes.len(), 4, "the registry nodes, not the preview's");
+    }
+
+    #[tokio::test]
+    async fn a_conflict_preview_does_not_replace_the_last_good_one() {
+        let e = env();
+        let mut r = shadow_with_policy(&e).await;
+        r.api_preview_refresh().await.unwrap();
+        let good = std::fs::read(preview_file(&e)).unwrap();
+        {
+            let mut rows = e.fake.rows.lock().unwrap();
+            let leases = rows
+                .get_mut("Hub-1")
+                .unwrap()
+                .get_mut("/ip/dhcp-server/lease")
+                .unwrap();
+            let mac = leases[0]["active-mac-address"].clone();
+            leases[1].insert("active-mac-address".into(), mac);
+        }
+        let v = r.api_preview_refresh().await.unwrap();
+        assert_eq!(v["state"], json!("conflicts"), "{v}");
+        assert_eq!(std::fs::read(preview_file(&e)).unwrap(), good);
+    }
+
+    #[tokio::test]
+    async fn the_view_names_the_output_target() {
+        let e = env();
+        let mut r = shadow_with_policy(&e).await;
+        r.publish_web_view(1_000);
+        let want = crate::detect::resolve(&r.cfg.libreqos)
+            .ok()
+            .filter(|d| d.target != crate::config::Target::Auto);
+        assert_eq!(view_of(&e).output_target.is_some(), want.is_some());
+    }
+
     #[tokio::test]
     async fn preview_get_reuses_the_cache_without_router_reads() {
         let e = env();

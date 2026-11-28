@@ -938,6 +938,8 @@ fn project(
         crate::topology_manager::web_view::project(&crate::topology_manager::web_view::Input {
             doc: Some(candidate),
             preview: Some(&value),
+            preview_restored: false,
+            output_target: None,
             collection: None,
             mode: "shadow",
             writer: "legacy",
