@@ -201,6 +201,7 @@ fn input<'a>(
         grace: 600,
         routing_moves: 0,
         routing: None,
+        saved: None,
         wan_discovery: None,
         wan_routers: &NO_ROUTERS,
     }
@@ -297,6 +298,80 @@ fn the_view_copies_the_speed_explanation() {
             .iter()
             .all(|s| s.active.as_ref().is_none_or(|a| a.speed.is_none()))
     );
+}
+
+fn routed(pairs: &[(&str, &str)]) -> crate::topology_manager::routing_balance::RoutingState {
+    crate::topology_manager::routing_balance::RoutingState {
+        reasons: Default::default(),
+        assigned: pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+    }
+}
+
+fn failover_from_w0(
+    mut s: crate::topology_manager::routing_balance::RoutingState,
+) -> crate::topology_manager::routing_balance::RoutingState {
+    use crate::topology_manager::routing_balance::{ReasonKind, WanReason};
+    s.reasons.insert(
+        "sub-1".into(),
+        WanReason {
+            kind: ReasonKind::Failover,
+            from: Some("w0".into()),
+            at: 50,
+        },
+    );
+    s
+}
+
+#[test]
+fn the_view_shows_the_saved_reason_of_the_same_wan() {
+    let d = doc();
+    let p = preview(7);
+    let sticky = routed(&[("sub-1", "wan1")]);
+    let saved = failover_from_w0(routed(&[("sub-1", "wan1")]));
+    let mut i = input(Some(&d), Some(&p), None);
+    i.routing = Some(&sticky);
+    i.saved = Some(&saved);
+    let v = project(&i);
+    let r = v
+        .subscribers
+        .iter()
+        .find(|s| s.id == "sub-1")
+        .unwrap()
+        .active
+        .as_ref()
+        .unwrap()
+        .wan_reason
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (r.kind.as_str(), r.from.as_deref(), r.at),
+        ("failover", Some("w0"), 50)
+    );
+}
+
+#[test]
+fn no_reason_when_the_view_wan_ran_ahead() {
+    let d = doc();
+    let p = preview(7);
+    let sticky = routed(&[("sub-1", "wan1")]);
+    let saved = failover_from_w0(routed(&[("sub-1", "w0")]));
+    let mut i = input(Some(&d), Some(&p), None);
+    i.routing = Some(&sticky);
+    i.saved = Some(&saved);
+    let v = project(&i);
+    let a = v
+        .subscribers
+        .iter()
+        .find(|s| s.id == "sub-1")
+        .unwrap()
+        .active
+        .clone()
+        .unwrap();
+    assert_eq!(a.wan.as_deref(), Some("wan1"));
+    assert!(a.wan_reason.is_none(), "no reason next to another WAN");
 }
 
 #[test]

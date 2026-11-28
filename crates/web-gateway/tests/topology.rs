@@ -21,6 +21,7 @@ fn subscriber(i: usize, plan: Option<&str>, active: bool) -> Subscriber {
             fallback: false,
             wan: None,
             speed: None,
+            wan_reason: None,
         }),
     }
 }

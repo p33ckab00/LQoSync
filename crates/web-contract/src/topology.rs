@@ -510,6 +510,18 @@ pub struct SpeedStepView {
     pub mbps: Option<[f64; 2]>,
 }
 
+/// Why a subscriber is on its routing WAN (UX Phase 4B).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WanReasonView {
+    /// `allocation`, `pin`, `failover`, `failback`, `rebalance`, or `placement`.
+    pub kind: String,
+    /// The previous WAN node. Absent for an allocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Unix seconds of the change.
+    pub at: u64,
+}
+
 /// How the service found the rate of a subscriber: the winning source and each step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpeedExplain {
@@ -530,6 +542,10 @@ pub struct Active {
     /// How the service found the rate. `None`: an older view or no step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<SpeedExplain>,
+    /// Why the subscriber is on `wan`. `None`: an older view, no saved reason, or the saved
+    /// WAN is not `wan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_reason: Option<WanReasonView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

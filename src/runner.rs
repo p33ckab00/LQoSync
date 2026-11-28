@@ -799,6 +799,7 @@ where
                 grace: self.cfg.runtime.subscriber_grace,
                 routing_moves,
                 routing: routing.as_ref(),
+                saved: self.routing.as_ref(),
                 wan_discovery: self.wan_discovery.as_ref(),
                 wan_routers: &wan_routers,
             });

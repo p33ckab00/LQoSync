@@ -45,6 +45,8 @@ pub struct Input<'a> {
     pub routing_moves: u64,
     /// The routing WAN of each subscriber, as the writer would write it now.
     pub routing: Option<&'a crate::topology_manager::routing_balance::RoutingState>,
+    /// The saved routing state: the source of the WAN reasons (UX Phase 4B).
+    pub saved: Option<&'a crate::topology_manager::routing_balance::RoutingState>,
     /// The last WAN discovery answer (`wan::answer`), and the names of the WAN routers.
     pub wan_discovery: Option<&'a Value>,
     pub wan_routers: &'a std::collections::BTreeSet<String>,
@@ -214,6 +216,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
                         .routing
                         .and_then(|r| r.assigned.get(s["id"].as_str()?).cloned()),
                     speed: serde_json::from_value(s["speed"].clone()).ok(),
+                    wan_reason: wan_reason(input, s["id"].as_str()?),
                 },
             ))
         })
@@ -728,6 +731,22 @@ fn leaf_name(account_ref: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The saved reason of a subscriber, only when its saved WAN is its view WAN: the view WAN can
+/// run ahead of the saved state, and a reason next to another WAN would mislead.
+fn wan_reason(input: &Input, id: &str) -> Option<web_contract::topology::WanReasonView> {
+    let saved = input.saved?;
+    let view = input.routing?.assigned.get(id)?;
+    if saved.assigned.get(id) != Some(view) {
+        return None;
+    }
+    let r = saved.reasons.get(id)?;
+    Some(web_contract::topology::WanReasonView {
+        kind: serde_json::to_value(r.kind).ok()?.as_str()?.to_string(),
+        from: r.from.clone(),
+        at: r.at,
+    })
 }
 
 #[cfg(test)]
