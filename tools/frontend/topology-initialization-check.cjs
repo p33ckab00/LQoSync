@@ -33,8 +33,8 @@ const out=process.env.TOPOLOGY_EVIDENCE_DIR||'/tmp/lqosync-topology-initializati
   assert.equal(await canvas.locator('.canvas-node').count(),0);
   assert.equal(requests.length,0,'page entry cannot initialize');
   await page.screenshot({path:`${out}/empty-topology.png`,fullPage:true});
-  // The explicit legacy action remains in settings; Add router is the canvas entry point.
-  await page.getByRole('button',{name:'Topology settings',exact:true}).click();await start.waitFor();
+  // The explicit legacy action is in the LibreQoS setup step; Add router is the canvas entry point.
+  {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:'LibreQoS',exact:true}).click();await start.waitFor();
   await start.click();
   await page.getByText('Saved revision 43.',{exact:false}).first().waitFor();
   assert.equal(requests.filter(r=>r.url.includes('/proposals')).length,0,'no review request');

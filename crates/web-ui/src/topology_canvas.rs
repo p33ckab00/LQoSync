@@ -19,11 +19,7 @@ use web_contract::topology::*;
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Node,
-    Inventory,
-    Settings,
-    Allocation,
     Preview,
-    Excluded,
     /// One step of the setup strip: the existing panel parts of that step.
     Step(Step),
 }
@@ -132,10 +128,7 @@ fn camera_control(target: Option<web_sys::EventTarget>) -> bool {
     false
 }
 
-const ICON_INVENTORY: &str = "M4 7h16v12H4zM8 7V4h8v3M8 12h8M8 15h5";
 const ICON_SETTINGS: &str = "M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4";
-const ICON_ALLOCATION: &str = "M12 4v6M6 20v-4h12v4M12 10l-6 6M12 10l6 6";
-const ICON_EXCLUDED: &str = "M4 6h16M4 12h10M4 18h7M15 15l5 5M20 15l-5 5";
 const ICON_PREVIEW: &str =
     "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z";
 
@@ -1530,22 +1523,6 @@ pub(crate) fn Canvas(
                 {move||blocked(data).map(|why|view!{<p class="field-help">{why}</p>})}
     }.into_any()
     };
-    let excluded_view = move || {
-        view!{
-                <p class="field-help">"LQoSync does not shape the subscribers of these sources, and does not add them to the canvas again."</p>
-                <ul class="plain-list">
-                  {move||data.with(|d|d.as_ref().map(|s|s.sources.iter().filter(|x|x.excluded).map(|src|{
-                    let id=src.id.clone();
-                    view!{<li><strong>{src.name.clone()}</strong><small>"Not read"</small>
-                      <button type="button" class="quiet" disabled=locked aria-label=format!("Read {} again",src.name)
-                        on:click=move|_|submit(BuilderEdit::SourceExclude{source_id:id.clone(),excluded:false})>"Read again"</button></li>}
-                  }).collect_view()))}
-                </ul>
-                <Show when=move||data.with(|d|d.as_ref().is_none_or(|s|!s.sources.iter().any(|x|x.excluded)))>
-                  <p class="field-help">"No source is excluded."</p>
-                </Show>
-    }.into_any()
-    };
     // The Core or Distro routers of a step panel, each with the button that opens its card.
     let configure_routers = move |distro: bool| {
         view!{
@@ -1690,7 +1667,7 @@ pub(crate) fn Canvas(
                 let label=format!("{iface} on {router}");
                 view!{<li><button type="button" class="quiet" disabled=locked on:click=move|_|{
                     read_action.set(Some(Change::CreateWan(rid.clone(),router.clone(),iface.clone())));
-                    open(Panel::Inventory);
+                    open(Panel::Step(Step::Wans));
                   }><strong>{label}</strong><small>"WAN · not configured"</small></button></li>}
               }).collect_view()}
             </ul>
@@ -1925,16 +1902,20 @@ pub(crate) fn Canvas(
               </div>
             </Show>
           </div>
+          // The setup strip: one compact control above the zoom; its steps open on demand, so it
+          // covers no card until the operator opens it.
           <nav class="canvas-setup" aria-label="Setup">
             {move||match steps(){
               None=>view!{<p class="canvas-setup-loading">"Loading routers…"</p>}.into_any(),
               Some(list)=>{
-                let complete=list.iter().all(|x|x.done);
+                let done=list.iter().filter(|x|x.done).count();
+                let open_step=list.iter().find(|x|x.hint.is_some()).map(|x|x.label);
                 let hint=list.iter().find_map(|x|x.hint.clone());
+                let summary=match open_step{Some(label)=>format!("Setup {done} of 5 · {label}"),None=>"Setup ✓".to_string()};
                 view!{
-                  {complete.then(||view!{<button type="button" class="quiet canvas-setup-toggle" aria-expanded=move||setup_open.get().to_string()
-                    on:click=move|_|setup_open.update(|o|*o=!*o)>"Setup ✓"</button>})}
-                  <Show when=move||!complete||setup_open.get()>
+                  <button type="button" class="quiet canvas-setup-toggle" aria-expanded=move||setup_open.get().to_string()
+                    aria-controls="canvas-setup-steps" on:click=move|_|setup_open.update(|o|*o=!*o)>{summary}</button>
+                  <div class="canvas-setup-panel" id="canvas-setup-steps" hidden=move||!setup_open.get()>
                     <ol class="canvas-setup-steps">
                       {list.iter().enumerate().map(|(i,x)|{
                         let (step,done,label)=(x.step,x.done,x.label);
@@ -1948,24 +1929,16 @@ pub(crate) fn Canvas(
                     </ol>
                     {hint.clone().map(|h|view!{<p class="canvas-setup-hint">{format!("Next step: {h}")}</p>})}
                     <button type="button" class="quiet" disabled=locked on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>"+ Add router"</button>
-                  </Show>
+                  </div>
                 }.into_any()
               }
             }}
           </nav>
           <div class="canvas-dock" role="toolbar" aria-label="Topology tools" aria-orientation="vertical">
-            {tool(Panel::Inventory,"Router inventory",ICON_INVENTORY)}
-            {tool(Panel::Settings,"Topology settings",ICON_SETTINGS)}
             <button type="button" class="canvas-tool" aria-label="Router source configuration" title="Router source configuration" disabled=move||inline_card.with(Option::is_some) on:click=move|_|{measure();studio_open.set(true);}>{icon("M4 4h16v16H4zM8 8h8M8 12h5M8 16h8")}</button>
-            {tool(Panel::Allocation,"Subscriber allocation",ICON_ALLOCATION)}
             {tool(Panel::Preview,"Preview and evidence",ICON_PREVIEW)}
-            {tool(Panel::Excluded,"Excluded sources",ICON_EXCLUDED)}
             <button type="button" class="canvas-tool" aria-label="Configuration information" title="Configuration information" on:click=move|_|{measure();help_open.set(true);if let Some(d)=help_dialog.get_untracked(){let _=d.show_modal();}}>{icon(ICON_HELP)}</button>
             <button type="button" class="canvas-tool" aria-label="List view" title="List view" disabled=move||projection.with(Option::is_some) aria-pressed=move||list_view.get().to_string() on:click=move|_|list_view.set(!list_view.get_untracked())>{icon(ICON_LIST)}</button>
-            <Show when=move||selected.get().is_some()>
-              <span class="canvas-zoom-sep" aria-hidden="true"></span>
-              <button type="button" class="canvas-tool" aria-label="Card settings" title="Card settings" disabled=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) on:click=move|_|open(Panel::Node)>{icon(ICON_SETTINGS)}</button>
-            </Show>
 
           </div>
           // The minimap: every card at a small scale and the visible part. "Fit view" is the
@@ -2009,7 +1982,7 @@ pub(crate) fn Canvas(
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
         <crate::app::Theme icons=true/>
-        <dialog node_ref=dialog class="topology-dialog canvas-dialog" data-panel=move||match panel.get(){Some(Panel::Inventory|Panel::Step(Step::Wans|Step::Services))=>"inventory",_=>"settings"} aria-labelledby="canvas-dialog-title"
+        <dialog node_ref=dialog class="topology-dialog canvas-dialog" data-panel=move||match panel.get(){Some(Panel::Step(Step::Wans|Step::Services))=>"inventory",_=>"settings"} aria-labelledby="canvas-dialog-title"
           on:close=move|_|{
             // A late close event of an earlier modal must not clear a modal that is open again.
             if dialog.get_untracked().is_some_and(|d|d.open()) { return; }
@@ -2019,11 +1992,7 @@ pub(crate) fn Canvas(
           <header class="add-router-heading">
             <div><h2 id="canvas-dialog-title">{move||match panel.get(){
               Some(Panel::Node)=>selected_node().map(|n|n.name).unwrap_or("Node".into()),
-              Some(Panel::Inventory)=>"Router inventory".into(),
-              Some(Panel::Settings)=>"Topology settings".into(),
-              Some(Panel::Allocation)=>"Subscriber allocation".into(),
               Some(Panel::Preview)=>"Preview and evidence".into(),
-              Some(Panel::Excluded)=>"Excluded sources".into(),
               Some(Panel::Step(step))=>steps().and_then(|list|list.into_iter().find(|x|x.step==step).map(|x|x.label.to_string())).unwrap_or_default(),
               None=>String::new(),
             }}</h2></div>
@@ -2040,13 +2009,6 @@ pub(crate) fn Canvas(
           <div class="canvas-dialog-body">
             {move||match panel.get(){
               Some(Panel::Node)=>().into_any(),
-              Some(Panel::Inventory)=>view!{
-                {add_group()}{wan_form_view()}{inventory(InventoryPart::All,None)}
-              }.into_any(),
-              Some(Panel::Settings)=>view!{
-                {start_empty()}{speed_lines()}{wan_failover()}{routing_lists()}
-              }.into_any(),
-              Some(Panel::Allocation)=>allocation_view(),
               Some(Panel::Preview)=>view!{
                 <p class="field-help">"Read-only. Saving and applying never wait for this preview."</p>
                 <Evidence data/>
@@ -2055,7 +2017,6 @@ pub(crate) fn Canvas(
                   <ul class="plain-list">{s.conflicts.iter().take(20).map(|c|view!{<li><strong>{c.subject.clone()}</strong><small>{c.detail.clone()}</small></li>}).collect_view()}</ul>
                 }))}
               }.into_any(),
-              Some(Panel::Excluded)=>excluded_view(),
               Some(Panel::Step(Step::Core))=>configure_routers(false),
               Some(Panel::Step(Step::Wans))=>view!{
                 {wan_form_view()}{inventory(InventoryPart::Wans,None)}{wan_failover()}{routing_lists()}
@@ -2072,7 +2033,7 @@ pub(crate) fn Canvas(
                 {configure_routers(true)}{add_group()}{allocation_view()}{speed_lines()}
               }.into_any(),
               Some(Panel::Step(Step::Services))=>view!{
-                {inventory(InventoryPart::Sources,None)}{excluded_view()}
+                {inventory(InventoryPart::Sources,None)}
               }.into_any(),
               None=>().into_any(),
             }}
@@ -2086,7 +2047,7 @@ pub(crate) fn Canvas(
             <header class="add-router-heading"><h2 id="studio-help-title">"Configuration workflow"</h2>
                 <button type="button" class="canvas-tool" aria-label="Close" title="Close" on:click=move|_|{if let Some(d)=help_dialog.get_untracked(){d.close();}}>{icon("M6 6l12 12M18 6 6 18")}</button>
             </header>
-            <div class="canvas-dialog-body"><Show when=move||help_open.get()><crate::topology_studio_help::StudioHelp selected=if panel.get()==Some(Panel::Inventory){None}else{selected_node()}/></Show></div>
+            <div class="canvas-dialog-body"><Show when=move||help_open.get()><crate::topology_studio_help::StudioHelp selected=if matches!(panel.get(),Some(Panel::Step(_))){None}else{selected_node()}/></Show></div>
         </dialog>
         <crate::topology_forms::ChangeDialog session data action=adopt reload/>
         </div>

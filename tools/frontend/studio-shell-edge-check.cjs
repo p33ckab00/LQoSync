@@ -25,7 +25,8 @@ const fs=require('node:fs');
    const north=viewport.getByRole('button',{name:/^WAN North,/});await north.scrollIntoViewIfNeeded();await north.click();
    // The Sankey has no free card moves: a click shows the card details instead.
    await p.getByRole('dialog',{name:'WAN North details',exact:true}).waitFor();
-   const last=p.getByRole('button',{name:'Card settings',exact:true});await last.scrollIntoViewIfNeeded();
+   // The WAN card's cog replaces the Card settings tool.
+   const last=p.getByRole('button',{name:'Configure WAN North',exact:true});await last.scrollIntoViewIfNeeded();
    const frame=await p.locator('.canvas-frame').boundingBox(),box=await last.boundingBox();
    assert.ok(box.y>=frame.y&&box.y+box.height<=frame.y+frame.height,'last tool stays in the canvas');
    await p.screenshot({path:`${out}/studio-landscape-canvas.png`});
@@ -49,8 +50,8 @@ const fs=require('node:fs');
   },true);
   await check('WAN draft survives nested information',{width:1440,height:1000},async p=>{
    const writes=[];p.on('request',r=>{if(r.method()!=='GET'&&r.url().includes('/api/v1/'))writes.push(r.url())});
-   await p.getByRole('button',{name:'Router inventory',exact:true}).click();
-   const inventory=p.getByRole('dialog',{name:'Router inventory',exact:true});
+   {const t=p.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}await p.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:'WANs',exact:true}).click();
+   const inventory=p.getByRole('dialog',{name:'WANs',exact:true});
    await inventory.getByRole('button',{name:'Add pppoe-out3 as a WAN',exact:true}).click();
    const form=inventory.locator('.canvas-wan-form');await form.getByLabel('Name',{exact:true}).fill('Unfinished uplink');
    await form.getByLabel('Download Mbps',{exact:true}).fill('321');
