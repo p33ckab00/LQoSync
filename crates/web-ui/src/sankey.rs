@@ -75,8 +75,8 @@ pub struct Sankey {
     pub bounds: [f64; 4],
 }
 
-pub const CARD_W: f64 = 232.0;
-pub const COL_GAP: f64 = 168.0;
+pub const CARD_W: f64 = 176.0;
+pub const COL_GAP: f64 = 56.0;
 pub const GAP: f64 = 14.0;
 pub const MIN_H: f64 = 112.0;
 /// The band height of the column with the largest total value.
@@ -306,6 +306,10 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
             None => card_live.push((card.to_string(), mbps)),
         }
     }
+    // The LibreQoS card shows the bridge total while the LibreQoS rates are fresh.
+    if let Some(b) = t.filter(|t| !t.stale).and_then(|t| t.bridge_bps) {
+        card_live.push((LQOS.to_string(), b[0] as f64 / 1_000_000.0));
+    }
     layered(
         Input {
             cards,
@@ -385,11 +389,11 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
     };
     let mut out: Vec<Segment> = Vec::new();
     let push = |out: &mut Vec<Segment>,
-                    from: &str,
-                    to: &str,
-                    wan: &Option<String>,
-                    value: f64,
-                    live: Option<f64>| {
+                from: &str,
+                to: &str,
+                wan: &Option<String>,
+                value: f64,
+                live: Option<f64>| {
         match out
             .iter_mut()
             .find(|x| x.from == from && x.to == to && &x.wan == wan)
@@ -447,17 +451,15 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
     }
     // A WAN with a source router and no card above it gets its Core card.
     let mut cores: Vec<String> = Vec::new();
-    for (card, node, router, cap) in &wans {
+    for (card, node, router, _) in &wans {
         let Some(r) = router else { continue };
         if out.iter().any(|x| &x.to == card) || edges.iter().any(|(_, b)| b == card) {
             continue;
         }
         let core = core_id(r);
         let leaving = || out.iter().filter(|x| &x.from == card);
-        let value = match i.metric {
-            Metric::Capacity => *cap,
-            Metric::Subscribers => leaving().map(|x| x.value).sum(),
-        };
+        // What the WAN passes on, so the WAN card keeps "<allocated> of <capacity>".
+        let value: f64 = leaving().map(|x| x.value).sum();
         // MikroTik rate of the WAN when fresh, else the LibreQoS sum that leaves it.
         let live = i
             .card_live
@@ -1561,7 +1563,7 @@ mod tests {
                 core_id("r0").as_str(),
                 "wan-1",
                 Some("wan-1"),
-                1000.0,
+                300.0,
                 Some(90.0)
             )),
             "{got:?}"
@@ -1644,7 +1646,12 @@ mod tests {
             ],
         );
         let i = input(&s, None);
-        for id in [LQOS.to_string(), distro_id("r1")] {
+        for id in [
+            LQOS.to_string(),
+            distro_id("r1"),
+            "wan-1".to_string(),
+            "wan-2".to_string(),
+        ] {
             let inflow: f64 = i
                 .segments
                 .iter()
@@ -1681,5 +1688,26 @@ mod tests {
         assert_eq!(card(&k, LQOS).column, 2);
         assert_eq!(card(&k, &distro_id("r1")).column, 3);
         assert!(flows(&i).contains(&(LQOS, distro_id("r1").as_str(), None, 7.0, None)));
+    }
+
+    #[test]
+    fn the_libreqos_card_takes_the_fresh_bridge_total() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let mut t = TopologyThroughput {
+            updated: 1,
+            bridge_bps: Some([66_565_320, 5_494_696]),
+            ..Default::default()
+        };
+        let i = input(&s, Some(&t));
+        assert!(
+            i.card_live.contains(&(LQOS.to_string(), 66.56532)),
+            "{:?}",
+            i.card_live
+        );
+        t.bridge_bps = None;
+        assert!(!input(&s, Some(&t)).card_live.iter().any(|(c, _)| c == LQOS));
     }
 }

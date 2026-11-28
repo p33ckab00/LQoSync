@@ -403,12 +403,17 @@ pub(crate) fn Canvas(
     };
     // The source of a card's live value: MikroTik for a card with a WAN rate.
     let live_source = move |id: &str| -> &'static str {
-        sk.with(|k| {
+        if id == crate::sankey::LQOS {
+            return web_contract::topology::SOURCE_LIBREQOS;
+        }
+        if sk.with(|k| {
             k.as_ref()
                 .is_some_and(|(i, _)| i.card_live.iter().any(|(c, _)| c == id))
-        })
-        .then_some(web_contract::topology::SOURCE_MIKROTIK)
-        .unwrap_or(web_contract::topology::SOURCE_LIBREQOS)
+        }) {
+            web_contract::topology::SOURCE_MIKROTIK
+        } else {
+            web_contract::topology::SOURCE_LIBREQOS
+        }
     };
     let box_of = move |id: &str| {
         sk.with(|k| {
@@ -428,27 +433,92 @@ pub(crate) fn Canvas(
                 })
                 .unwrap_or_default()
         });
+        // The WAN column: column 1 when Core cards stand before it.
+        let wan_col = usize::from(p.iter().any(|(id, _)| id.starts_with("core:")));
+        let x = MARGIN + wan_col as f64 * (CARD_W + crate::sankey::COL_GAP);
         let mut below = p
             .iter()
-            .filter_map(|(id, at)| box_of(id).filter(|b| b.column == 0).map(|b| at[1] + b.h))
+            .filter_map(|(id, at)| {
+                box_of(id)
+                    .filter(|b| b.column == wan_col)
+                    .map(|b| at[1] + b.h)
+            })
             .fold(SANKEY_TOP, f64::max)
             + crate::sankey::GAP;
         for (id, ..) in candidate_cards(&candidates.get()) {
-            p.push((id, [MARGIN, below]));
+            p.push((id, [x, below]));
             below += CARD_H + crate::sankey::GAP;
         }
         p
     });
     let point_of =
         move |id: &str| points.with(|p| p.iter().find(|(n, _)| n == id).map(|(_, x)| *x));
+    let draft_wans = Memo::new(move |_| {
+        let Some(s) = data.get() else {
+            return Vec::new();
+        };
+        // Below the WAN column (column 1 when Core cards stand before it) and its candidates.
+        let x = points.with(|p| {
+            MARGIN
+                + f64::from(u8::from(p.iter().any(|(id, _)| id.starts_with("core:"))))
+                    * (CARD_W + crate::sankey::COL_GAP)
+        });
+        let bottom =
+            points.with(|p| crate::topology_discovery_model::draft_wan_top(p, x, SANKEY_TOP));
+        router_workspace.evidence.with(|all| {
+            all.values()
+                .flat_map(|c| {
+                    crate::topology_discovery_model::draft_wans(c, &s)
+                        .into_iter()
+                        .map(|interface| (c.router_id.clone(), interface))
+                })
+                .enumerate()
+                .map(|(i, (id, interface))| {
+                    (id, interface, [x, bottom + i as f64 * (CARD_H + 24.)])
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     let router_points = Memo::new(move |_| {
+        // The shelf row goes below everything else: the Sankey, WAN candidates, and draft WANs.
         let bottom = sk.with(|k| {
             k.as_ref()
                 .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
         });
+        let bottom = points.with(|p| {
+            p.iter()
+                .map(|(_, at)| at[1] + CARD_H + MARGIN)
+                .fold(bottom, f64::max)
+        });
+        let bottom = draft_wans.with(|d| {
+            d.iter()
+                .map(|(_, _, at)| at[1] + CARD_H + MARGIN)
+                .fold(bottom, f64::max)
+        });
+        // Routers with a Core or Distro card, or a router node, are in the flow.
+        let mut in_flow: Vec<String> = sk.with(|k| {
+            k.as_ref().map_or(Vec::new(), |(_, o)| {
+                o.cards
+                    .iter()
+                    .filter_map(|c| {
+                        c.id.strip_prefix("core:")
+                            .or_else(|| c.id.strip_prefix("distro:"))
+                    })
+                    .map(str::to_string)
+                    .collect()
+            })
+        });
+        nodes.with(|ns| {
+            in_flow.extend(
+                ns.iter()
+                    .filter(|n| n.kind != "wan" && n.kind != "group")
+                    .filter_map(|n| n.router_id.clone()),
+            )
+        });
+        let in_flow: Vec<&str> = in_flow.iter().map(String::as_str).collect();
         router_workspace.ctx.inventory.with(|i| {
             i.as_ref()
-                .map(|i| router_card_points(i, bottom))
+                .map(|i| router_card_points(i, bottom, &in_flow))
                 .unwrap_or_default()
         })
     });
@@ -457,9 +527,13 @@ pub(crate) fn Canvas(
             k.as_ref()
                 .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
         });
+        // Next to the last router on the shelf row.
         [
-            MARGIN + CARD_W + crate::sankey::COL_GAP,
-            router_points.with(|p| p.last().map_or(bottom, |(_, at)| at[1] + CARD_H + 24.0)),
+            router_points.with(|p| {
+                p.last()
+                    .map_or(MARGIN, |(_, at)| at[0] + CARD_W + crate::sankey::GAP)
+            }),
+            bottom,
         ]
     };
     let open_editor = move |editor: CanvasEditor, at: [f64; 2]| {
@@ -1012,6 +1086,20 @@ pub(crate) fn Canvas(
     };
     // The name of a card, a service tier, or a WAN stream.
     let name_of = move |id: &str| -> String {
+        // The display cards of the layered Sankey: LibreQoS, and the routers of Core and Distro.
+        if id == crate::sankey::LQOS {
+            return "LibreQoS".into();
+        }
+        if let Some(r) = id
+            .strip_prefix("core:")
+            .or_else(|| id.strip_prefix("distro:"))
+        {
+            return router_workspace.ctx.inventory.with(|i| {
+                i.as_ref()
+                    .and_then(|i| i.routers.iter().find(|x| x.id == r).map(|x| x.name.clone()))
+                    .unwrap_or_else(|| r.to_string())
+            });
+        }
         tier_name(id).map(str::to_string).unwrap_or_else(|| {
             card_list
                 .with(|c| c.iter().find(|c| c.id == id).map(|c| c.node.name.clone()))
@@ -1114,6 +1202,100 @@ pub(crate) fn Canvas(
                 .unwrap_or((crate::sankey::Metric::Subscribers, Vec::new()))
         })
     };
+    // The display cards of the layered Sankey: Core and Distro open their router card; LibreQoS
+    // opens its setup step. They are not registry nodes.
+    let flow_card = move |c: crate::sankey::CardBox| {
+        let id = c.id.clone();
+        let lqos = id == crate::sankey::LQOS;
+        let router = id
+            .strip_prefix("core:")
+            .or_else(|| id.strip_prefix("distro:"))
+            .map(str::to_string);
+        let kind = if id.starts_with("core:") {
+            "Core"
+        } else if lqos {
+            "LibreQoS"
+        } else {
+            "Distro"
+        };
+        let summary_of = {
+            let router = router.clone();
+            move || {
+                router_workspace.ctx.inventory.with(|i| {
+                    i.as_ref().and_then(|i| {
+                        i.routers
+                            .iter()
+                            .find(|r| Some(&r.id) == router.as_ref())
+                            .cloned()
+                    })
+                })
+            }
+        };
+        let name = {
+            let (router, summary_of) = (router.clone(), summary_of.clone());
+            move || match (&router, summary_of()) {
+                (_, Some(r)) => r.name,
+                (Some(r), None) => r.clone(),
+                (None, None) => "LibreQoS".to_string(),
+            }
+        };
+        let line = {
+            let (id, summary_of) = (id.clone(), summary_of.clone());
+            move || match kind {
+                "Core" => {
+                    let n = sk.with(|k| {
+                        k.as_ref().map_or(0, |(i, _)| {
+                            let mut to: Vec<&str> = i
+                                .segments
+                                .iter()
+                                .filter(|x| x.from == id)
+                                .map(|x| x.to.as_str())
+                                .collect();
+                            to.sort_unstable();
+                            to.dedup();
+                            to.len()
+                        })
+                    });
+                    format!("{n} WAN{}", if n == 1 { "" } else { "s" })
+                }
+                "LibreQoS" => data
+                    .with(|d| d.as_ref().and_then(|s| s.output_target.clone()))
+                    .unwrap_or("Not detected".into()),
+                _ => summary_of().map_or("Router not found".to_string(), |r| {
+                    crate::topology_setup_model::services_line(&r)
+                }),
+            }
+        };
+        let label = {
+            let name = name.clone();
+            move || {
+                if lqos {
+                    "LibreQoS settings".to_string()
+                } else {
+                    format!("Configure {}", name())
+                }
+            }
+        };
+        let at = [c.x + MARGIN, c.y + SANKEY_TOP];
+        let live_id = id.clone();
+        view! {
+          <button type="button" class="sankey-card sankey-flow-card" data-kind=kind.to_lowercase() data-node-id=id.clone()
+            data-column=c.column.to_string() aria-label=label
+            style:left=format!("{}px",at[0]) style:top=format!("{}px",at[1]) style:height=format!("{}px",c.h)
+            on:click=move|_|{
+              match &router {
+                Some(r)=>open_editor(CanvasEditor::Router(r.clone()),at),
+                None=>{measure();open(Panel::Step(Step::Libreqos));}
+              }
+            }>
+            <span class="canvas-node-top"><span class="canvas-node-kind">{kind}</span></span>
+            <strong>{name}</strong>
+            <span class="sankey-value">{value_text(Some(c.value),tiers().0)}</span>
+            <span class="canvas-flow-line">{line}</span>
+            {move||live_text(live_of(&live_id),Some(live_source(&live_id))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
+          </button>
+        }
+    };
     let tier_card = move |c: crate::sankey::CardBox| {
         let id = c.id.clone();
         let name = tier_name(&c.id).unwrap_or("Service tier");
@@ -1124,63 +1306,15 @@ pub(crate) fn Canvas(
         view! {
           <button type="button" class="sankey-card sankey-tier" data-node-id=c.id.clone() data-column=c.column.to_string()
             aria-pressed=move||is_selected().to_string()
-            aria-label=format!("{name}, service tier, {}. Enter shows details.",value_text(Some(c.value),tiers().0))
+            aria-label=format!("{name}, service, {}. Enter shows details.",value_text(Some(c.value),tiers().0))
             style:left=format!("{}px",c.x+MARGIN) style:top=format!("{}px",c.y+SANKEY_TOP) style:height=format!("{}px",c.h)
             on:click=move|_|{selected.set(Some(id.clone()));selected_link.set(None);popover.set(true);}>
-            <span class="canvas-node-top"><span class="canvas-node-kind">"Service tier"</span></span>
+            <span class="canvas-node-top"><span class="canvas-node-kind">"Service"</span></span>
             <strong>{name}</strong>
             <span class="sankey-value">{value_text(Some(c.value),tiers().0)}</span>
           </button>
         }
     };
-    // Column headers: the card kinds in each column.
-    let headers = move || {
-        sk.with(|k| {
-            let Some((_, o)) = k.as_ref() else {
-                return Vec::new();
-            };
-            (0..o.columns)
-                .map(|col| {
-                    let mut kinds: Vec<&'static str> = Vec::new();
-                    for c in o.cards.iter().filter(|c| c.column == col) {
-                        let kind = if tier_name(&c.id).is_some() {
-                            "Service tier"
-                        } else {
-                            card_list
-                                .with(|l| {
-                                    l.iter().find(|x| x.id == c.id).map(|x| card_kind(&x.node))
-                                })
-                                .unwrap_or("Node")
-                        };
-                        if !kinds.contains(&kind) {
-                            kinds.push(kind);
-                        }
-                    }
-                    (col, kinds.join(" · "))
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    let draft_wans = Memo::new(move |_| {
-        let Some(s) = data.get() else {
-            return Vec::new();
-        };
-        let bottom = router_points.with(|p| p.first().map(|p| p.1[1]).unwrap_or(200.));
-        let bottom = points.with(|p| crate::topology_discovery_model::draft_wan_top(p, bottom));
-        router_workspace.evidence.with(|all| {
-            all.values()
-                .flat_map(|c| {
-                    crate::topology_discovery_model::draft_wans(c, &s)
-                        .into_iter()
-                        .map(|interface| (c.router_id.clone(), interface))
-                })
-                .enumerate()
-                .map(|(i, (id, interface))| {
-                    (id, interface, [MARGIN, bottom + i as f64 * (CARD_H + 24.)])
-                })
-                .collect::<Vec<_>>()
-        })
-    });
     let world_points = Memo::new(move |_| {
         let mut at = points.get();
         if let Some(p) = projection.get() {
@@ -1536,7 +1670,12 @@ pub(crate) fn Canvas(
         view!{
       <ul class="plain-list canvas-step-routers">
         {move||router_workspace.ctx.inventory.with(|i|i.as_ref().map(|i|{
-          let list=if distro {distro_routers(&i.routers)} else {core_routers(&i.routers)};
+          let mut list=if distro {distro_routers(&i.routers)} else {core_routers(&i.routers)};
+          // The Core step also lists the routers with no Core or Distro role: disabled or new ones.
+          if !distro {
+            let (core,dist)=(core_routers(&i.routers),distro_routers(&i.routers));
+            list.extend(i.routers.iter().filter(|r|!core.iter().any(|c|c.id==r.id)&&!dist.iter().any(|d|d.id==r.id)));
+          }
           list.into_iter().map(|r|{
             let (id,name,line)=(r.id.clone(),r.name.clone(),services_line(r));
             view!{<li><strong>{name.clone()}</strong>{distro.then(||view!{<small>{line}</small>})}
@@ -1628,7 +1767,7 @@ pub(crate) fn Canvas(
               view!{
                 <button type="button" class="sankey-chip studio-status-chip" data-state=state node_ref=status_chip_ref
                   aria-expanded=move||status_open.get().to_string() aria-controls="studio-status-details"
-                  on:click=move|_|status_open.update(|o|*o=!*o)>{text}</button>
+                  on:click=move|_|status_open.update(|o|*o = !*o)>{text}</button>
               }
             }))}
             // Always mounted and updated in place: a live poll never replaces it under a screen reader.
@@ -1798,14 +1937,12 @@ pub(crate) fn Canvas(
                 style:transform=move||{let [x,y]=pan.get();format!("translate({x}px,{y}px) scale({})",zoom.get())}>
                 <div class="canvas-pan-ground canvas-world-ground" aria-hidden="true"></div>
                 <div class="canvas-saved-layer" style="display:contents" inert=move||projection.with(Option::is_some)||inline_card.with(Option::is_some) data-preview=move||projection.with(Option::is_some).to_string()>
-                {move||headers().into_iter().map(|(col,text)|view!{
-                  <p class="sankey-column-head" style:left=format!("{}px",MARGIN+col as f64*(crate::sankey::CARD_W+crate::sankey::COL_GAP))>{text}</p>
-                }).collect_view()}
                 <svg class="canvas-wires sankey-ribbons" aria-hidden="true" width=move||size().0 height=move||size().1>
                   <g transform=format!("translate({MARGIN} {SANKEY_TOP})")>{ribbons}</g>
                 </svg>
                 <For each=move||card_list.get() key=|c|{let n=&c.node; format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",c.id,n.name,n.kind,n.geo,n.capacity,n.exported_mbps,c.members,n.router_id,(n.auto_members,&n.wan_health,n.routed,n.tree_excluded))} children=card/>
                 {move||tiers().1.into_iter().filter(|c|tier_name(&c.id).is_some()).map(tier_card).collect_view()}
+                {move||tiers().1.into_iter().filter(|c|c.id==crate::sankey::LQOS||c.id.starts_with("core:")||c.id.starts_with("distro:")).map(flow_card).collect_view()}
                 <For each=move||candidate_cards(&candidates.get()) key=|c|c.0.clone() children=candidate/>
                 {move||draft_wans.get().into_iter().map(|(id,interface,p)|{
                   let router=router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))).unwrap_or_else(||id.clone());
@@ -1927,7 +2064,7 @@ pub(crate) fn Canvas(
                 let summary=match open_step{Some(label)=>format!("Setup {done} of 5 · {label}"),None=>"Setup ✓".to_string()};
                 view!{
                   <button type="button" class="quiet canvas-setup-toggle" aria-expanded=move||setup_open.get().to_string()
-                    aria-controls="canvas-setup-steps" on:click=move|_|setup_open.update(|o|*o=!*o)>{summary}</button>
+                    aria-controls="canvas-setup-steps" on:click=move|_|setup_open.update(|o|*o = !*o)>{summary}</button>
                   <div class="canvas-setup-panel" id="canvas-setup-steps" hidden=move||!setup_open.get()>
                     <ol class="canvas-setup-steps">
                       {list.iter().enumerate().map(|(i,x)|{

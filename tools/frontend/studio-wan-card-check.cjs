@@ -21,7 +21,7 @@ try{
  await p.route('**/api/v1/topology/operations/**',async r=>{const known=ops.get(r.request().url().split('/').pop());if(known){await r.fulfill({json:known});return;}await r.fallback();});
  await p.goto('http://127.0.0.1:19581');await p.getByLabel('Username',{exact:true}).fill('browser-test');await p.getByLabel('Password',{exact:true}).fill(process.env.BROWSER_TEST_PASSWORD);await p.getByRole('button',{name:'Sign in',exact:true}).click();await p.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Topology',exact:true}).click();
  // The pin comes from the cached evidence of the router card.
- const card=p.locator('.canvas-inline-card');await p.locator('.canvas-router-card').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();await card.locator('.studio-wan-row[data-interface="pppoe-out3"]').getByText('Pinned',{exact:true}).waitFor();await p.keyboard.press('Escape');await card.waitFor({state:'detached'});
+ const card=p.locator('.canvas-inline-card');await p.locator('.sankey-flow-card[data-kind="distro"]').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();await card.locator('.studio-wan-row[data-interface="pppoe-out3"]').getByText('Pinned',{exact:true}).waitFor();await p.keyboard.press('Escape');await card.waitFor({state:'detached'});
  const draft=p.locator('.canvas-draft-wan').filter({hasText:'pppoe-out3'});await draft.waitFor();
  await draft.getByRole('button',{name:'WAN settings for pppoe-out3',exact:true}).click();await card.waitFor();
  assert.equal(await p.locator('dialog[open]').count(),0,'the WAN card opens no modal');
@@ -43,7 +43,7 @@ try{
  const cap=edits.find(e=>['node.update','card.capacity'].includes(e.edit.kind));assert.ok(cap,'the capacity edit is sent');assert.equal(cap.edit.capacity.down_mbps,600);
  await p.keyboard.press('Escape');await card.waitFor({state:'detached'});
  // Unpin of a saved WAN with children asks first and names the count.
- await p.locator('.canvas-router-card').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();
+ await p.locator('.sankey-flow-card[data-kind="distro"]').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();
  const before=edits.length;await card.getByRole('button',{name:'Unpin pppoe-out3',exact:true}).click();
  const ask=card.locator('.studio-wan-confirm');await ask.getByText(/1 card below it/).waitFor();assert.equal(edits.length,before,'the first click sends nothing');
  await ask.scrollIntoViewIfNeeded();await p.screenshot({path:`${out}/wan-card-unpin-confirm.png`});

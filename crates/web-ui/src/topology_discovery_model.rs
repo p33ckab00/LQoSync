@@ -17,10 +17,11 @@ pub(crate) fn classified_wan(
         })
     })
 }
-pub(crate) fn draft_wan_top(points: &[(String, [f64; 2])], bottom: f64) -> f64 {
+/// The first free row in the WAN column at `x`, at or below `bottom`.
+pub(crate) fn draft_wan_top(points: &[(String, [f64; 2])], x: f64, bottom: f64) -> f64 {
     points
         .iter()
-        .filter(|(_, p)| p[0] == crate::topology_canvas_model::MARGIN)
+        .filter(|(_, p)| p[0] == x)
         .map(|(_, p)| p[1] + crate::topology_canvas_model::CARD_H + 24.)
         .fold(bottom, f64::max)
 }
@@ -174,7 +175,15 @@ mod tests {
             ),
             ("other-column".into(), [500., 900.]),
         ];
-        assert_eq!(draft_wan_top(&points, 520.), 608.);
+        assert_eq!(
+            draft_wan_top(&points, crate::topology_canvas_model::MARGIN, 520.),
+            608.
+        );
+        assert_eq!(
+            draft_wan_top(&points, 500., 520.),
+            1008.,
+            "only the given column counts"
+        );
     }
     #[test]
     fn interrupted_reads_keep_the_request_until_actor_change() {

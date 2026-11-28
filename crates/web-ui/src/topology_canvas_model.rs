@@ -26,18 +26,18 @@ impl CanvasEditor {
 pub(crate) fn router_card_points(
     inventory: &web_contract::routers::RouterInventory,
     bottom: f64,
+    in_flow: &[&str],
 ) -> Vec<(String, [f64; 2])> {
+    // The shelf: one row below the Sankey for the routers that have no Core or Distro card yet.
     inventory
         .routers
         .iter()
+        .filter(|r| !in_flow.contains(&r.id.as_str()))
         .enumerate()
         .map(|(i, r)| {
             (
                 r.id.clone(),
-                [
-                    MARGIN + CARD_W + crate::sankey::COL_GAP,
-                    bottom + i as f64 * (CARD_H + 24.0),
-                ],
+                [MARGIN + i as f64 * (CARD_W + crate::sankey::GAP), bottom],
             )
         })
         .collect()
@@ -64,7 +64,8 @@ pub(crate) fn editor_camera(at: [f64; 2], viewport: [f64; 2]) -> ([f64; 2], [f64
     ([(viewport[0] - size[0]) / 2.0 - at[0], top - at[1]], size)
 }
 
-pub(crate) const CARD_W: f64 = 232.0;
+/// The card width: the same as `sankey::CARD_W`.
+pub(crate) const CARD_W: f64 = crate::sankey::CARD_W;
 pub(crate) const CARD_H: f64 = 84.0;
 pub(crate) const MARGIN: f64 = 48.0;
 // Wasm-only modules (canvas, Studio preview) use these items; native tests do not.
@@ -1153,7 +1154,7 @@ mod tests {
         let far = vec![("n".to_string(), [3000.0, 2000.0])];
         assert_eq!(
             surface(&far),
-            (3000.0 + 232.0 + 192.0, 2000.0 + 84.0 + 192.0)
+            (3000.0 + CARD_W + 192.0, 2000.0 + 84.0 + 192.0)
         );
     }
 
@@ -1390,13 +1391,21 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let cards = router_card_points(&inventory, 500.0);
+        let cards = router_card_points(&inventory, 500.0, &[]);
         assert_eq!(
             cards.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             vec!["r1", "r2", "r3"]
         );
+        // One row below the Sankey: the shelf adds height once, not once for each router.
         assert!(cards[0].1[1] >= 500.0);
-        assert!(cards[1].1[1] >= cards[0].1[1] + CARD_H);
+        assert_eq!(cards[1].1[1], cards[0].1[1]);
+        assert!(cards[1].1[0] >= cards[0].1[0] + CARD_W);
+        // A router with a Core or Distro card is in the flow, not on the shelf.
+        let shelf = router_card_points(&inventory, 500.0, &["r2"]);
+        assert_eq!(
+            shelf.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["r1", "r3"]
+        );
     }
 
     // --- Studio status (UX Phase 1) ---

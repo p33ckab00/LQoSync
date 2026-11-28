@@ -14,7 +14,7 @@ try{
  const card=p.locator('.canvas-inline-card');
  const rules=async node=>{const g=p.locator(`.sankey-card[data-node-id="${node}"]`);await g.click();await g.press('Enter');await card.waitFor();await card.getByRole('button',{name:'Source rules',exact:true}).click();await card.locator('.studio-group-rules').waitFor();};
  // The fixture candidate belongs to snapshot snap-fixture-0002: collect it from the router card.
- await p.locator('.canvas-router-card').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();await card.getByRole('button',{name:'Discover',exact:true}).click();await card.getByText('snap-fixture-0002',{exact:true}).waitFor();await p.keyboard.press('Escape');await card.waitFor({state:'detached'});
+ await p.locator('.sankey-flow-card[data-kind="distro"]').getByText('Access-01',{exact:true}).click();await card.getByRole('button',{name:'Sources',exact:true}).click();await card.getByRole('button',{name:'Discover',exact:true}).click();await card.getByText('snap-fixture-0002',{exact:true}).waitFor();await p.keyboard.press('Escape');await card.waitFor({state:'detached'});
  const collected=writes.length;
  // PPP: whole-policy rules, a fixed rate order, and no per-profile split.
  await rules('source:access-ppp');

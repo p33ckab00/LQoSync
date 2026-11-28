@@ -26,7 +26,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');const asse
   const before=writes.length;await p.getByRole('button',{name:'Load saved topology',exact:true}).click();await p.locator('.studio-preview-card').waitFor({state:'hidden'});assert.equal(writes.length,before,'load_saved_sends_no_mutation');assert.equal(await p.locator('.canvas-node').count(),4);
   await editor();assert.equal(await modal.getByLabel('Policy name',{exact:true}).inputValue(),'Preview PPP');await p.keyboard.press('Escape');
   // The inline router card retains its preview controls outside the world layer.
-  await p.locator('.canvas-router-card').getByText('Access-01',{exact:true}).click();
+  await p.locator('.sankey-flow-card[data-kind="distro"]').getByText('Access-01',{exact:true}).click();
   const inline=p.locator('.canvas-inline-card');await inline.getByRole('button',{name:'Sources',exact:true}).click();
   await inline.getByRole('button',{name:'Discover',exact:true}).click();await inline.getByText('snap-fixture-0002',{exact:true}).waitFor();
   await inline.getByRole('button',{name:'Preview draft',exact:true}).click();await p.locator('.studio-preview-card').filter({hasText:'Access-200'}).waitFor();

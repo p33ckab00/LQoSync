@@ -27,8 +27,8 @@ const fs=require('node:fs');
     const cards=canvas.locator('.canvas-node');await cards.nth(3).waitFor();
     assert.equal(await cards.count(),4,'one card for each node: the two PPPoE placements are one card');
     // Sankey: one filled ribbon for each WAN stream between two cards. Width = configured capacity.
-    const ribbons=canvas.locator('path.sankey-ribbon');await ribbons.nth(5).waitFor();
-    assert.equal(await ribbons.count(),6,'three capacity streams into the groups and three into the service tiers');
+    const ribbons=canvas.locator('path.sankey-ribbon');await ribbons.nth(11).waitFor();
+    assert.equal(await ribbons.count(),12,'each WAN stream passes Core, LibreQoS, and Distro to the groups and the service tiers');
     await canvas.locator('path.sankey-live').first().waitFor({state:'attached'});
     assert.ok(await canvas.locator('path.sankey-live').count()>=1,'a live band inside the capacity ribbons');
     assert.match(await canvas.locator('path.sankey-ribbon[data-from="tm-node-wan-north"]').getAttribute('d'),/Z$/);
@@ -40,12 +40,38 @@ const fs=require('node:fs');
     assert.match(wanText,/1000 Mbps[\s\S]*400 Mbps allocated · 40% allocated/,wanText);
     assert.match(await canvas.locator('.sankey-card[data-node-id="tm-node-wan-north"] .sankey-value').innerText(),/^1000 Mbps$/);
     const columns=await canvas.locator('.sankey-card').evaluateAll(cs=>Object.fromEntries(cs.map(c=>[c.dataset.nodeId,+c.dataset.column])));
-    assert.deepEqual([columns['tm-node-wan-north'],columns['source:access-ppp'],columns['tier:ppp']],[0,1,2],'columns follow the paths');
+    assert.deepEqual([columns['tm-node-wan-north'],columns['source:access-ppp'],columns['tier:ppp']],[1,4,5],'columns follow the paths: WAN, Profile, Service in the six columns');
     const boxes=await canvas.locator('.sankey-card').evaluateAll(cs=>cs.map(c=>c.getBoundingClientRect().toJSON()));
     for(const [i,a] of boxes.entries())for(const b of boxes.slice(i+1))
       assert.ok(a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top,'no card covers another card');
     assert.equal(await canvas.locator('[data-node-id="source:access-ppp"]').count(),1);
     assert.match(await canvas.getByRole('button',{name:/^PPPoE access,/}).getAttribute('aria-label'),/5 subscribers/);
+    // Phase 3: six columns, Core → WAN → LibreQoS → Distro → Profile → Service, routers in the flow.
+    const colOf=async id=>Number(await canvas.locator(`[data-node-id="${id}"]`).first().getAttribute('data-column'));
+    const coreFlow=canvas.getByRole('button',{name:'Configure Core-01',exact:true});
+    assert.equal(Number(await coreFlow.getAttribute('data-column')),0,'Core in column 0');
+    assert.equal(await colOf('tm-node-wan-north'),1,'WAN in column 1');
+    const lqosCard=canvas.getByRole('button',{name:'LibreQoS settings',exact:true});
+    assert.equal(Number(await lqosCard.getAttribute('data-column')),2,'LibreQoS in column 2');
+    assert.equal(Number(await canvas.getByRole('button',{name:'Configure Access-01',exact:true}).getAttribute('data-column')),3,'Distro in column 3');
+    assert.equal(await colOf('tier:ppp'),5,'Service in column 5');
+    assert.equal(await canvas.locator('.sankey-column-head').count(),0,'no column headers');
+    assert.equal(await canvas.locator('.canvas-router-card').filter({hasText:/^Router\s*(Core-01|Access-01)/}).count(),0,'routers in the flow are not on the shelf');
+    // Readable at the default fit on 1440 × 1000: the card name is at least 12 px on screen.
+    const scale=await page.locator('.canvas-layer').evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).a);
+    const nameSize=await canvas.locator('[data-node-id="tm-node-wan-north"] strong').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize));
+    assert.ok(nameSize*scale>=12,`card names are readable: ${nameSize} px × ${scale.toFixed(2)}`);
+    // A router outside the flow (disabled or new) opens from the Core step panel.
+    {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}
+    await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:/^Core router, /}).click();
+    const corePanel=page.getByRole('dialog',{name:'Core router'});await corePanel.waitFor();
+    await corePanel.getByRole('button',{name:'Configure Spare-01',exact:true}).waitFor();
+    await page.keyboard.press('Escape');await corePanel.waitFor({state:'hidden'});
+    await page.locator('.canvas-setup-toggle').click();
+    // The LibreQoS card opens its setup step.
+    await lqosCard.focus();await page.keyboard.press('Enter');
+    const lqosPanel=page.getByRole('dialog',{name:'LibreQoS'});await lqosPanel.waitFor();
+    await page.keyboard.press('Escape');await lqosPanel.waitFor({state:'hidden'});
     // Toolbar: text tabs, one status chip with its details, and the WAN legend.
     assert.match(await page.getByRole('navigation',{name:'Topology views'}).innerText(),/Sankey[\s\S]*Assignments[\s\S]*Policies[\s\S]*Changes/,'the tabs show their text');
     const chips=page.locator('.sankey-chips');
@@ -83,7 +109,7 @@ const fs=require('node:fs');
     await rewrite(j=>{j.stale=true;j.complete=false;j.reason='the host sample is old';});
     await details.getByText('Live traffic: No live traffic',{exact:true}).waitFor({timeout:12000});
     assert.equal(await page.locator('[data-metric]').getAttribute('data-metric'),'capacity','a stale sample keeps the capacity ribbons');
-    assert.equal(await canvas.locator('path.sankey-ribbon').count(),6);
+    assert.equal(await canvas.locator('path.sankey-ribbon').count(),12);
     assert.equal(await canvas.locator('path.sankey-live').count(),0,'no live band without a fresh sample');
     await page.unroute('**/api/v1/topology/throughput');
     await details.getByText(/^Live traffic: Live · /).waitFor({timeout:12000});
@@ -205,7 +231,7 @@ const fs=require('node:fs');
     const north=canvas.getByRole('button',{name:/^WAN North,/});
     await north.click();
     assert.equal(await north.getAttribute('aria-pressed'),'true');
-    assert.equal(await canvas.locator('path.sankey-ribbon.active').count(),1,'the stream of WAN North stands out');
+    assert.equal(await canvas.locator('path.sankey-ribbon.active').count(),2,'the stream of WAN North stands out: Core → WAN North → LibreQoS');
     // The popover: the card rate, one line for each WAN, and the way to the full settings.
     const pop=page.getByRole('dialog',{name:'WAN North details'});await pop.waitFor();
     await pop.getByText(/Mbps/).first().waitFor();
@@ -446,9 +472,11 @@ const fs=require('node:fs');
     assert.deepEqual(await edit('source.exclude'),{kind:'source.exclude',source_id:'access-ppp-trial',excluded:false});
     await page.keyboard.press('Escape');await excluded.waitFor({state:'hidden'});
     // A ribbon: a click shows its stream. Links change only in the card settings.
-    await canvas.locator('path.sankey-ribbon[data-from="tm-node-wan-north"][data-to="source:access-ppp"]').dispatchEvent('click');
+    await canvas.locator('path.sankey-ribbon[data-to="source:access-ppp"][data-wan="tm-node-wan-north"]').first().dispatchEvent('click');
     const stream=page.getByRole('dialog',{name:'Stream details'});await stream.waitFor();
-    await stream.getByText('WAN North · WAN North → PPPoE access').waitFor();
+    // The stream names its cards by name: a router or LibreQoS, never a card ID.
+    await stream.getByText(/^WAN North · (Access-01|LibreQoS) → PPPoE access$/).waitFor();
+    assert.doesNotMatch(await stream.innerText(),/(core|distro):|lqos/,'no card ID in the stream details');
     await stream.getByText(/Mbps down/).waitFor();
     assert.equal(await page.getByRole('button',{name:'Remove link',exact:true}).count(),0,'no link removal on the canvas');
     await page.keyboard.press('Escape');await stream.waitFor({state:'hidden'});
@@ -546,13 +574,14 @@ const fs=require('node:fs');
     await page.emulateMedia({colorScheme:'dark'});await page.screenshot({path:`${out}/canvas-dark.png`});
     await page.setViewportSize({width:375,height:760});
     assert.ok(await page.evaluate(()=>document.scrollingElement.scrollWidth<=375),'no sideways scroll at 375 px');
-    await north.click();await page.keyboard.press("Enter");await dialog.waitFor();
+    // The view is not fitted again after the resize: open the card by keyboard.
+    await north.focus();await page.keyboard.press("Enter");await dialog.waitFor();
     const box=await dialog.boundingBox();assert.ok(box.width<=375&&box.x>=0,'the modal fits a phone');
     await page.keyboard.press('Escape');
     await page.setViewportSize({width:768,height:900});
     assert.ok(await page.evaluate(()=>document.scrollingElement.scrollWidth<=768),'no sideways scroll at 768 px');
     await page.emulateMedia({colorScheme:'light'});
-    await page.setViewportSize({width:375,height:760});await north.click();await page.keyboard.press('Enter');await dialog.waitFor();
+    await page.setViewportSize({width:375,height:760});await north.focus();await page.keyboard.press('Enter');await dialog.waitFor();
     await page.screenshot({path:`${out}/node-modal-375.png`});
     assert.deepEqual(errors,[]);
     console.log('topology canvas check passed');
