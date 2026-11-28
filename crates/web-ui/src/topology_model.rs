@@ -77,7 +77,7 @@ pub(crate) fn mbps(v: Option<[f64; 2]>) -> String {
         .unwrap_or("—".into())
 }
 
-fn trim(v: f64) -> String {
+pub(crate) fn trim(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{v:.0}")
     } else {

@@ -1,0 +1,175 @@
+//! The subscriber table side panel (UX Phase 4A): opens from a Service card or the canvas search.
+use crate::subscriber_table_model::{TableQuery, cells};
+use crate::topology_canvas::icon;
+use crate::topology_canvas_model::tier_name;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_contract::Principal;
+use web_contract::topology::{Page, PageQuery, SubscriberRow};
+
+/// The panel title: the service, the search text, or the fallback node.
+fn title(q: &TableQuery) -> String {
+    match (&q.kind, &q.state) {
+        (Some(k), _) => format!(
+            "Subscribers · {}",
+            tier_name(&format!("tier:{k}")).unwrap_or(k.as_str())
+        ),
+        (None, Some(s)) if s == "fallback" => "Subscribers · fallback node".into(),
+        _ if !q.q.is_empty() => format!("Subscribers · \"{}\"", q.q),
+        _ => "Subscribers".into(),
+    }
+}
+
+#[component]
+pub(crate) fn SubscriberTable(
+    session: RwSignal<Option<Principal>>,
+    query: RwSignal<Option<TableQuery>>,
+    picked: RwSignal<Option<SubscriberRow>>,
+    node_name: Callback<String, Option<String>>,
+    router_name: Callback<String, Option<String>>,
+) -> impl IntoView {
+    let rows = RwSignal::new(Vec::<SubscriberRow>::new());
+    let total = RwSignal::new(None::<u64>);
+    let next = RwSignal::new(None::<String>);
+    let error = RwSignal::new(String::new());
+    let notice = RwSignal::new(String::new());
+    let filter = RwSignal::new(String::new());
+    // Only the answer to the last first-page request counts.
+    let version = StoredValue::new(0u32);
+    let opener = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let field = NodeRef::<leptos::html::Input>::new();
+    let restart = RwSignal::new(0u32);
+    let fetch = move |cursor: Option<String>| {
+        let Some(q) = query.get_untracked() else {
+            return;
+        };
+        if cursor.is_none() {
+            version.update_value(|v| *v += 1);
+        }
+        let mine = version.get_value();
+        let text = filter.get_untracked();
+        let pq = PageQuery {
+            kind: q.kind,
+            state: q.state,
+            q: (!text.is_empty()).then_some(text),
+            cursor: cursor.clone(),
+            ..Default::default()
+        };
+        let url = crate::topology_model::page_url("/api/v1/topology/subscribers", &pq);
+        leptos::task::spawn_local(async move {
+            let reply = crate::topology::get::<Page<SubscriberRow>>(session, &url).await;
+            if version.try_get_value() != Some(mine) {
+                return;
+            }
+            match reply {
+                Ok(p) => {
+                    error.set(String::new());
+                    total.set(Some(p.total));
+                    next.set(p.next_cursor);
+                    if cursor.is_some() {
+                        rows.update(|r| r.extend(p.items));
+                    } else {
+                        rows.set(p.items);
+                    }
+                }
+                // The snapshot changed under a later page: load the first page again.
+                Err(e) if cursor.is_some() && e == crate::topology::VIEW_CHANGED => {
+                    notice.set(e.into());
+                    restart.update(|n| *n += 1);
+                }
+                Err(e) => error.set(e.into()),
+            }
+        });
+    };
+    // A new query opens the panel and loads its first page.
+    Effect::new(move |was_open: Option<bool>| {
+        let q = query.get();
+        let open = q.is_some();
+        if let Some(q) = q {
+            if was_open != Some(true) {
+                opener.set_value(document().active_element().and_then(|e| e.dyn_into().ok()));
+            }
+            filter.set(q.q.clone());
+            notice.set(String::new());
+            rows.set(Vec::new());
+            total.set(None);
+            fetch(None);
+            request_animation_frame(move || {
+                if let Some(f) = field.get_untracked() {
+                    let _ = f.focus();
+                }
+            });
+        }
+        open
+    });
+    Effect::new(move |_| {
+        if restart.get() > 0 {
+            rows.set(Vec::new());
+            fetch(None);
+        }
+    });
+    let close = move || {
+        query.set(None);
+        picked.set(None);
+        if let Some(e) = opener.get_value().filter(|e| e.is_connected()) {
+            let _ = e.focus();
+        }
+        opener.set_value(None);
+    };
+    let names = move |r: &SubscriberRow| {
+        cells(r, &|id| node_name.run(id.to_string()), &|id| {
+            router_name.run(id.to_string())
+        })
+    };
+    view! {
+      <Show when=move||query.with(Option::is_some)>
+        <section class="subscriber-side" role="region"
+          aria-label=move||query.with(|q|q.as_ref().map(title).unwrap_or_default())
+          on:keydown=move|ev:web_sys::KeyboardEvent|if ev.key()=="Escape"{ev.stop_propagation();close();}>
+          <header>
+            <h2>{move||query.with(|q|q.as_ref().map(title).unwrap_or_default())}</h2>
+            <button type="button" class="canvas-tool" aria-label="Close subscribers" title="Close subscribers"
+              on:click=move|_|close()>{icon("m6 6 12 12M18 6 6 18")}</button>
+          </header>
+          <input node_ref=field type="search" aria-label="Filter subscribers" placeholder="Name, IP, or MAC"
+            prop:value=move||filter.get()
+            on:input=move|ev|{filter.set(event_target_value(&ev));notice.set(String::new());fetch(None);}/>
+          <p class="subscriber-count" aria-live="polite">{move||total.get().map(|t|format!("{t} subscriber{}",if t==1{""}else{"s"}))}</p>
+          <p class="canvas-notice" hidden=move||notice.with(String::is_empty)>{move||notice.get()}</p>
+          <p class="notice" role="alert" hidden=move||error.with(String::is_empty)>{move||error.get()}</p>
+          <p class="subscriber-empty" hidden=move||total.get()!=Some(0)>{move||{
+            let t=filter.get();
+            if t.is_empty(){"No subscribers for this service.".to_string()}else{format!("No subscriber matches \"{t}\".")}
+          }}</p>
+          <div class="subscriber-scroll" hidden=move||rows.with(Vec::is_empty)>
+            <table class="subscriber-table">
+              <thead><tr>
+                <th scope="col">"Name"</th><th scope="col">"IP address"</th><th scope="col">"Profile"</th>
+                <th scope="col">"Distro"</th><th scope="col">"WAN"</th><th scope="col">"Speed"</th>
+                <th scope="col">"Live"</th><th scope="col">"State"</th><th scope="col">"Schedule"</th>
+              </tr></thead>
+              <tbody>
+                <For each=move||rows.get() key=|r|r.id.clone() children=move|r|{
+                  // The names follow the node and router lists, which can load after the rows.
+                  let c=Memo::new({let r=r.clone();move|_|names(&r)});
+                  let name=r.name.clone();
+                  let id=StoredValue::new(r.id.clone());
+                  let current=move||picked.with(|p|p.as_ref().is_some_and(|p|id.with_value(|id|p.id==*id)));
+                  let cell=move|f:fn(&crate::subscriber_table_model::Cells)->String|move||c.with(f);
+                  view!{<tr class:picked=current>
+                    <th scope="row"><button type="button" class="quiet" aria-label=format!("Select {name}")
+                      aria-pressed=move||current().to_string() on:click=move|_|picked.set(Some(r.clone()))>{name.clone()}</button></th>
+                    <td>{cell(|c|c.ip.clone())}</td><td>{cell(|c|c.profile.clone())}</td><td>{cell(|c|c.distro.clone())}</td>
+                    <td>{cell(|c|c.wan.clone())}</td><td>{cell(|c|c.speed.clone())}</td><td>{cell(|c|c.live.clone())}</td>
+                    <td>{cell(|c|c.state.clone())}</td><td>{cell(|c|c.schedule.clone())}</td>
+                  </tr>}
+                }/>
+              </tbody>
+            </table>
+          </div>
+          <button type="button" class="quiet" hidden=move||next.with(Option::is_none)
+            on:click=move|_|fetch(next.get_untracked())>"Load more"</button>
+        </section>
+      </Show>
+    }
+}

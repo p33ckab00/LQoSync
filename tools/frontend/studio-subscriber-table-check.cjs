@@ -1,0 +1,79 @@
+// Synthetic loopback fixture only. No production account, router, or shaping write.
+// Checks the subscriber table (UX Phase 4A): Open subscribers on a Service card, the canvas
+// search, the cells, the filter, stale live rates, an expired cursor, and narrow screens.
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,args:['--no-sandbox']});
+  const out=process.env.ROUTERS_EVIDENCE_DIR||'/tmp/lqosync-subscriber-table';fs.mkdirSync(out,{recursive:true});
+  try{
+    const page=await browser.newPage({viewport:{width:1440,height:1000},colorScheme:'light'});
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto('http://127.0.0.1:19581');
+    await page.getByLabel('Username',{exact:true}).fill('browser-test');
+    await page.getByLabel('Password',{exact:true}).fill(process.env.BROWSER_TEST_PASSWORD);
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Topology',exact:true}).click();
+    const canvas=page.getByRole('region',{name:/^Topology canvas\./});
+    const tier=canvas.locator('.sankey-card[data-node-id="tier:ppp"]');await tier.waitFor();
+    // A Service card opens the table of its subscribers.
+    await tier.focus();await page.keyboard.press('Enter');
+    const details=page.getByRole('dialog',{name:'PPPoE details'});await details.waitFor();
+    await details.getByRole('button',{name:'Open subscribers',exact:true}).click();
+    const panel=page.getByRole('region',{name:'Subscribers · PPPoE'});await panel.waitFor();
+    const rows=panel.locator('tbody tr');await rows.nth(2).waitFor();
+    assert.equal(await rows.count(),3,'three PPPoE subscribers');
+    assert.equal(await panel.getByLabel('Filter subscribers',{exact:true}).evaluate(e=>e===document.activeElement),true,'the filter has the focus');
+    assert.deepEqual(await panel.locator('thead th').allInnerTexts(),['Name','IP address','Profile','Distro','WAN','Speed','Live','State','Schedule']);
+    const cells=async name=>(await rows.filter({has:page.getByRole('button',{name:`Select ${name}`,exact:true})}).locator('th,td').allInnerTexts()).map(t=>t.trim());
+    const a02=await cells('account-02');
+    assert.deepEqual([a02[0],a02[1],a02[2],a02[3],a02[4],a02[5],a02[7],a02[8]],['account-02','192.0.2.12','PPPoE access','Access-01','WAN North','100 / 50 Mbps','Online','—']);
+    assert.match(a02[6],/^\d+(\.\d)? Mbps$/,'a live rate from LibreQoS');
+    const a04=await cells('account-04');
+    assert.deepEqual([a04[1],a04[2],a04[4],a04[6],a04[7]],['—','—','—','—','Offline'],'an offline subscriber has no address, path, or live rate');
+    await page.screenshot({path:`${out}/subscriber-table-ppp.png`});
+    // The filter finds a name; no match says so.
+    const filter=panel.getByLabel('Filter subscribers',{exact:true});
+    await filter.fill('account-03');await panel.getByText('1 subscriber',{exact:true}).waitFor();
+    assert.equal(await rows.count(),1);
+    await filter.fill('nomatch');await panel.getByText('No subscriber matches "nomatch".',{exact:true}).waitFor();
+    assert.equal(await panel.locator('.subscriber-scroll').isVisible(),false,'no empty table');
+    // Escape closes the panel; the focus returns to the opener.
+    await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+    // The canvas search finds a subscriber by IP address, over all services.
+    const find=page.getByLabel('Find subscriber',{exact:true});
+    await find.fill('192.0.2.16');await find.press('Enter');
+    const found=page.getByRole('region',{name:'Subscribers · "192.0.2.16"'});await found.waitFor();
+    await found.getByRole('button',{name:'Select client-06',exact:true}).waitFor();
+    assert.equal(await found.locator('tbody tr').count(),1);
+    await page.keyboard.press('Escape');await found.waitFor({state:'hidden'});
+    assert.equal(await find.evaluate(e=>e===document.activeElement),true,'Escape returns the focus to the search');
+    // A stale LibreQoS sample: the Live cells show "—", never 0 Mbps.
+    await page.route('**/api/v1/topology/subscribers*',async r=>{const res=await r.fetch();const j=await res.json();for(const x of j.items)x.live_bps=null;await r.fulfill({response:res,json:j});});
+    await find.press('Enter');await found.waitFor();await found.locator('tbody tr').first().waitFor();
+    assert.deepEqual((await found.locator('tbody tr td:nth-child(7)').allInnerTexts()).map(t=>t.trim()),['—']);
+    await page.keyboard.press('Escape');await page.unroute('**/api/v1/topology/subscribers*');
+    // An expired cursor: the list loads again from its first page and says so.
+    await page.route('**/api/v1/topology/subscribers*',async r=>{
+      const url=new URL(r.request().url());
+      if(url.searchParams.has('cursor')){await r.fulfill({status:409,body:''});return;}
+      const res=await r.fetch();const j=await res.json();j.next_cursor='s~0~1';await r.fulfill({response:res,json:j});
+    });
+    await tier.focus();await page.keyboard.press('Enter');await details.getByRole('button',{name:'Open subscribers',exact:true}).click();
+    await panel.waitFor();await panel.getByRole('button',{name:'Load more',exact:true}).click();
+    await panel.getByText('The view changed. The list loads again from its first page.',{exact:true}).waitFor();
+    await rows.nth(2).waitFor();
+    await page.unroute('**/api/v1/topology/subscribers*');
+    // Narrow screens: no sideways page scroll with the panel open.
+    for(const width of [1440,768,390]){
+      await page.setViewportSize({width,height:900});
+      assert.ok(await page.evaluate(w=>document.scrollingElement.scrollWidth<=w,width),`no sideways scroll at ${width} px`);
+      const box=await panel.boundingBox();assert.ok(box.x>=0&&box.x+box.width<=width+1,`the panel fits ${width} px`);
+      await page.screenshot({path:`${out}/subscriber-table-${width}.png`});
+    }
+    await page.setViewportSize({width:1440,height:1000});
+    assert.deepEqual(errors,[]);
+    console.log('subscriber table check passed');
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1);});

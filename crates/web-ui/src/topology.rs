@@ -11,6 +11,9 @@ pub(crate) fn now() -> u64 {
     (js_sys::Date::now() / 1000.0) as u64
 }
 
+/// The answer to an expired page cursor: the snapshot or the filter changed.
+pub(crate) const VIEW_CHANGED: &str = "The view changed. The list loads again from its first page.";
+
 /// One GET of a topology route. The error is a sentence for the page.
 pub(crate) async fn get<T: serde::de::DeserializeOwned>(
     session: RwSignal<Option<Principal>>,
@@ -26,9 +29,7 @@ pub(crate) async fn get<T: serde::de::DeserializeOwned>(
             session.set(None);
             Err("Your session ended. Sign in again.")
         }
-        Ok(r) if r.status() == 409 => {
-            Err("The view changed. The list loads again from its first page.")
-        }
+        Ok(r) if r.status() == 409 => Err(VIEW_CHANGED),
         Ok(r) if r.status() == 404 => Err("This subscriber is not in the current view."),
         Ok(r) if r.status() == 503 => Err(
             "The topology view is not available yet. The service writes it at the end of each cycle.",

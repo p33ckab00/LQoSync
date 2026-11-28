@@ -268,6 +268,10 @@ pub(crate) fn Canvas(
     let direction = RwSignal::new(Direction::LeftRight);
     // The popover of the selected card or stream. Non-modal: focus stays on the canvas.
     let popover = RwSignal::new(false);
+    // The subscriber table (UX Phase 4A): its query (`None`: closed) and the selected row.
+    let table_query = RwSignal::new(None::<crate::subscriber_table_model::TableQuery>);
+    let picked = RwSignal::new(None::<web_contract::topology::SubscriberRow>);
+    let find = RwSignal::new(String::new());
     // Escape closes the popover wherever the focus is. The focus does not move.
     // Escape inside the popover returns the focus to the selected card.
     let escape = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -1182,6 +1186,10 @@ pub(crate) fn Canvas(
               view!{<li><span class="sankey-swatch" data-tone=tone></span>{format!("{}: {}{live}",wan_name(w.as_deref()),value_text(Some(v),input.metric))}</li>}
             }).collect_view()}</ul>
             {(!tier).then(||view!{<button type="button" class="quiet" on:click=move|_|{popover.set(false);open(Panel::Node);}>"Open full settings"</button>})}
+            {id.strip_prefix("tier:").map(str::to_string).map(|kind|view!{<button type="button" class="quiet" on:click=move|_|{
+              popover.set(false);
+              table_query.set(Some(crate::subscriber_table_model::TableQuery{kind:Some(kind.clone()),..Default::default()}));
+            }>"Open subscribers"</button>})}
           </div>
         }.into_any())
     };
@@ -1795,6 +1803,14 @@ pub(crate) fn Canvas(
           format!("--studio-left:{x}px;--studio-top:{y}px;--studio-width:{w}px;--studio-height:{h}px")
         }>
         <div class="sankey-toolbar">
+          <input type="search" class="canvas-find" aria-label="Find subscriber" placeholder="Name, IP, or MAC"
+            prop:value=move||find.get() on:input=move|ev|find.set(event_target_value(&ev))
+            on:keydown=move|ev:web_sys::KeyboardEvent|{
+              let q=find.get_untracked().trim().to_string();
+              if ev.key()=="Enter" && !q.is_empty() {
+                table_query.set(Some(crate::subscriber_table_model::TableQuery{q,..Default::default()}));
+              }
+            }/>
           <div class="sankey-chips studio-status" role="group" aria-label="Topology state"
             on:keydown=move|ev|{
               if ev.key()=="Escape" && status_open.get_untracked() {
@@ -2170,6 +2186,9 @@ pub(crate) fn Canvas(
             <button type="button" class="quiet" aria-label="Fit view" title="Fit view" on:click=move|_|fit_view()>{icon(ICON_FIT)}</button>
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
+        <crate::subscriber_table::SubscriberTable session query=table_query picked
+          node_name=Callback::new(move|id:String|nodes.with(|ns|ns.iter().find(|n|n.id==id).map(|n|n.name.clone())))
+          router_name=Callback::new(move|id:String|router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))))/>
         <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>
           <button type="button" class="canvas-add-fab" title="Add router" disabled=move||router_busy.get()
             on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>

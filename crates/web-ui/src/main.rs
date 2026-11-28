@@ -62,6 +62,10 @@ mod routers_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sankey;
 #[cfg(target_arch = "wasm32")]
+mod subscriber_table;
+#[cfg(any(target_arch = "wasm32", test))]
+mod subscriber_table_model;
+#[cfg(target_arch = "wasm32")]
 mod subscriber_views;
 #[cfg(target_arch = "wasm32")]
 mod topology;
