@@ -1885,6 +1885,21 @@ pub(crate) fn Canvas(
                 <li title=move||live_chip(live.get().as_ref(),now()).2>
                   {move||format!("Live traffic: {}",live_chip(live.get().as_ref(),now()).0)}</li>
               </ul>
+              {move||{
+                let list=data.with(|d|d.as_ref().map(exceptions).unwrap_or_default());
+                (!list.is_empty()).then(||view!{
+                  <p class="studio-status-head">"Needs attention"</p>
+                  <ul aria-label="Needs attention">{list.into_iter().map(|e|match e{
+                    Exception::WanDown(names)=>view!{<li>{format!("WAN down: {}",names.join(", "))}</li>}.into_any(),
+                    Exception::ReadFailed(names)=>view!{<li>{format!("Router read failed: {}",names.join(", "))}</li>}.into_any(),
+                    Exception::Fallback(n)=>view!{<li>{format!("{n} subscriber{} in the fallback node",if n==1{""}else{"s"})}
+                      " "<button type="button" class="quiet" on:click=move|_|{
+                        status_open.set(false);
+                        table_query.set(Some(crate::subscriber_table_model::TableQuery{state:Some("fallback".into()),..Default::default()}));
+                      }>"Show"</button></li>}.into_any(),
+                  }).collect_view()}</ul>
+                })
+              }}
               <p class="studio-status-head" hidden=move||recent().is_empty()>"Recent changes"</p>
               <ul>{move||recent().into_iter().map(|h|view!{<li>{h}</li>}).collect_view()}</ul>
             </div>

@@ -592,6 +592,9 @@ pub struct TopologySummary {
     pub conflicts_total: u64,
     pub subscribers_total: u64,
     pub subscribers_active: u64,
+    /// Subscribers in the fallback node: no source knows them.
+    #[serde(default)]
+    pub subscribers_fallback: u64,
     pub ppp_total: u64,
     pub dhcp_total: u64,
     #[serde(default)]

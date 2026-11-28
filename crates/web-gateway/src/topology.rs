@@ -121,6 +121,11 @@ fn summary(v: &TopologyView) -> TopologySummary {
         conflicts_total: v.conflicts.len() as u64,
         subscribers_total: v.subscribers.len() as u64,
         subscribers_active: v.subscribers.iter().filter(|s| s.active.is_some()).count() as u64,
+        subscribers_fallback: v
+            .subscribers
+            .iter()
+            .filter(|s| s.active.as_ref().is_some_and(|a| a.fallback))
+            .count() as u64,
         ppp_total: count("ppp"),
         dhcp_total: count("dhcp"),
         speed: v.speed.clone(),
@@ -610,6 +615,16 @@ mod subscriber_row_tests {
             live(&t).iter().all(Option::is_none),
             "an old sample is stale"
         );
+    }
+
+    #[test]
+    fn summary_counts_fallback_subscribers() {
+        let mut v = view();
+        assert_eq!(summary(&v).subscribers_fallback, 0);
+        for i in [0, 3] {
+            v.subscribers[i].active.as_mut().unwrap().fallback = true;
+        }
+        assert_eq!(summary(&v).subscribers_fallback, 2);
     }
 
     #[test]

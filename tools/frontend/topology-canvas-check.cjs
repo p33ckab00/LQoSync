@@ -108,6 +108,22 @@ const fs=require('node:fs');
     // A flow card at the minimum height (112 px) shows no content past its border.
     for(const over of await canvas.locator('.sankey-flow-card').evaluateAll(cs=>cs.map(c=>{const h=c.style.height;c.style.height='112px';const o=c.scrollHeight-c.clientHeight;c.style.height=h;return o;})))
       assert.ok(over<=0,`a short flow card overflows by ${over} px`);
+    // Needs attention: no group on a clean fixture; read failures and fallback subscribers show.
+    const statusChip0=page.locator('.sankey-chips .studio-status-chip');
+    await statusChip0.click();
+    assert.equal(await page.getByRole('list',{name:'Needs attention'}).count(),0,'no exception group on a clean view');
+    await statusChip0.click();
+    await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const d=await res.json();
+      for(const c of d.collection)if(c.name==='Access-01')c.state='unreachable';d.subscribers_fallback=2;await r.fulfill({response:res,json:d});});
+    await page.getByRole('button',{name:'Reload view',exact:true}).click();
+    await statusChip0.click();
+    const attention=page.getByRole('list',{name:'Needs attention'});await attention.waitFor();
+    await attention.getByText('Router read failed: Access-01',{exact:true}).waitFor();
+    await attention.getByText(/^2 subscribers in the fallback node/).waitFor();
+    await attention.getByRole('button',{name:'Show',exact:true}).click();
+    const fallbackTable=page.getByRole('region',{name:'Subscribers · fallback node'});await fallbackTable.waitFor();
+    await fallbackTable.getByRole('button',{name:'Close subscribers',exact:true}).click();await fallbackTable.waitFor({state:'hidden'});
+    await page.unroute('**/api/v1/topology');await page.getByRole('button',{name:'Reload view',exact:true}).click();
     // Toolbar: text tabs, one status chip with its details, and the WAN legend.
     assert.match(await page.getByRole('navigation',{name:'Topology views'}).innerText(),/Sankey[\s\S]*Assignments[\s\S]*Policies[\s\S]*Changes/,'the tabs show their text');
     const chips=page.locator('.sankey-chips');

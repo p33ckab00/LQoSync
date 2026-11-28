@@ -633,6 +633,48 @@ pub(crate) fn age_text(seconds: u64) -> String {
     }
 }
 
+/// One group of exceptions in the status details (UX Phase 4A).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Exception {
+    /// WAN names with the health state `unavailable`.
+    WanDown(Vec<String>),
+    /// Routers whose last read failed or did not reach them.
+    ReadFailed(Vec<String>),
+    /// Subscribers in the fallback node.
+    Fallback(u64),
+}
+
+pub(crate) fn exceptions(s: &web_contract::topology::TopologySummary) -> Vec<Exception> {
+    let down: Vec<String> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "wan")
+        .filter(|n| {
+            n.wan_health
+                .as_ref()
+                .is_some_and(|h| h.state == "unavailable")
+        })
+        .map(|n| n.name.clone())
+        .collect();
+    let failed: Vec<String> = s
+        .collection
+        .iter()
+        .filter(|r| matches!(r.state.as_str(), "failed" | "unreachable"))
+        .map(|r| r.name.clone())
+        .collect();
+    let mut out = Vec::new();
+    if !down.is_empty() {
+        out.push(Exception::WanDown(down));
+    }
+    if !failed.is_empty() {
+        out.push(Exception::ReadFailed(failed));
+    }
+    if s.subscribers_fallback > 0 {
+        out.push(Exception::Fallback(s.subscribers_fallback));
+    }
+    out
+}
+
 pub(crate) fn status_parts(
     s: &web_contract::topology::TopologySummary,
     config: ConfigState,
@@ -1355,6 +1397,36 @@ mod tests {
         assert_eq!(
             CanvasEditor::Group("r1".into(), ppp, "g".into()).node_id(),
             None
+        );
+    }
+
+    #[test]
+    fn exceptions_group_wan_down_read_failures_and_fallback() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        assert!(
+            exceptions(&s).is_empty(),
+            "a clean summary has no exception"
+        );
+        let wan: web_contract::topology::Node = serde_json::from_value(serde_json::json!({
+            "id": "wan-1", "name": "WAN North", "parent": null, "kind": "wan", "source_id": null,
+            "capacity": {"mode": "automatic"}, "alias": false, "calculated_mbps": null,
+            "exported_mbps": null, "members": null, "card_id": "",
+            "wan_health": {"state": "unavailable", "quality_percent": null}}))
+        .unwrap();
+        s.nodes.push(wan);
+        s.collection.push(
+            serde_json::from_value(serde_json::json!({"router_id": "r1",
+            "name": "Access-01", "state": "unreachable", "observed_at": 1, "sources": []}))
+            .unwrap(),
+        );
+        s.subscribers_fallback = 3;
+        assert_eq!(
+            exceptions(&s),
+            vec![
+                Exception::WanDown(vec!["WAN North".into()]),
+                Exception::ReadFailed(vec!["Access-01".into()]),
+                Exception::Fallback(3),
+            ]
         );
     }
 
