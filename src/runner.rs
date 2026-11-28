@@ -3021,17 +3021,57 @@ where
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let (current, _, next) = self
+        let (current, _, mut next) = self
             .rebalanced(now)
             .ok_or_else(|| rule("refresh the observations first".into()))?;
         let count = crate::topology_manager::routing_balance::moves(&current, &next);
         if apply {
+            let down = self.down_wans(now);
+            crate::topology_manager::routing_balance::explain(
+                &current,
+                &mut next,
+                &self.routing_pins(),
+                &down,
+                true,
+                now,
+            );
             next.save(&Path::new(&self.cfg.runtime.state_dir).join("topology-manager"))?;
             self.routing = Some(next);
             self.reconcile_requested = true;
             self.publish_web_view(now);
         }
         Ok(serde_json::json!({"revision": expected_revision, "moves": count}))
+    }
+
+    /// Subscriber to pinned WAN node, from the registry policies.
+    fn routing_pins(&mut self) -> std::collections::BTreeMap<String, String> {
+        self.api_document()
+            .ok()
+            .flatten()
+            .map(|d| {
+                d.subscribers
+                    .iter()
+                    .filter_map(|s| Some((s.id.clone(), s.policy.pin.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The WAN nodes that the WAN monitor does not allow now.
+    fn down_wans(&mut self, now: u64) -> std::collections::BTreeSet<String> {
+        let Some(catalog) = self.api_document().ok().flatten().and_then(|d| d.catalog) else {
+            return Default::default();
+        };
+        let wan = self
+            .wan_monitor
+            .as_ref()
+            .map(|m| m.snapshot(now))
+            .unwrap_or_default();
+        crate::topology_manager::routing_balance::candidates(&catalog, &wan)
+            .into_iter()
+            .filter(|w| !w.up)
+            .map(|w| w.node_id)
+            .collect()
     }
 
     /// For the cached preview: the current routing state, the balance that the writer would
@@ -3086,13 +3126,19 @@ where
             .as_ref()
             .map(|m| m.snapshot(now))
             .unwrap_or_default();
+        let pins = self.routing_pins();
+        let wans = candidates(catalog, &wan);
+        let down = wans
+            .iter()
+            .filter(|w| !w.up)
+            .map(|w| w.node_id.clone())
+            .collect();
         let previous = self.routing.get_or_insert_with(|| RoutingState::load(&dir));
-        let mut next = balance(
-            &demands(placed, catalog),
-            &candidates(catalog, &wan),
-            previous,
-        );
+        let mut next = balance(&demands(placed, catalog), &wans, previous);
         carry_absent(&mut next, previous, registered);
+        crate::topology_manager::routing_balance::explain(
+            previous, &mut next, &pins, &down, false, now,
+        );
         if &next != previous {
             if let Err(e) = next.save(&dir) {
                 eprintln!("warning: cannot write the routing balance: {e:#}");

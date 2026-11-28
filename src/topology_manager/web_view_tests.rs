@@ -970,6 +970,7 @@ fn leaf_labels_are_bounded() {
     let subs: Vec<(&str, &str)> = ids.iter().map(|i| (i.as_str(), "group1")).collect();
     let p = sized_preview(&[("group1", 60)], &subs);
     let routing = crate::topology_manager::routing_balance::RoutingState {
+        reasons: Default::default(),
         assigned: ids
             .iter()
             .map(|i| (i.clone(), "wan1".to_string()))
@@ -1006,6 +1007,7 @@ fn an_unlinked_card_gets_counts_for_each_wan() {
         ],
     );
     let routing = crate::topology_manager::routing_balance::RoutingState {
+        reasons: Default::default(),
         assigned: [("a", "wan1"), ("b", "wan2"), ("c", "wan1"), ("e", "wan2")]
             .into_iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -1061,6 +1063,7 @@ fn view_gives_each_active_subscriber_its_routing_wan() {
         &[("sub-1", "group1"), ("sub-2", "group1")],
     );
     let routing = crate::topology_manager::routing_balance::RoutingState {
+        reasons: Default::default(),
         assigned: [("sub-1".to_string(), "wan2".to_string())].into(),
     };
     let wan = |v: &TopologyView, id: &str| {

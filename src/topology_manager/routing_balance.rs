@@ -12,6 +12,88 @@ pub const FILE: &str = "routing-balance.json";
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoutingState {
     pub assigned: BTreeMap<String, String>,
+    /// Why each subscriber is on its WAN (UX Phase 4B). An older file has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, WanReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonKind {
+    /// A new subscriber, or no previous WAN.
+    Allocation,
+    /// The subscriber is pinned to this WAN.
+    Pin,
+    /// The previous WAN is down.
+    Failover,
+    /// Back to the WAN that the last failover left.
+    Failback,
+    /// Moved by the routing rebalance.
+    Rebalance,
+    /// Moved because its placement changed.
+    Placement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WanReason {
+    pub kind: ReasonKind,
+    /// The previous WAN node. Absent for an allocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Unix seconds of the change.
+    pub at: u64,
+}
+
+/// Set `next.reasons` from `previous`: a kept WAN keeps its reason and time; a change gets a
+/// new reason at `now`. `pins`: subscriber to pinned WAN node. `down`: WAN nodes that are not
+/// up. `rebalance`: the routing rebalance made `next`. A subscriber without a WAN has no reason.
+pub fn explain(
+    previous: &RoutingState,
+    next: &mut RoutingState,
+    pins: &BTreeMap<String, String>,
+    down: &std::collections::BTreeSet<String>,
+    rebalance: bool,
+    now: u64,
+) {
+    let mut reasons = BTreeMap::new();
+    for (id, wan) in &next.assigned {
+        let before = previous.assigned.get(id);
+        let kept = previous.reasons.get(id);
+        let reason = match before {
+            Some(old) if old == wan => kept.cloned().unwrap_or(WanReason {
+                kind: ReasonKind::Allocation,
+                from: None,
+                at: now,
+            }),
+            None => WanReason {
+                kind: ReasonKind::Allocation,
+                from: None,
+                at: now,
+            },
+            Some(old) => {
+                let kind = if pins.get(id) == Some(wan) {
+                    ReasonKind::Pin
+                } else if kept
+                    .is_some_and(|r| r.kind == ReasonKind::Failover && r.from.as_ref() == Some(wan))
+                {
+                    ReasonKind::Failback
+                } else if down.contains(old) {
+                    ReasonKind::Failover
+                } else if rebalance {
+                    ReasonKind::Rebalance
+                } else {
+                    ReasonKind::Placement
+                };
+                WanReason {
+                    kind,
+                    from: Some(old.clone()),
+                    at: now,
+                }
+            }
+        };
+        reasons.insert(id.clone(), reason);
+    }
+    next.reasons = reasons;
 }
 
 impl RoutingState {
@@ -273,6 +355,7 @@ mod tests {
 
     fn prev(pairs: &[(&str, &str)]) -> RoutingState {
         RoutingState {
+            reasons: BTreeMap::new(),
             assigned: pairs
                 .iter()
                 .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -404,5 +487,155 @@ mod tests {
         assert_eq!(RoutingState::load(dir.path()), s);
         std::fs::write(dir.path().join(FILE), b"not json").unwrap();
         assert_eq!(RoutingState::load(dir.path()), RoutingState::default());
+    }
+
+    // --- WAN reasons (UX Phase 4B) ---
+
+    fn pins(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    fn down(ids: &[&str]) -> std::collections::BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn reason(s: &RoutingState, id: &str) -> (ReasonKind, Option<String>, u64) {
+        let r = &s.reasons[id];
+        (r.kind, r.from.clone(), r.at)
+    }
+
+    fn with_reason(
+        mut s: RoutingState,
+        id: &str,
+        kind: ReasonKind,
+        from: Option<&str>,
+        at: u64,
+    ) -> RoutingState {
+        s.reasons.insert(
+            id.into(),
+            WanReason {
+                kind,
+                from: from.map(Into::into),
+                at,
+            },
+        );
+        s
+    }
+
+    #[test]
+    fn a_new_subscriber_is_an_allocation() {
+        let mut next = prev(&[("s0", "w1")]);
+        explain(
+            &RoutingState::default(),
+            &mut next,
+            &pins(&[]),
+            &down(&[]),
+            false,
+            100,
+        );
+        assert_eq!(reason(&next, "s0"), (ReasonKind::Allocation, None, 100));
+    }
+
+    #[test]
+    fn a_kept_wan_keeps_its_reason_and_time() {
+        let before = with_reason(
+            prev(&[("s0", "w2")]),
+            "s0",
+            ReasonKind::Failover,
+            Some("w1"),
+            50,
+        );
+        let mut next = prev(&[("s0", "w2")]);
+        explain(&before, &mut next, &pins(&[]), &down(&[]), false, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Failover, Some("w1".into()), 50)
+        );
+    }
+
+    #[test]
+    fn a_move_off_a_down_wan_is_a_failover() {
+        let before = prev(&[("s0", "w1")]);
+        let mut next = prev(&[("s0", "w2")]);
+        explain(&before, &mut next, &pins(&[]), &down(&["w1"]), false, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Failover, Some("w1".into()), 100)
+        );
+    }
+
+    #[test]
+    fn the_way_back_after_a_failover_is_a_failback() {
+        let before = with_reason(
+            prev(&[("s0", "w2")]),
+            "s0",
+            ReasonKind::Failover,
+            Some("w1"),
+            50,
+        );
+        let mut next = prev(&[("s0", "w1")]);
+        explain(&before, &mut next, &pins(&[]), &down(&[]), false, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Failback, Some("w2".into()), 100)
+        );
+    }
+
+    #[test]
+    fn a_pin_wins() {
+        let before = prev(&[("s0", "w1")]);
+        let mut next = prev(&[("s0", "w2")]);
+        explain(
+            &before,
+            &mut next,
+            &pins(&[("s0", "w2")]),
+            &down(&["w1"]),
+            true,
+            100,
+        );
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Pin, Some("w1".into()), 100)
+        );
+    }
+
+    #[test]
+    fn a_rebalance_move() {
+        let before = prev(&[("s0", "w1")]);
+        let mut next = prev(&[("s0", "w2")]);
+        explain(&before, &mut next, &pins(&[]), &down(&[]), true, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Rebalance, Some("w1".into()), 100)
+        );
+    }
+
+    #[test]
+    fn any_other_move_is_placement() {
+        let before = prev(&[("s0", "w1"), ("gone", "w1")]);
+        let mut next = prev(&[("s0", "w2")]);
+        explain(&before, &mut next, &pins(&[]), &down(&[]), false, 100);
+        assert_eq!(
+            reason(&next, "s0"),
+            (ReasonKind::Placement, Some("w1".into()), 100)
+        );
+        assert!(
+            !next.reasons.contains_key("gone"),
+            "no reason without a WAN"
+        );
+    }
+
+    #[test]
+    fn an_old_state_without_reasons_loads() {
+        let old: RoutingState = serde_json::from_str(r#"{"assigned":{"s0":"w1"}}"#).unwrap();
+        assert!(old.reasons.is_empty());
+        let mut next = prev(&[("s0", "w1")]);
+        explain(&old, &mut next, &pins(&[]), &down(&[]), false, 100);
+        assert_eq!(reason(&next, "s0"), (ReasonKind::Allocation, None, 100));
+        let json = serde_json::to_string(&RoutingState::default()).unwrap();
+        assert_eq!(json, r#"{"assigned":{}}"#, "no reasons field when empty");
     }
 }
