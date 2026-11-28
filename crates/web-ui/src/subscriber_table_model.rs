@@ -1,6 +1,6 @@
 //! The text of the subscriber table cells (UX Phase 4A). The service sends the values; this
 //! file only formats them. A missing value shows "—".
-use web_contract::topology::SubscriberRow;
+use web_contract::topology::{SpeedStepView, SubscriberRow, WanReasonView};
 
 /// What the subscriber table shows. `None`: the panel is closed.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -21,6 +21,7 @@ pub(crate) struct Cells {
     pub distro: String,
     pub wan: String,
     pub speed: String,
+    pub speed_source: String,
     pub live: String,
     pub state: String,
     pub schedule: String,
@@ -47,6 +48,77 @@ fn live(bps: Option<[u64; 2]>) -> String {
         Some(m) if m >= 1000.0 => format!("{} Gbps", crate::topology_model::trim(m / 1000.0)),
         Some(m) => format!("{} Mbps", crate::topology_model::trim(m)),
     }
+}
+
+/// The words of a speed step source (UX Phase 4B).
+pub(crate) fn source_words(source: &str) -> &'static str {
+    match source {
+        "account_comment" => "Account comment",
+        "active_comment" => "Active comment",
+        "profile_comment" => "Profile comment",
+        "profile_rate_limit" => "Profile rate limit",
+        "profile_name" => "Profile name",
+        "server_comment" => "Server comment",
+        "settings" => "Settings",
+        "system_fallback" => "System fallback",
+        "local_plan" => "Local plan",
+        "dhcp_override" => "DHCP override",
+        "profile_binding_rate" => "Profile binding rate",
+        "router_rate_limit" => "Router rate limit",
+        "default_plan" => "Default plan",
+        "speed_rules" => "Speed rules",
+        _ => "Other source",
+    }
+}
+
+/// One line of the speed steps: the source, the text it read, the result, and the rate.
+pub(crate) fn step_line(step: &SpeedStepView) -> String {
+    let text = if step.text.is_empty() {
+        String::new()
+    } else {
+        format!(" \"{}\"", step.text)
+    };
+    let result = match step.result.as_str() {
+        "used" => "used",
+        "empty" => "empty",
+        "no_valid_rate" => "no valid rate",
+        "not_read" => "not read",
+        "changed" => "changed",
+        other => other,
+    };
+    let rate = step
+        .mbps
+        .map(|m| format!(" · {}", speed(Some(m))))
+        .unwrap_or_default();
+    format!("{}{text}: {result}{rate}", source_words(&step.source))
+}
+
+/// The WAN line of the card: the WAN, why it is there, and since when. `clock` gives the local
+/// time of a Unix time.
+pub(crate) fn wan_line(
+    wan: &str,
+    reason: Option<&WanReasonView>,
+    node_name: &dyn Fn(&str) -> String,
+    clock: &dyn Fn(u64) -> String,
+) -> String {
+    let Some(r) = reason else {
+        return wan.to_string();
+    };
+    let from = r
+        .from
+        .as_deref()
+        .map(|f| format!(" from {}", node_name(f)))
+        .unwrap_or_default();
+    let why = match r.kind.as_str() {
+        "allocation" => "Allocation".to_string(),
+        "pin" => "Pinned".to_string(),
+        "failover" => format!("Failover{from}"),
+        "failback" => format!("Failback{from}"),
+        "rebalance" => format!("Rebalance{from}"),
+        "placement" => format!("Placement{from}"),
+        other => other.to_string(),
+    };
+    format!("{wan} · {why} · since {}", clock(r.at))
 }
 
 /// The text of an empty table: no match for the filter, or no rows at all.
@@ -86,6 +158,10 @@ pub(crate) fn cells(
             wan
         },
         speed: speed(row.max_mbps),
+        speed_source: row
+            .speed
+            .as_ref()
+            .map_or(NONE.to_string(), |s| source_words(&s.source).to_string()),
         live: live(row.live_bps),
         state: if row.state == "online" {
             "Online"
@@ -147,6 +223,7 @@ pub(crate) fn card_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use web_contract::topology::{SpeedExplain, SpeedStepView, WanReasonView};
 
     fn row() -> SubscriberRow {
         SubscriberRow {
@@ -297,6 +374,135 @@ mod tests {
             empty_text(&fallback, ""),
             "No subscribers in the fallback node."
         );
+    }
+
+    // --- Speed steps and WAN reason (UX Phase 4B) ---
+
+    fn step(source: &str, text: &str, result: &str, mbps: Option<[f64; 2]>) -> SpeedStepView {
+        SpeedStepView {
+            source: source.into(),
+            text: text.into(),
+            result: result.into(),
+            mbps,
+        }
+    }
+
+    #[test]
+    fn step_lines_say_the_source_text_and_result() {
+        assert_eq!(
+            step_line(&step("active_comment", "", "empty", None)),
+            "Active comment: empty"
+        );
+        assert_eq!(
+            step_line(&step("profile_comment", "VIP gold", "no_valid_rate", None)),
+            "Profile comment \"VIP gold\": no valid rate"
+        );
+        assert_eq!(
+            step_line(&step("profile_name", "PPP-50M", "used", Some([50.0, 25.0]))),
+            "Profile name \"PPP-50M\": used · 50 / 25 Mbps"
+        );
+        assert_eq!(
+            step_line(&step("account_comment", "", "not_read", None)),
+            "Account comment: not read"
+        );
+        assert_eq!(
+            step_line(&step("speed_rules", "", "changed", Some([40.0, 20.0]))),
+            "Speed rules: changed · 40 / 20 Mbps"
+        );
+        assert_eq!(
+            step_line(&step("local_plan", "", "used", Some([100.0, 50.0]))),
+            "Local plan: used · 100 / 50 Mbps"
+        );
+    }
+
+    #[test]
+    fn every_source_has_words() {
+        for (source, words) in [
+            ("account_comment", "Account comment"),
+            ("active_comment", "Active comment"),
+            ("profile_comment", "Profile comment"),
+            ("profile_rate_limit", "Profile rate limit"),
+            ("profile_name", "Profile name"),
+            ("server_comment", "Server comment"),
+            ("settings", "Settings"),
+            ("system_fallback", "System fallback"),
+            ("local_plan", "Local plan"),
+            ("dhcp_override", "DHCP override"),
+            ("profile_binding_rate", "Profile binding rate"),
+            ("router_rate_limit", "Router rate limit"),
+            ("default_plan", "Default plan"),
+            ("speed_rules", "Speed rules"),
+            ("something_new", "Other source"),
+        ] {
+            assert_eq!(source_words(source), words);
+        }
+    }
+
+    #[test]
+    fn the_wan_line_says_why_and_since_when() {
+        let name = |id: &str| names(id).unwrap_or_else(|| id.to_string());
+        let clock = |at: u64| {
+            if at == 1 {
+                "10:42".to_string()
+            } else {
+                "Nov 27 10:42".to_string()
+            }
+        };
+        let reason = |kind: &str, from: Option<&str>, at: u64| WanReasonView {
+            kind: kind.into(),
+            from: from.map(Into::into),
+            at,
+        };
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("failover", Some("tm-node-wan-south"), 1)),
+                &name,
+                &clock
+            ),
+            "WAN North · Failover from WAN South · since 10:42"
+        );
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("pin", Some("tm-node-wan-south"), 1)),
+                &name,
+                &clock
+            ),
+            "WAN North · Pinned · since 10:42"
+        );
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("allocation", None, 2)),
+                &name,
+                &clock
+            ),
+            "WAN North · Allocation · since Nov 27 10:42"
+        );
+        assert_eq!(
+            wan_line(
+                "WAN North",
+                Some(&reason("placement", Some("tm-node-wan-south"), 1)),
+                &name,
+                &clock
+            ),
+            "WAN North · Placement from WAN South · since 10:42"
+        );
+        assert_eq!(wan_line("WAN North", None, &name, &clock), "WAN North");
+    }
+
+    #[test]
+    fn the_speed_source_cell() {
+        let r = SubscriberRow {
+            speed: Some(SpeedExplain {
+                source: "profile_name".into(),
+                steps: Vec::new(),
+            }),
+            ..row()
+        };
+        assert_eq!(cells(&r, &names, &names).speed_source, "Profile name");
+        assert_eq!(cells(&row(), &names, &names).speed_source, "—");
     }
 
     #[test]

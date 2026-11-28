@@ -1,5 +1,7 @@
 //! The subscriber table side panel (UX Phase 4A): opens from a Service card or the canvas search.
-use crate::subscriber_table_model::{TableQuery, card_lines, cells, empty_text};
+use crate::subscriber_table_model::{
+    TableQuery, card_lines, cells, empty_text, step_line, wan_line,
+};
 use crate::topology_canvas::icon;
 use crate::topology_canvas_model::tier_name;
 use crate::topology_model::Change;
@@ -7,6 +9,23 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_contract::Principal;
 use web_contract::topology::{Page, PageQuery, SubscriberRow, TopologySummary};
+
+/// The browser local time of a Unix time: "10:42", or "Nov 27 10:42" when it is older than a day.
+fn clock(at: u64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at as f64 * 1000.0));
+    let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
+    if crate::topology::now().saturating_sub(at) < 86_400 {
+        return time;
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{} {} {time}",
+        MONTHS[d.get_month() as usize % 12],
+        d.get_date()
+    )
+}
 
 /// The panel title: the service, the search text, or the fallback node.
 fn title(q: &TableQuery) -> String {
@@ -198,7 +217,7 @@ pub(crate) fn SubscriberTable(
             <table class="subscriber-table">
               <thead><tr>
                 <th scope="col">"Name"</th><th scope="col">"IP address"</th><th scope="col">"Profile"</th>
-                <th scope="col">"Distro"</th><th scope="col">"WAN"</th><th scope="col">"Speed"</th>
+                <th scope="col">"Distro"</th><th scope="col">"WAN"</th><th scope="col">"Speed"</th><th scope="col">"Speed source"</th>
                 <th scope="col">"Live"</th><th scope="col">"State"</th><th scope="col">"Schedule"</th>
               </tr></thead>
               <tbody>
@@ -214,7 +233,7 @@ pub(crate) fn SubscriberTable(
                     <th scope="row"><button type="button" class="quiet" aria-label=format!("Select {name}")
                       aria-pressed=move||current().to_string() on:click=move|_|picked.set(Some(r.clone()))>{name.clone()}</button></th>
                     <td>{cell(|c|c.ip.clone())}</td><td>{cell(|c|c.profile.clone())}</td><td>{cell(|c|c.distro.clone())}</td>
-                    <td>{cell(|c|c.wan.clone())}</td><td>{cell(|c|c.speed.clone())}</td><td>{cell(|c|c.live.clone())}</td>
+                    <td>{cell(|c|c.wan.clone())}</td><td>{cell(|c|c.speed.clone())}</td><td>{cell(|c|c.speed_source.clone())}</td><td>{cell(|c|c.live.clone())}</td>
                     <td>{cell(|c|c.state.clone())}</td><td>{cell(|c|c.schedule.clone())}</td>
                   </tr>}
                 }/>
@@ -237,7 +256,16 @@ pub(crate) fn SubscriberTable(
                 {(r.state!="online").then(||view!{<p class="subscriber-empty">"Offline. No path on the canvas."</p>})}
                 {let online=r.state=="online";move||(online && !traced.get()).then(||view!{
                   <p class="subscriber-empty">"No path on the canvas: its WAN or profile card is not in the Sankey."</p>})}
-                <dl>{lines.into_iter().map(|(k,v)|view!{<div><dt>{k}</dt><dd>{v}</dd></div>}).collect_view()}</dl>
+                <dl>{lines.into_iter().map(|(k,v)|{
+                  // The WAN line adds why the subscriber is on it, and since when.
+                  let v=if k=="WAN"{wan_line(&v,r.wan_reason.as_ref(),&|id|node_name.run(id.to_string()).unwrap_or_else(||id.to_string()),&clock)}else{v};
+                  view!{<div><dt>{k}</dt><dd>{v}</dd></div>}
+                }).collect_view()}</dl>
+                {r.speed.as_ref().map(|s|view!{
+                  <ul class="subscriber-steps" aria-label="Speed steps">
+                    {s.steps.iter().map(|st|view!{<li>{step_line(st)}</li>}).collect_view()}
+                  </ul>
+                })}
                 <div class="form-actions">
                   <button type="button" class="quiet" disabled=locked on:click=move|_|action.set(Some(pin.clone()))>
                     {if r.pin.is_some(){"Change or release pin"}else{"Pin to WAN"}}</button>

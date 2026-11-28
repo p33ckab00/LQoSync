@@ -1357,3 +1357,5 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .subscriber-card dd{margin:0;font-size:13px}
 /* The path of the selected subscriber: one thin line over the dimmed ribbons. */
 .canvas-wires path.sankey-path{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.subscriber-steps{margin:0;padding-inline-start:18px;font-size:13px;color:var(--muted)}
+.subscriber-steps li{margin-block:2px}

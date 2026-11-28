@@ -25,13 +25,13 @@ const fs=require('node:fs');
     const rows=panel.locator('tbody tr');await rows.nth(2).waitFor();
     assert.equal(await rows.count(),3,'three PPPoE subscribers');
     assert.equal(await panel.getByLabel('Filter subscribers',{exact:true}).evaluate(e=>e===document.activeElement),true,'the filter has the focus');
-    assert.deepEqual(await panel.locator('thead th').allInnerTexts(),['Name','IP address','Profile','Distro','WAN','Speed','Live','State','Schedule']);
+    assert.deepEqual(await panel.locator('thead th').allInnerTexts(),['Name','IP address','Profile','Distro','WAN','Speed','Speed source','Live','State','Schedule']);
     const cells=async name=>(await rows.filter({has:page.getByRole('button',{name:`Select ${name}`,exact:true})}).locator('th,td').allInnerTexts()).map(t=>t.trim());
     const a02=await cells('account-02');
-    assert.deepEqual([a02[0],a02[1],a02[2],a02[3],a02[4],a02[5],a02[7],a02[8]],['account-02','192.0.2.12','PPPoE access','Access-01','WAN North','100 / 50 Mbps','Online','—']);
-    assert.match(a02[6],/^\d+(\.\d)? Mbps$/,'a live rate from LibreQoS');
+    assert.deepEqual([a02[0],a02[1],a02[2],a02[3],a02[4],a02[5],a02[6],a02[8],a02[9]],['account-02','192.0.2.12','PPPoE access','Access-01','WAN North','100 / 50 Mbps','Profile name','Online','—']);
+    assert.match(a02[7],/^\d+(\.\d)? Mbps$/,'a live rate from LibreQoS');
     const a04=await cells('account-04');
-    assert.deepEqual([a04[1],a04[2],a04[4],a04[6],a04[7]],['—','—','—','—','Offline'],'an offline subscriber has no address, path, or live rate');
+    assert.deepEqual([a04[1],a04[2],a04[4],a04[6],a04[7],a04[8]],['—','—','—','—','—','Offline'],'an offline subscriber has no address, path, speed source, or live rate');
     await page.screenshot({path:`${out}/subscriber-table-ppp.png`});
     // The filter finds a name; no match says so.
     const filter=panel.getByLabel('Filter subscribers',{exact:true});
@@ -53,7 +53,7 @@ const fs=require('node:fs');
     // A stale LibreQoS sample: the Live cells show "—", never 0 Mbps.
     await page.route('**/api/v1/topology/subscribers*',async r=>{const res=await r.fetch();const j=await res.json();for(const x of j.items)x.live_bps=null;await r.fulfill({response:res,json:j});});
     await find.press('Enter');await found.waitFor();await found.locator('tbody tr').first().waitFor();
-    assert.deepEqual((await found.locator('tbody tr td:nth-child(7)').allInnerTexts()).map(t=>t.trim()),['—']);
+    assert.deepEqual((await found.locator('tbody tr td:nth-child(8)').allInnerTexts()).map(t=>t.trim()),['—']);
     await page.keyboard.press('Escape');await page.unroute('**/api/v1/topology/subscribers*');
     // An expired cursor: the list loads again from its first page and says so.
     await page.route('**/api/v1/topology/subscribers*',async r=>{
@@ -79,8 +79,10 @@ const fs=require('node:fs');
     page.on('request',r=>{if(r.url().endsWith('/api/v1/topology/proposals')&&r.method()==='POST')writes.push(JSON.parse(r.postData()).edit);});
     await panel.getByRole('button',{name:'Select account-03',exact:true}).click();
     const card=page.getByRole('region',{name:'Subscriber account-03'});await card.waitFor();
-    for(const t of ['Download 100 Mbps · Upload 50 Mbps','WAN North','Pinned to WAN South','PPPoE access','Access-01','Access 100'])
+    for(const t of ['Download 100 Mbps · Upload 50 Mbps','Pinned to WAN South','PPPoE access','Access-01','Access 100'])
       await card.getByText(t,{exact:true}).waitFor();
+    // The WAN line says why the subscriber is on it, and since when (UX Phase 4B).
+    await card.getByText(/^WAN North · Failover from WAN South · since \d\d:\d\d$/).waitFor();
     await card.getByRole('button',{name:'Change or release pin',exact:true}).waitFor();
     await card.getByRole('button',{name:'Change plan',exact:true}).waitFor();
     // The Sankey fits above the panel: the path cards stay in view.
@@ -104,9 +106,14 @@ const fs=require('node:fs');
     assert.equal(await path.count(),1,'one path');
     assert.equal(await canvas.locator('path.sankey-ribbon:not(.dim)').count(),0,'every ribbon is dimmed');
     assert.equal((await path.getAttribute('d')).match(/C/g).length,4,'WAN, LibreQoS, distro, profile, and service: four curves');
+    // The speed steps of account-02: each source, the text it read, and the result (UX Phase 4B).
+    const steps2=page.getByRole('region',{name:'Subscriber account-02'}).getByRole('list',{name:'Speed steps'});
+    assert.deepEqual(await steps2.locator('li').allInnerTexts(),['Active comment: empty','Profile comment "VIP gold": no valid rate','Profile name "PPP-100M": used · 100 / 50 Mbps']);
+    await page.getByRole('region',{name:'Subscriber account-02'}).getByText(/^WAN North · Allocation · since \d\d:\d\d$/).waitFor();
     // An offline subscriber has no path.
     await panel.getByRole('button',{name:'Select account-04',exact:true}).click();
     await page.getByRole('region',{name:'Subscriber account-04'}).getByText('Offline. No path on the canvas.',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('region',{name:'Subscriber account-04'}).getByRole('list',{name:'Speed steps'}).count(),0,'no step list without an explanation');
     assert.equal(await path.count(),0,'no path for an offline subscriber');
     // The Service card stays selected: only its own ribbons stay bright.
     assert.ok(await canvas.locator('path.sankey-ribbon:not(.dim)').count()>0,'the path no longer dims every ribbon');
@@ -131,7 +138,7 @@ const fs=require('node:fs');
     moved=true;await filter.fill('account-0');await page.waitForTimeout(1500);
     assert.equal((await cells('account-02'))[4],'WAN South','the row shows its new WAN');
     await panel.getByRole('button',{name:'Select account-02',exact:true}).click();
-    await page.getByRole('region',{name:'Subscriber account-02'}).getByText('WAN South',{exact:true}).waitFor();
+    await page.getByRole('region',{name:'Subscriber account-02'}).getByText(/^WAN South( · |$)/).waitFor();
     // Review fix 2: the panel covers no canvas control.
     const pb=await panel.boundingBox();
     for(const sel of ['.canvas-zoom','.canvas-add-fab','.canvas-appearance','.sankey-minimap','.canvas-setup']){

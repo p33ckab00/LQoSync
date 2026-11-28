@@ -668,6 +668,18 @@ async fn main() -> anyhow::Result<()> {
     // with both PPPoE and DHCP identities, and observation-only rows.
     let ident = |kind: &str, account: &str| serde_json::json!({"router_id":"lq3-00000000000000a1","source_id":format!("access-{kind}"),"kind":kind,"account_ref":account});
     let active = |node: &str, ip: &str, wan: &str| serde_json::json!({"node":node,"ips":[ip],"min_mbps":[50.0,25.0],"max_mbps":[100.0,50.0],"fallback":false,"wan":wan});
+    // UX Phase 4B: speed steps and WAN reasons for three subscribers; account-04 has none.
+    let mut a02 = active("tm-node-ppp-north", "192.0.2.12", "tm-node-wan-north");
+    a02["speed"] = serde_json::json!({"source":"profile_name","steps":[
+        {"source":"active_comment","text":"","result":"empty"},
+        {"source":"profile_comment","text":"VIP gold","result":"no_valid_rate"},
+        {"source":"profile_name","text":"PPP-100M","result":"used","mbps":[100.0,50.0]}]});
+    a02["wan_reason"] = serde_json::json!({"kind":"allocation","at":at.saturating_sub(3600)});
+    let mut a03 = active("tm-node-ppp-north", "192.0.2.13", "tm-node-wan-north");
+    a03["wan_reason"] = serde_json::json!({"kind":"failover","from":"tm-node-wan-south","at":at.saturating_sub(600)});
+    let mut a06 = active("tm-node-dhcp-south", "192.0.2.16", "tm-node-wan-south");
+    a06["speed"] = serde_json::json!({"source":"local_plan","steps":[
+        {"source":"local_plan","text":"Access 100","result":"used","mbps":[100.0,50.0]}]});
     let obs = |kind: &str,
                name: &str,
                ip: &str,
@@ -706,10 +718,10 @@ async fn main() -> anyhow::Result<()> {
       "wan_lists":{"state":"written","at":at.saturating_sub(60),"added":3,"changed":1,"removed":0,"owned":24,"error":null},
       "plans":[{"id":"plan-access-100","name":"Access 100","down_mbps":100,"up_mbps":50,"ppp_identities":3,"dhcp_identities":2,"subscribers":4}],
       "subscribers":[
-        {"id":"tm-sub-0000000000000002","identities":[ident("ppp","ppp-name/v1/account-02"),ident("dhcp","dhcp-mac/v1/02:00:00:00:00:02")],"plan_id":"plan-access-100","pin":null,"assignment":null,"active":active("tm-node-ppp-north","192.0.2.12","tm-node-wan-north")},
-        {"id":"tm-sub-0000000000000003","identities":[ident("ppp","ppp-name/v1/account-03")],"plan_id":"plan-access-100","pin":"tm-node-wan-south","assignment":null,"active":active("tm-node-ppp-north","192.0.2.13","tm-node-wan-north")},
+        {"id":"tm-sub-0000000000000002","identities":[ident("ppp","ppp-name/v1/account-02"),ident("dhcp","dhcp-mac/v1/02:00:00:00:00:02")],"plan_id":"plan-access-100","pin":null,"assignment":null,"active":a02},
+        {"id":"tm-sub-0000000000000003","identities":[ident("ppp","ppp-name/v1/account-03")],"plan_id":"plan-access-100","pin":"tm-node-wan-south","assignment":null,"active":a03},
         {"id":"tm-sub-0000000000000004","identities":[ident("ppp","ppp-name/v1/account-04")],"plan_id":"plan-access-100","pin":"tm-node-wan-north","assignment":null,"active":null},
-        {"id":"tm-sub-0000000000000006","identities":[ident("dhcp","dhcp-mac/v1/02:00:00:00:00:06")],"plan_id":"plan-access-100","pin":null,"assignment":null,"active":active("tm-node-dhcp-south","192.0.2.16","tm-node-wan-south")}
+        {"id":"tm-sub-0000000000000006","identities":[ident("dhcp","dhcp-mac/v1/02:00:00:00:00:06")],"plan_id":"plan-access-100","pin":null,"assignment":null,"active":a06}
       ],
       "observations":[
         obs("ppp","account-02","192.0.2.12","online",Some("tm-sub-0000000000000002"),None,Some("tm-node-ppp-north")),
