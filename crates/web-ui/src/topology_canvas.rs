@@ -301,6 +301,7 @@ pub(crate) fn Canvas(
                     .try_update(|t| {
                         if let Some(t) = t {
                             t.stale = true;
+                            t.wan_stale = true;
                             t.complete = false;
                             t.reason =
                                 Some("The gateway did not answer. The last sample is old.".into());
@@ -463,8 +464,11 @@ pub(crate) fn Canvas(
                 + f64::from(u8::from(p.iter().any(|(id, _)| id.starts_with("core:"))))
                     * (CARD_W + crate::sankey::COL_GAP)
         });
-        let bottom =
-            points.with(|p| crate::topology_discovery_model::draft_wan_top(p, x, SANKEY_TOP));
+        let bottom = points.with(|p| {
+            crate::topology_discovery_model::draft_wan_top(p, x, SANKEY_TOP, |id| {
+                box_of(id).map_or(CARD_H, |b| b.h)
+            })
+        });
         router_workspace.evidence.with(|all| {
             all.values()
                 .flat_map(|c| {
@@ -479,8 +483,8 @@ pub(crate) fn Canvas(
                 .collect::<Vec<_>>()
         })
     });
-    let router_points = Memo::new(move |_| {
-        // The shelf row goes below everything else: the Sankey, WAN candidates, and draft WANs.
+    // The shelf row goes below everything else: the Sankey, WAN candidates, and draft WANs.
+    let shelf_top = Memo::new(move |_| {
         let bottom = sk.with(|k| {
             k.as_ref()
                 .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
@@ -490,11 +494,14 @@ pub(crate) fn Canvas(
                 .map(|(_, at)| at[1] + CARD_H + MARGIN)
                 .fold(bottom, f64::max)
         });
-        let bottom = draft_wans.with(|d| {
+        draft_wans.with(|d| {
             d.iter()
                 .map(|(_, _, at)| at[1] + CARD_H + MARGIN)
                 .fold(bottom, f64::max)
-        });
+        })
+    });
+    let router_points = Memo::new(move |_| {
+        let bottom = shelf_top.get();
         // Routers with a Core or Distro card, or a router node, are in the flow.
         let mut in_flow: Vec<String> = sk.with(|k| {
             k.as_ref().map_or(Vec::new(), |(_, o)| {
@@ -523,10 +530,7 @@ pub(crate) fn Canvas(
         })
     });
     let add_at = move || {
-        let bottom = sk.with(|k| {
-            k.as_ref()
-                .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
-        });
+        let bottom = shelf_top.get();
         // Next to the last router on the shelf row.
         [
             router_points.with(|p| {
@@ -754,6 +758,13 @@ pub(crate) fn Canvas(
             if node_id.is_some() {
                 flush();
             }
+            // The card to focus when the opener is gone: the node, or the router's flow card.
+            let back: Vec<String> = match &editor {
+                CanvasEditor::Router(r) => {
+                    vec![crate::sankey::core_id(r), crate::sankey::distro_id(r)]
+                }
+                _ => node_id.into_iter().collect(),
+            };
             inline_card.set(None);
             panel.set(None);
             restore_camera();
@@ -768,7 +779,8 @@ pub(crate) fn Canvas(
                                 .filter_map(|i| cards.item(i))
                                 .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
                                 .find(|e| {
-                                    e.get_attribute("data-node-id").as_deref() == node_id.as_deref()
+                                    e.get_attribute("data-node-id")
+                                        .is_some_and(|id| back.contains(&id))
                                 })
                         })
                 };
@@ -1236,6 +1248,18 @@ pub(crate) fn Canvas(
                 })
             }
         };
+        // A router that the loaded router list does not have: removed, or never added.
+        let missing = {
+            let router = router.clone();
+            move || {
+                router.as_ref().is_some_and(|r| {
+                    router_workspace.ctx.inventory.with(|i| {
+                        i.as_ref()
+                            .is_some_and(|i| !i.routers.iter().any(|x| &x.id == r))
+                    })
+                })
+            }
+        };
         let name = {
             let (router, summary_of) = (router.clone(), summary_of.clone());
             move || match (&router, summary_of()) {
@@ -1245,8 +1269,9 @@ pub(crate) fn Canvas(
             }
         };
         let line = {
-            let (id, summary_of) = (id.clone(), summary_of.clone());
+            let (id, summary_of, missing) = (id.clone(), summary_of.clone(), missing.clone());
             move || match kind {
+                _ if missing() => "Router not found".to_string(),
                 "Core" => {
                     let n = sk.with(|k| {
                         k.as_ref().map_or(0, |(i, _)| {
@@ -1271,13 +1296,26 @@ pub(crate) fn Canvas(
                 }),
             }
         };
+        // The action first, then what the card shows: value, line, and live rate.
         let label = {
-            let name = name.clone();
+            let (name, missing, line, id) =
+                (name.clone(), missing.clone(), line.clone(), id.clone());
+            let value = c.value;
             move || {
+                let shows = std::iter::once(value_text(Some(value), tiers().0))
+                    .chain((!missing()).then(&line))
+                    .chain(live_text(live_of(&id), Some(live_source(&id))))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if lqos {
-                    "LibreQoS settings".to_string()
+                    format!("LibreQoS settings, {shows}")
+                } else if missing() {
+                    format!(
+                        "{}, router not found, {shows}. Opens the {kind} step",
+                        name()
+                    )
                 } else {
-                    format!("Configure {}", name())
+                    format!("Configure {}, {shows}", name())
                 }
             }
         };
@@ -1285,10 +1323,13 @@ pub(crate) fn Canvas(
         let live_id = id.clone();
         view! {
           <button type="button" class="sankey-card sankey-flow-card" data-kind=kind.to_lowercase() data-node-id=id.clone()
+            data-missing={let missing=missing.clone();move||missing().then_some("true")}
             data-column=c.column.to_string() aria-label=label
             style:left=format!("{}px",at[0]) style:top=format!("{}px",at[1]) style:height=format!("{}px",c.h)
             on:click=move|_|{
+              // A missing router has no editor: its setup step lists the routers there are.
               match &router {
+                Some(_) if missing()=>{measure();open(Panel::Step(if kind=="Core"{Step::Core}else{Step::Distro}));}
                 Some(r)=>open_editor(CanvasEditor::Router(r.clone()),at),
                 None=>{measure();open(Panel::Step(Step::Libreqos));}
               }

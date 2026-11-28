@@ -36,6 +36,8 @@ pub struct Input {
     pub metric: Metric,
     /// Card ID and live Mbps from the MikroTik WAN rates (WAN and Core cards), when fresh.
     pub card_live: Vec<(String, f64)>,
+    /// Card ID and its lowest column: a card without the cards before it keeps its column.
+    pub floor: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -321,6 +323,7 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
             wans,
             metric,
             card_live,
+            floor: Vec::new(),
         },
         summary,
     )
@@ -454,6 +457,8 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
     }
     // A WAN with a source router and no card above it gets its Core card.
     let mut cores: Vec<String> = Vec::new();
+    // Core card → MikroTik sum, or None when one of its WANs has no MikroTik rate.
+    let mut core_live: Vec<(String, Option<f64>)> = Vec::new();
     for (card, node, router, _) in &wans {
         let Some(r) = router else { continue };
         if out.iter().any(|x| &x.to == card) || edges.iter().any(|(_, b)| b == card) {
@@ -464,12 +469,12 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
         // What the WAN passes on, so the WAN card keeps "<allocated> of <capacity>".
         let value: f64 = leaving().map(|x| x.value).sum();
         // MikroTik rate of the WAN when fresh, else the LibreQoS sum that leaves it.
-        let live = i
-            .card_live
-            .iter()
-            .find(|(c, _)| c == card)
-            .map(|(_, v)| *v)
-            .or_else(|| leaving().filter_map(|x| x.live).reduce(|a, b| a + b));
+        let mikrotik = i.card_live.iter().find(|(c, _)| c == card).map(|(_, v)| *v);
+        let live = mikrotik.or_else(|| leaving().filter_map(|x| x.live).reduce(|a, b| a + b));
+        match core_live.iter_mut().find(|(c, _)| *c == core) {
+            Some((_, v)) => *v = v.zip(mikrotik).map(|(a, b)| a + b),
+            None => core_live.push((core.clone(), mikrotik)),
+        }
         let wan = Some(node.clone());
         push(&mut out, &core, card, &wan, value, live);
         edge(&mut edges, &core, card);
@@ -501,6 +506,19 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
     i.cards = cards;
     i.segments = out;
     i.edges = edges;
+    // A Core card shows a MikroTik value only when every WAN below it has one.
+    i.card_live
+        .extend(core_live.into_iter().filter_map(|(c, v)| v.map(|v| (c, v))));
+    // Fixed columns for WANs and groups, also without a Core or Distro card before them.
+    let wan_col = usize::from(i.cards.iter().any(|c| c.starts_with("core:")));
+    let distro = i.cards.iter().any(|c| c.starts_with("distro:")) || !router_cards.is_empty();
+    i.floor = wan_cards.iter().map(|c| (c.to_string(), wan_col)).collect();
+    i.floor.extend(
+        s.nodes
+            .iter()
+            .filter(|n| n.kind == "group")
+            .map(|n| (card_of(n).to_string(), wan_col + 2 + usize::from(distro))),
+    );
     i
 }
 
@@ -565,8 +583,18 @@ pub fn layout(input: &Input, order: &[String]) -> Sankey {
     }
     let cycle = !back.is_empty();
     let forward = |a: usize, b: usize| a != b && !back.contains(&(a, b));
-    // Longest path: relax the acyclic edges at most n times.
-    let mut column = vec![0usize; n];
+    // Longest path from each card's floor: relax the acyclic edges at most n times.
+    let mut column: Vec<usize> = input
+        .cards
+        .iter()
+        .map(|c| {
+            input
+                .floor
+                .iter()
+                .find(|(f, _)| f == c)
+                .map_or(0, |(_, col)| *col)
+        })
+        .collect();
     for _ in 0..n {
         let mut changed = false;
         for a in 0..n {
@@ -811,6 +839,7 @@ mod tests {
             wans: wans.iter().map(|w| w.to_string()).collect(),
             metric: Metric::Capacity,
             card_live: Vec::new(),
+            floor: Vec::new(),
         }
     }
 
@@ -1723,6 +1752,72 @@ mod tests {
         assert_eq!(card(&k, LQOS).column, 2);
         assert_eq!(card(&k, &distro_id("r1")).column, 3);
         assert!(flows(&i).contains(&(LQOS, distro_id("r1").as_str(), None, 7.0, None)));
+    }
+
+    #[test]
+    fn a_core_card_takes_the_mikrotik_rate_only_when_all_its_wans_have_one() {
+        use web_contract::topology::{NodeThroughput, SOURCE_MIKROTIK};
+        let n = |id: &str, mbps: u64| NodeThroughput {
+            node_id: id.into(),
+            down_bps: mbps * 1_000_000,
+            up_bps: 0,
+            hosts: 0,
+            rtt_ms: None,
+            source: SOURCE_MIKROTIK.into(),
+        };
+        let s = layered_summary(
+            &[
+                ("wan-1", "wan-1", Some("r0"), 1000.0),
+                ("wan-2", "wan-2", Some("r0"), 500.0),
+            ],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let mut t = TopologyThroughput {
+            updated: 1,
+            nodes: vec![n("wan-1", 40), n("wan-2", 10)],
+            ..Default::default()
+        };
+        let core = |t: &TopologyThroughput| {
+            input(&s, Some(t))
+                .card_live
+                .into_iter()
+                .find(|(c, _)| *c == core_id("r0"))
+                .map(|(_, v)| v)
+        };
+        assert_eq!(core(&t), Some(50.0), "the sum of the WAN MikroTik rates");
+        t.nodes.pop();
+        assert_eq!(
+            core(&t),
+            None,
+            "one WAN without a MikroTik rate: not a MikroTik value"
+        );
+    }
+
+    #[test]
+    fn wan_and_group_cards_keep_their_columns_without_a_router() {
+        let s = layered_summary(
+            &[
+                ("wan-1", "wan-1", Some("r0"), 1000.0),
+                ("wan-2", "wan-2", None, 500.0),
+            ],
+            &[
+                ("g1", "wan-1", "source:a", Some("r1"), 300.0),
+                ("g2", "wan-2", "source:b", None, 100.0),
+            ],
+        );
+        let k = layout(&input(&s, None), &[]);
+        assert_eq!(
+            card(&k, "wan-2").column,
+            1,
+            "a WAN without a router in the WAN column"
+        );
+        assert_eq!(
+            card(&k, "source:b").column,
+            4,
+            "a group without a router in the group column"
+        );
+        assert_eq!(card(&k, "source:a").column, 4);
+        assert_eq!(card(&k, "tier:ppp").column, 5);
     }
 
     #[test]

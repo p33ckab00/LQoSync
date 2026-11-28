@@ -48,12 +48,12 @@ const fs=require('node:fs');
     assert.match(await canvas.getByRole('button',{name:/^PPPoE access,/}).getAttribute('aria-label'),/5 subscribers/);
     // Phase 3: six columns, Core → WAN → LibreQoS → Distro → Profile → Service, routers in the flow.
     const colOf=async id=>Number(await canvas.locator(`[data-node-id="${id}"]`).first().getAttribute('data-column'));
-    const coreFlow=canvas.getByRole('button',{name:'Configure Core-01',exact:true});
+    const coreFlow=canvas.getByRole('button',{name:/^Configure Core-01, /});
     assert.equal(Number(await coreFlow.getAttribute('data-column')),0,'Core in column 0');
     assert.equal(await colOf('tm-node-wan-north'),1,'WAN in column 1');
-    const lqosCard=canvas.getByRole('button',{name:'LibreQoS settings',exact:true});
+    const lqosCard=canvas.getByRole('button',{name:/^LibreQoS settings, /});
     assert.equal(Number(await lqosCard.getAttribute('data-column')),2,'LibreQoS in column 2');
-    assert.equal(Number(await canvas.getByRole('button',{name:'Configure Access-01',exact:true}).getAttribute('data-column')),3,'Distro in column 3');
+    assert.equal(Number(await canvas.getByRole('button',{name:/^Configure Access-01, /}).getAttribute('data-column')),3,'Distro in column 3');
     assert.equal(await colOf('tier:ppp'),5,'Service in column 5');
     assert.equal(await canvas.locator('.sankey-column-head').count(),0,'no column headers');
     assert.equal(await canvas.locator('.canvas-router-card').filter({hasText:/^Router\s*(Core-01|Access-01)/}).count(),0,'routers in the flow are not on the shelf');
@@ -72,6 +72,35 @@ const fs=require('node:fs');
     await lqosCard.focus();await page.keyboard.press('Enter');
     const lqosPanel=page.getByRole('dialog',{name:'LibreQoS'});await lqosPanel.waitFor();
     await page.keyboard.press('Escape');await lqosPanel.waitFor({state:'hidden'});
+    // A live poll (every 5 s) keeps the flow cards: keyboard focus stays on the card.
+    let poll=0;
+    await page.route('**/api/v1/topology/throughput',async r=>{const res=await r.fetch();const j=await res.json();poll++;
+      for(const f of j.flows)f.down_bps+=poll*1000000;await r.fulfill({response:res,json:j});});
+    await lqosCard.focus();const firstPoll=poll;
+    while(poll<firstPoll+2)await page.waitForTimeout(500);
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-node-id')),'lqos','focus stays on a flow card after a poll');
+    await page.unroute('**/api/v1/topology/throughput');
+    // A WAN whose source router is gone: the Core card says so, and opens the Core step, not an editor.
+    await page.route('**/api/v1/topology',async route=>{
+      const response=await route.fetch();const d=await response.json();
+      const wanSources=new Set(d.nodes.filter(n=>n.kind==='wan').map(n=>n.source_id));
+      for(const x of d.sources)if(wanSources.has(x.id))x.router_id='rtr-gone';
+      await route.fulfill({response,json:d});
+    });
+    await page.getByRole('button',{name:'Reload view',exact:true}).click();
+    const goneCard=canvas.getByRole('button',{name:/^rtr-gone, router not found, .*\. Opens the Core step$/});await goneCard.waitFor();
+    assert.match(await goneCard.innerText(),/Router not found/,'the Core card says the router is not found');
+    await goneCard.focus();await page.keyboard.press('Enter');
+    await corePanel.waitFor();
+    assert.equal(await page.locator('.canvas-inline-card').count(),0,'no router editor for a missing router');
+    await page.keyboard.press('Escape');await corePanel.waitFor({state:'hidden'});
+    await page.unroute('**/api/v1/topology');
+    await page.getByRole('button',{name:'Reload view',exact:true}).click();
+    await coreFlow.waitFor();
+    // A flow card at the minimum height (112 px) shows no content past its border.
+    for(const over of await canvas.locator('.sankey-flow-card').evaluateAll(cs=>cs.map(c=>{const h=c.style.height;c.style.height='112px';const o=c.scrollHeight-c.clientHeight;c.style.height=h;return o;})))
+      assert.ok(over<=0,`a short flow card overflows by ${over} px`);
     // Toolbar: text tabs, one status chip with its details, and the WAN legend.
     assert.match(await page.getByRole('navigation',{name:'Topology views'}).innerText(),/Sankey[\s\S]*Assignments[\s\S]*Policies[\s\S]*Changes/,'the tabs show their text');
     const chips=page.locator('.sankey-chips');
@@ -166,7 +195,7 @@ const fs=require('node:fs');
     }
     // A cog opens a card's settings. A router card is itself the configure button; its card has
     // the discovery actions of that router only.
-    await canvas.getByRole('button',{name:'Configure Core-01',exact:true}).click();
+    await canvas.getByRole('button',{name:/^Configure Core-01, /}).click();
     const coreCard=page.getByRole('group',{name:'Core-01',exact:true});await coreCard.waitFor();
     const discover=coreCard.getByRole('region',{name:'Discover'});
     await discover.getByRole('button',{name:'Find WAN interfaces'}).waitFor();

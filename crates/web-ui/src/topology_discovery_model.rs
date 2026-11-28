@@ -17,12 +17,18 @@ pub(crate) fn classified_wan(
         })
     })
 }
-/// The first free row in the WAN column at `x`, at or below `bottom`.
-pub(crate) fn draft_wan_top(points: &[(String, [f64; 2])], x: f64, bottom: f64) -> f64 {
+/// The first free row in the WAN column at `x`, at or below `bottom`. `height` gives the
+/// height of each card: a Sankey card is taller than a candidate card.
+pub(crate) fn draft_wan_top(
+    points: &[(String, [f64; 2])],
+    x: f64,
+    bottom: f64,
+    height: impl Fn(&str) -> f64,
+) -> f64 {
     points
         .iter()
         .filter(|(_, p)| p[0] == x)
-        .map(|(_, p)| p[1] + crate::topology_canvas_model::CARD_H + 24.)
+        .map(|(id, p)| p[1] + height(id) + 24.)
         .fold(bottom, f64::max)
 }
 pub(crate) fn collect_sources(d: &StudioDraft) -> Vec<SourceKind> {
@@ -175,14 +181,22 @@ mod tests {
             ),
             ("other-column".into(), [500., 900.]),
         ];
+        let card = |_: &str| crate::topology_canvas_model::CARD_H;
         assert_eq!(
-            draft_wan_top(&points, crate::topology_canvas_model::MARGIN, 520.),
+            draft_wan_top(&points, crate::topology_canvas_model::MARGIN, 520., card),
             608.
         );
         assert_eq!(
-            draft_wan_top(&points, 500., 520.),
+            draft_wan_top(&points, 500., 520., card),
             1008.,
             "only the given column counts"
+        );
+        // A Sankey WAN card is taller than a candidate card: the draft goes below all of it.
+        let tall = |id: &str| if id == "candidate" { 200. } else { 84. };
+        assert_eq!(
+            draft_wan_top(&points, crate::topology_canvas_model::MARGIN, 520., tall),
+            724.,
+            "the real card height counts"
         );
     }
     #[test]
