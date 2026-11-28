@@ -242,7 +242,10 @@ pub(crate) fn Canvas(
     on_cleanup(move || resize.remove());
 
     let edit_camera = move || {
-        let f = frame_bounds.get_untracked();
+        // A frame callback can run after the canvas left the page: then its values are gone.
+        let Some(f) = frame_bounds.try_get_untracked() else {
+            return;
+        };
         let (p, size) = editor_camera(inline_at.get_untracked(), [f[2], f[3]]);
         auto_fit.set_value(false);
         inline_size.set(size);
@@ -1239,7 +1242,8 @@ pub(crate) fn Canvas(
     };
     // Fit every card in the part of the canvas that the floating controls leave free.
     let fit_view = move || {
-        let b = world_points.with_untracked(|p| {
+        // A frame callback can run after the canvas left the page: then its values are gone.
+        let Some(b) = world_points.try_with_untracked(|p| {
             p.iter()
                 .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, (id, q)| {
                     let h = box_of(id).map_or(CARD_H, |c| c.h);
@@ -1250,7 +1254,9 @@ pub(crate) fn Canvas(
                         b[3].max(q[1] + h),
                     ]
                 })
-        });
+        }) else {
+            return;
+        };
         let [w, h] = view_size();
         if b[0] > b[2] || w <= 0.0 {
             return;

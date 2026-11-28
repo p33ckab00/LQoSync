@@ -112,7 +112,8 @@ const fs=require('node:fs');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${path} fits ${w}px`);
     }
     // 200 percent zoom of a 1440px window is a 720px layout; forced colors and reduced motion
-    // keep the controls visible. Keyboard only: Enter selects a card, Enter again opens its modal.
+    // keep the controls visible. Keyboard only: Enter selects a card, Enter again opens its inline
+    // editor on the canvas; Escape closes it and returns focus to the card.
     if(scheme==='dark'){
       await page.setViewportSize({width:720,height:900});
       await page.emulateMedia({forcedColors:'active',reducedMotion:'reduce'});
@@ -122,11 +123,13 @@ const fs=require('node:fs');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'200% zoom fits');
       await card.focus();
       await page.keyboard.press('Enter');await page.keyboard.press('Enter');
-      const kd=page.getByRole('dialog',{name:'PPPoE access'});
+      const kd=page.getByRole('group',{name:'PPPoE access',exact:true});
       await kd.waitFor();
-      assert.ok(await kd.evaluate(d=>d.contains(document.activeElement)),'focus moves into the modal');
+      await page.waitForFunction(el=>el.contains(document.activeElement),await kd.elementHandle());
+      assert.ok(await kd.evaluate(d=>d.contains(document.activeElement)),'focus moves into the editor');
       await page.keyboard.press('Escape');
       await kd.waitFor({state:'hidden'});
+      await page.waitForFunction(el=>el===document.activeElement,await card.elementHandle());
       await page.screenshot({path:`${out}/topology-forced-colors.png`});
       await page.emulateMedia({forcedColors:'none',reducedMotion:'no-preference'});
     }
@@ -238,15 +241,15 @@ const fs=require('node:fs');
     // A group with one placement is the last instance of its source: no Remove, only Do not read.
     const dhcpCard=page.getByRole('region',{name:/^Topology canvas\./}).getByRole('button',{name:/^DHCP access,/});
     await dhcpCard.click();await dhcpCard.press('Enter');
-    const group=page.getByRole('dialog',{name:'DHCP access'});
+    const group=page.getByRole('group',{name:'DHCP access',exact:true});
     await group.getByRole('button',{name:'Do not read',exact:true}).waitFor();
     assert.equal(await group.getByRole('button',{name:'Remove node'}).count(),0,'the last instance has no Remove');
-    await group.getByRole('button',{name:'Close'}).first().click();
+    await group.getByRole('button',{name:'Close card',exact:true}).click();
     await group.waitFor({state:'hidden'});
     // Remove: a second click confirms, then the edit saves with no review.
     const wanCard=page.getByRole('region',{name:/^Topology canvas\./}).getByRole('button',{name:/^WAN South,/});
     await wanCard.click();await wanCard.press('Enter');
-    const remove=page.getByRole('dialog',{name:'WAN South'});
+    const remove=page.getByRole('group',{name:'WAN South',exact:true});
     const edits=writes.filter(w=>w.endsWith('/edits')).length;
     await remove.getByRole('button',{name:'Remove node'}).click();
     assert.equal(writes.filter(w=>w.endsWith('/edits')).length,edits,'the first click only asks');
