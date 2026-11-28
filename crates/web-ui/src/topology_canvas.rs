@@ -180,6 +180,47 @@ pub(crate) fn Canvas(
     let config_state = RwSignal::new(ConfigState::Clean);
     let status_open = RwSignal::new(false);
     let status_chip_ref = NodeRef::<leptos::html::Button>::new();
+    // An open inline editor is a draft, unless a save is running or was refused.
+    let config_now = move || match config_state.get() {
+        ConfigState::Clean if inline_card.with(Option::is_some) => ConfigState::Draft,
+        c => c,
+    };
+    let parts = move || data.with(|d| d.as_ref().map(|s| status_parts(s, config_now(), now())));
+    let last_write = move || {
+        data.with(|d| {
+            d.as_ref()?.publication.as_ref().map(|p| {
+                format!(
+                    "Last write: {} · {}",
+                    p.phase.replace('_', " "),
+                    age_text(now().saturating_sub(p.updated))
+                )
+            })
+        })
+    };
+    let recent = move || -> Vec<String> {
+        data.with(|d| {
+            d.as_ref().map_or(Vec::new(), |s| {
+                s.history
+                    .iter()
+                    .take(5)
+                    .map(|h| {
+                        format!(
+                            "{} · {} · {}",
+                            age_text(now().saturating_sub(h.at)),
+                            h.change,
+                            h.state.replace('_', " ")
+                        )
+                    })
+                    .collect()
+            })
+        })
+    };
+    // A closed inline editor ends a refused draft.
+    Effect::new(move |_| {
+        if inline_card.with(Option::is_none) {
+            config_state.update(|c| *c = config_after(*c, ConfigEvent::EditorClosed));
+        }
+    });
     let policy_revision = RwSignal::new(None::<u64>);
     let projection = RwSignal::new(None::<web_contract::source_studio::CandidateSummary>);
     let studio_open = RwSignal::new(false);
@@ -463,10 +504,11 @@ pub(crate) fn Canvas(
         leptos::task::spawn_local(async move {
             while let Some(edit) = queue.try_update_value(|q| q.pop_front()).flatten() {
                 status.set("Saving…".into());
-                config_state.set(ConfigState::Saving);
+                config_state.update(|c| *c = config_after(*c, ConfigEvent::Saving));
                 let first = matches!(edit, BuilderEdit::Initialize).then_some(0);
                 let Some(expected_revision) = policy_revision.get_untracked().or(first) else {
                     status.set("Not saved: the topology view has no policy yet.".into());
+                    config_state.update(|c| *c = config_after(*c, ConfigEvent::NoPolicy));
                     continue;
                 };
                 let key = new_key();
@@ -490,7 +532,7 @@ pub(crate) fn Canvas(
                 };
                 match result {
                     Ok(op) if op.state == "saved" => {
-                        config_state.set(ConfigState::Clean);
+                        config_state.update(|c| *c = config_after(*c, ConfigEvent::Saved));
                         let revision = op.receipt.and_then(|r| r.revision);
                         if let Some(r) = revision.as_deref().and_then(|r| r.parse().ok()) {
                             policy_revision.set(Some(r));
@@ -510,7 +552,7 @@ pub(crate) fn Canvas(
                             .or(op.receipt.and_then(|r| r.error))
                             .unwrap_or_else(|| "the service did not save it.".into());
                         status.set(format!("Not saved: {why}"));
-                        config_state.set(ConfigState::Invalid);
+                        config_state.update(|c| *c = config_after(*c, ConfigEvent::Refused));
                         // A refused router change: the reason goes next to the select, the draft
                         // stays, and focus moves to the select.
                         if let Some(id) = router_node {
@@ -530,7 +572,7 @@ pub(crate) fn Canvas(
                     }
                     Err(e) => {
                         status.set(format!("Not saved: {e}"));
-                        config_state.set(ConfigState::Invalid);
+                        config_state.update(|c| *c = config_after(*c, ConfigEvent::Refused));
                         queue.update_value(VecDeque::clear);
                     }
                 }
@@ -540,6 +582,7 @@ pub(crate) fn Canvas(
         });
     };
     let submit = move |edit: BuilderEdit| {
+        config_state.update(|c| *c = config_after(*c, ConfigEvent::Queued));
         queue.update_value(|q| q.push_back(edit));
         drain();
     };
@@ -1330,46 +1373,39 @@ pub(crate) fn Canvas(
           <div class="sankey-chips studio-status" role="group" aria-label="Topology state"
             on:keydown=move|ev|{
               if ev.key()=="Escape" && status_open.get_untracked() {
+                // Only the details close: the canvas Escape handlers (editor, card popover) stay out.
+                ev.stop_propagation();
+                ev.prevent_default();
                 status_open.set(false);
                 if let Some(b)=status_chip_ref.get_untracked(){ let _=b.focus(); }
               }
             }>
             {move||data.with(|d|d.as_ref().map(|s|{
-              let now=now();
-              // An open inline editor is a draft, unless a save is running or was refused.
-              let config=match config_state.get() {
-                ConfigState::Clean if inline_card.with(Option::is_some)=>ConfigState::Draft,
-                c=>c,
-              };
-              let parts=status_parts(s,config,now);
-              let (text,state)=status_chip(s,&parts,now);
-              let (live_text,_,live_why)=live_chip(live.get().as_ref(),now);
-              let last_write=s.publication.as_ref().map(|p|format!("Last write: {} · {}",p.phase.replace('_'," "),age_text(now.saturating_sub(p.updated))));
-              let history:Vec<String>=s.history.iter().take(5).map(|h|format!("{} · {} · {}",age_text(now.saturating_sub(h.at)),h.change,h.state.replace('_'," "))).collect();
-              let notice=observed_notice(s,now);
+              let (text,state)=status_chip(s,&status_parts(s,config_now(),now()),now());
               view!{
                 <button type="button" class="sankey-chip studio-status-chip" data-state=state node_ref=status_chip_ref
                   aria-expanded=move||status_open.get().to_string() aria-controls="studio-status-details"
                   on:click=move|_|status_open.update(|o|*o=!*o)>{text}</button>
-                {move||status_open.get().then(||view!{
-                  <div class="sankey-popover studio-status-details" id="studio-status-details" role="dialog" aria-label="Topology status">
-                    <ul>
-                      <li>{format!("Configuration: {}",parts.configuration)}</li>
-                      <li>{format!("Output: {}",parts.output)}</li>
-                      {last_write.clone().map(|t|view!{<li class="studio-status-sub">{t}</li>})}
-                      <li>{format!("Runtime: {}",parts.runtime)}</li>
-                      {parts.runtime_warning.clone().map(|w|view!{<li class="studio-status-sub">{w}</li>})}
-                      <li title=live_why.clone()>{format!("Live traffic: {live_text}")}</li>
-                    </ul>
-                    {(!history.is_empty()).then(||view!{
-                      <p class="studio-status-head">"Recent changes"</p>
-                      <ul>{history.clone().into_iter().map(|h|view!{<li>{h}</li>}).collect_view()}</ul>
-                    })}
-                  </div>
-                })}
-                {notice.map(|n|view!{<p class="canvas-notice" role="status">{n}</p>})}
               }
             }))}
+            // Always mounted and updated in place: a live poll never replaces it under a screen reader.
+            <div class="sankey-popover studio-status-details" id="studio-status-details" role="region"
+              aria-label="Topology status" hidden=move||!status_open.get()>
+              <ul>
+                <li>{move||parts().map(|p|format!("Configuration: {}",p.configuration))}</li>
+                <li>{move||parts().map(|p|format!("Output: {}",p.output))}</li>
+                <li class="studio-status-sub" hidden=move||last_write().is_none()>{last_write}</li>
+                <li>{move||parts().map(|p|format!("Runtime: {}",p.runtime))}</li>
+                <li class="studio-status-sub" hidden=move||parts().and_then(|p|p.runtime_warning).is_none()>
+                  {move||parts().and_then(|p|p.runtime_warning)}</li>
+                <li title=move||live_chip(live.get().as_ref(),now()).2>
+                  {move||format!("Live traffic: {}",live_chip(live.get().as_ref(),now()).0)}</li>
+              </ul>
+              <p class="studio-status-head" hidden=move||recent().is_empty()>"Recent changes"</p>
+              <ul>{move||recent().into_iter().map(|h|view!{<li>{h}</li>}).collect_view()}</ul>
+            </div>
+            {move||data.with(|d|d.as_ref().and_then(|s|observed_notice(s,now())))
+              .map(|n|view!{<p class="canvas-notice">{n}</p>})}
           </div>
           <ul class="sankey-legend" aria-label="WAN streams">
             {move||sk.with(|k|k.as_ref().map(|(i,o)|{

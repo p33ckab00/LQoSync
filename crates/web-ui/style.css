@@ -1169,6 +1169,7 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .studio-status-chip{cursor:pointer;min-block-size:32px}
 .studio-status-chip:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:2px}
 .studio-status-details{inset-block-start:calc(100% + 6px);inset-inline-start:0;inline-size:min(320px,calc(100vw - 24px))}
+.studio-status-details[hidden],.studio-status-details [hidden]{display:none}
 .studio-status-details .studio-status-sub{padding-inline-start:12px;color:var(--muted)}
 .studio-status-head{font-size:12px;color:var(--muted)}
 .canvas-notice{flex-basis:100%;margin:0;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;max-inline-size:520px}

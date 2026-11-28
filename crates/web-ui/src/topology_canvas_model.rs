@@ -576,6 +576,34 @@ pub(crate) enum ConfigState {
     Invalid,
 }
 
+/// What happened to the canvas edits, for `config_after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfigEvent {
+    /// A new edit joins the queue.
+    Queued,
+    /// The queue sends an edit.
+    Saving,
+    Saved,
+    /// The service refused the edit, or the request failed.
+    Refused,
+    /// The view has no policy revision yet: nothing was sent.
+    NoPolicy,
+    EditorClosed,
+}
+
+/// The next configuration state. A refusal lasts until the next edit or until its editor closes.
+pub(crate) fn config_after(state: ConfigState, event: ConfigEvent) -> ConfigState {
+    match (state, event) {
+        (_, ConfigEvent::Saving) => ConfigState::Saving,
+        (_, ConfigEvent::Saved) => ConfigState::Clean,
+        (_, ConfigEvent::Refused | ConfigEvent::NoPolicy) => ConfigState::Invalid,
+        (ConfigState::Invalid, ConfigEvent::Queued | ConfigEvent::EditorClosed) => {
+            ConfigState::Clean
+        }
+        (s, _) => s,
+    }
+}
+
 /// The three independent status parts (UX design 7.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusParts {
@@ -1372,6 +1400,41 @@ mod tests {
     }
 
     // --- Studio status (UX Phase 1) ---
+
+    #[test]
+    fn the_configuration_state_never_sticks() {
+        use ConfigEvent::*;
+        assert_eq!(
+            config_after(ConfigState::Clean, Saving),
+            ConfigState::Saving
+        );
+        assert_eq!(config_after(ConfigState::Saving, Saved), ConfigState::Clean);
+        assert_eq!(
+            config_after(ConfigState::Saving, Refused),
+            ConfigState::Invalid
+        );
+        assert_eq!(
+            config_after(ConfigState::Saving, NoPolicy),
+            ConfigState::Invalid,
+            "no Saving forever"
+        );
+        assert_eq!(
+            config_after(ConfigState::Invalid, EditorClosed),
+            ConfigState::Clean
+        );
+        assert_eq!(
+            config_after(ConfigState::Invalid, Queued),
+            ConfigState::Clean
+        );
+        assert_eq!(
+            config_after(ConfigState::Saving, EditorClosed),
+            ConfigState::Saving
+        );
+        assert_eq!(
+            config_after(ConfigState::Clean, EditorClosed),
+            ConfigState::Clean
+        );
+    }
 
     fn summary_with(
         writer: &str,

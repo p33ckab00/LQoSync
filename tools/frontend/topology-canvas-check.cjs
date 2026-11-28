@@ -60,6 +60,10 @@ const fs=require('node:fs');
     assert.equal(await statusChip.getAttribute('aria-expanded'),'true');
     assert.match(await details.innerText(),/Configuration: [\s\S]*Output: [\s\S]*Runtime: [\s\S]*Live traffic: /);
     await details.getByText(/^Live traffic: Live · \d+s ago$/).waitFor();
+    // A live poll (each 5 s) updates the details in place: a screen reader keeps its position.
+    const firstLine=await details.locator('li').first().elementHandle();
+    await page.waitForTimeout(6500);
+    assert.ok(await firstLine.evaluate(e=>e.isConnected),'the details stay mounted across a live poll');
     const size=page.viewportSize();
     await page.setViewportSize({width:390,height:844});
     const detailsBox=await details.boundingBox();
@@ -89,7 +93,7 @@ const fs=require('node:fs');
     await page.unroute('**/api/v1/topology/throughput');
     await details.getByText(/^Live traffic: Live · /).waitFor({timeout:12000});
     await page.keyboard.press('Escape');
-    await details.waitFor({state:'detached'});
+    await details.waitFor({state:'hidden'});
     assert.equal(await statusChip.getAttribute('aria-expanded'),'false');
     assert.ok(await statusChip.evaluate(b=>document.activeElement===b),'focus returns to the status chip');
     assert.equal(await page.getByText(/instance/i).count(),0,'the word instance never shows');
@@ -139,6 +143,14 @@ const fs=require('node:fs');
     assert.equal(await dialog.getByLabel('Longitude',{exact:true}).inputValue(),'122.02419129509887');
     assert.equal(await dialog.getByRole('button',{name:/^(Save|Approve|Confirm)/}).count(),0,'no approval step');
     await page.screenshot({path:`${out}/node-modal.png`});
+    // Escape on the open status details closes only them: the editor stays and sends nothing.
+    const editsBefore=edits.length;
+    await statusChip.click();await details.waitFor();
+    await page.keyboard.press('Escape');await details.waitFor({state:'hidden'});
+    await page.waitForTimeout(300);
+    assert.ok(await dialog.isVisible(),'the editor stays open');
+    assert.equal(edits.length,editsBefore,'Escape on the status details sends no edit');
+    assert.ok(await statusChip.evaluate(b=>document.activeElement===b),'focus stays on the status chip');
     // Escape closes the editor and returns focus to the card.
     await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
     await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
