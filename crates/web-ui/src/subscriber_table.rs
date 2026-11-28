@@ -1,11 +1,12 @@
 //! The subscriber table side panel (UX Phase 4A): opens from a Service card or the canvas search.
-use crate::subscriber_table_model::{TableQuery, cells};
+use crate::subscriber_table_model::{TableQuery, card_lines, cells};
 use crate::topology_canvas::icon;
 use crate::topology_canvas_model::tier_name;
+use crate::topology_model::Change;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_contract::Principal;
-use web_contract::topology::{Page, PageQuery, SubscriberRow};
+use web_contract::topology::{Page, PageQuery, SubscriberRow, TopologySummary};
 
 /// The panel title: the service, the search text, or the fallback node.
 fn title(q: &TableQuery) -> String {
@@ -27,6 +28,9 @@ pub(crate) fn SubscriberTable(
     picked: RwSignal<Option<SubscriberRow>>,
     node_name: Callback<String, Option<String>>,
     router_name: Callback<String, Option<String>>,
+    data: RwSignal<Option<TopologySummary>>,
+    /// The canvas hosts the change dialog of this signal.
+    action: RwSignal<Option<Change>>,
 ) -> impl IntoView {
     let rows = RwSignal::new(Vec::<SubscriberRow>::new());
     let total = RwSignal::new(None::<u64>);
@@ -69,6 +73,13 @@ pub(crate) fn SubscriberTable(
                     if cursor.is_some() {
                         rows.update(|r| r.extend(p.items));
                     } else {
+                        // The selected subscriber shows its new values after a change.
+                        if let Some(id) =
+                            picked.with_untracked(|p| p.as_ref().map(|p| p.id.clone()))
+                            && let Some(r) = p.items.iter().find(|r| r.id == id)
+                        {
+                            picked.set(Some(r.clone()));
+                        }
                         rows.set(p.items);
                     }
                 }
@@ -108,6 +119,22 @@ pub(crate) fn SubscriberTable(
             fetch(None);
         }
     });
+    // A closed change dialog: load the first page again.
+    Effect::new(move |was: Option<bool>| {
+        let open = action.with(Option::is_some);
+        if was == Some(true) && !open && query.with_untracked(Option::is_some) {
+            fetch(None);
+        }
+        open
+    });
+    let locked = move || crate::topology_forms::blocked(data).is_some();
+    let plan_name = move |id: &str| {
+        data.with(|d| {
+            d.as_ref()
+                .and_then(|s| s.plans.iter().find(|p| p.id == id))
+                .map(|p| p.name.clone())
+        })
+    };
     let close = move || {
         query.set(None);
         picked.set(None);
@@ -169,6 +196,22 @@ pub(crate) fn SubscriberTable(
           </div>
           <button type="button" class="quiet" hidden=move||next.with(Option::is_none)
             on:click=move|_|fetch(next.get_untracked())>"Load more"</button>
+          {move||picked.get().map(|r|{
+            let lines=card_lines(&r,&|id|node_name.run(id.to_string()),&|id|router_name.run(id.to_string()),&plan_name);
+            let (pin,plan)=(Change::SubscriberPin(r.id.clone(),r.pin.clone()),Change::SubscriberPlan(r.id.clone(),r.plan_id.clone()));
+            view!{
+              <section class="subscriber-card" role="region" aria-label=format!("Subscriber {}",r.name)>
+                <h3>{r.name.clone()}</h3>
+                {(r.state!="online").then(||view!{<p class="subscriber-empty">"Offline. No path on the canvas."</p>})}
+                <dl>{lines.into_iter().map(|(k,v)|view!{<div><dt>{k}</dt><dd>{v}</dd></div>}).collect_view()}</dl>
+                <div class="form-actions">
+                  <button type="button" class="quiet" disabled=locked on:click=move|_|action.set(Some(pin.clone()))>
+                    {if r.pin.is_some(){"Change or release pin"}else{"Pin to WAN"}}</button>
+                  <button type="button" class="quiet" disabled=locked on:click=move|_|action.set(Some(plan.clone()))>"Change plan"</button>
+                </div>
+              </section>
+            }
+          })}
         </section>
       </Show>
     }

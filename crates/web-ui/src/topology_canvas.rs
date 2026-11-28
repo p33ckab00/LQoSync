@@ -2186,7 +2186,7 @@ pub(crate) fn Canvas(
             <button type="button" class="quiet" aria-label="Fit view" title="Fit view" on:click=move|_|fit_view()>{icon(ICON_FIT)}</button>
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
-        <crate::subscriber_table::SubscriberTable session query=table_query picked
+        <crate::subscriber_table::SubscriberTable session query=table_query picked data action=adopt
           node_name=Callback::new(move|id:String|nodes.with(|ns|ns.iter().find(|n|n.id==id).map(|n|n.name.clone())))
           router_name=Callback::new(move|id:String|router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))))/>
         <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>

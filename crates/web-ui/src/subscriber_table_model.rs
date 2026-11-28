@@ -86,6 +86,53 @@ pub(crate) fn cells(
     }
 }
 
+/// One rate in Mbps, or in Gbps from 1000 Mbps.
+fn one(mbps: f64) -> String {
+    if mbps >= 1000.0 {
+        format!("{} Gbps", crate::topology_model::trim(mbps / 1000.0))
+    } else {
+        format!("{} Mbps", crate::topology_model::trim(mbps))
+    }
+}
+
+/// The lines of the subscriber card: label and text. A line without a value is left out.
+pub(crate) fn card_lines(
+    row: &SubscriberRow,
+    node_name: &dyn Fn(&str) -> Option<String>,
+    router_name: &dyn Fn(&str) -> Option<String>,
+    plan_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    let c = cells(row, node_name, router_name);
+    let name = |id: &String| node_name(id).unwrap_or_else(|| id.clone());
+    let mut lines = Vec::new();
+    if let Some([d, u]) = row.max_mbps {
+        lines.push(("Speed", format!("Download {} · Upload {}", one(d), one(u))));
+    }
+    if row.live_bps.is_some() {
+        lines.push(("Live", c.live));
+    }
+    if let Some(w) = &row.wan {
+        lines.push(("WAN", name(w)));
+    }
+    if let Some(p) = &row.pin {
+        lines.push(("Pin", format!("Pinned to {}", name(p))));
+    }
+    if row.node.is_some() {
+        lines.push(("Profile", c.profile));
+    }
+    if row.router_id.is_some() {
+        lines.push(("Distro", c.distro));
+    }
+    lines.push((
+        "Local plan",
+        row.plan_id
+            .as_ref()
+            .map(|p| plan_name(p).unwrap_or_else(|| p.clone()))
+            .unwrap_or_else(|| "Source rate (no local plan)".into()),
+    ));
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +212,57 @@ mod tests {
             ..row()
         };
         assert_eq!(cells(&r, &names, &names).wan, "WAN South · pinned");
+    }
+
+    #[test]
+    fn card_lines_of_a_pinned_subscriber() {
+        let r = SubscriberRow {
+            pin: Some("tm-node-wan-south".into()),
+            ..row()
+        };
+        let plan = |id: &str| (id == "plan-100").then(|| "Access 100".to_string());
+        let lines = card_lines(&r, &names, &names, &plan);
+        let want: Vec<(&str, &str)> = vec![
+            ("Speed", "Download 100 Mbps · Upload 50 Mbps"),
+            ("Live", "12.3 Mbps"),
+            ("WAN", "WAN North"),
+            ("Pin", "Pinned to WAN South"),
+            ("Profile", "PPPoE access"),
+            ("Distro", "Access-01"),
+            ("Local plan", "Access 100"),
+        ];
+        assert_eq!(
+            lines
+                .iter()
+                .map(|(a, b)| (*a, b.as_str()))
+                .collect::<Vec<_>>(),
+            want
+        );
+    }
+
+    #[test]
+    fn card_lines_of_an_offline_subscriber_without_a_plan() {
+        let r = SubscriberRow {
+            ips: Vec::new(),
+            node: None,
+            wan: None,
+            max_mbps: None,
+            live_bps: None,
+            plan_id: None,
+            state: "offline".into(),
+            ..row()
+        };
+        let lines = card_lines(&r, &names, &names, &|_| None);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|(a, b)| (*a, b.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Distro", "Access-01"),
+                ("Local plan", "Source rate (no local plan)")
+            ]
+        );
     }
 
     #[test]

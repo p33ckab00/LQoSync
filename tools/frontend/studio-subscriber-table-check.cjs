@@ -73,6 +73,36 @@ const fs=require('node:fs');
       await page.screenshot({path:`${out}/subscriber-table-${width}.png`});
     }
     await page.setViewportSize({width:1440,height:1000});
+    // The subscriber card: speed, WAN, pin, profile, distro, plan, and the actions.
+    const writes=[];
+    page.on('request',r=>{if(r.url().endsWith('/api/v1/topology/proposals')&&r.method()==='POST')writes.push(JSON.parse(r.postData()).edit);});
+    await panel.getByRole('button',{name:'Select account-03',exact:true}).click();
+    const card=page.getByRole('region',{name:'Subscriber account-03'});await card.waitFor();
+    for(const t of ['Download 100 Mbps · Upload 50 Mbps','WAN North','Pinned to WAN South','PPPoE access','Access-01','Access 100'])
+      await card.getByText(t,{exact:true}).waitFor();
+    await card.getByRole('button',{name:'Change or release pin',exact:true}).waitFor();
+    await card.getByRole('button',{name:'Change plan',exact:true}).waitFor();
+    await page.screenshot({path:`${out}/subscriber-card.png`});
+    // Pin: the existing review dialog sends one subscriber.pin edit.
+    await panel.getByRole('button',{name:'Select account-02',exact:true}).click();
+    const card2=page.getByRole('region',{name:'Subscriber account-02'});await card2.waitFor();
+    await card2.getByRole('button',{name:'Pin to WAN',exact:true}).click();
+    const change=page.getByRole('dialog',{name:/to a WAN$/});await change.waitFor();
+    await change.getByLabel('WAN',{exact:true}).selectOption({label:'WAN South'});
+    await change.getByRole('button',{name:'Review change',exact:true}).click();
+    for(let i=0;i<50&&!writes.length;i++)await page.waitForTimeout(100);
+    assert.deepEqual(writes[0],{kind:'subscriber.pin',subscriber_id:'tm-sub-0000000000000002',wan_node_id:'tm-node-wan-south'});
+    await change.getByRole('button',{name:'Close',exact:true}).first().click();await change.waitFor({state:'hidden'});
+    // An offline subscriber has no path.
+    await panel.getByRole('button',{name:'Select account-04',exact:true}).click();
+    await page.getByRole('region',{name:'Subscriber account-04'}).getByText('Offline. No path on the canvas.',{exact:true}).waitFor();
+    // A locked topology writer disables the actions.
+    await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const d=await res.json();d.writer='unknown';await r.fulfill({response:res,json:d});});
+    await page.getByRole('button',{name:'Reload view',exact:true}).click();
+    await page.getByRole('note').filter({hasText:'The shaping writer is unknown.'}).waitFor();
+    await panel.getByRole('button',{name:'Select account-03',exact:true}).click();
+    assert.equal(await card.getByRole('button',{name:'Change or release pin',exact:true}).isDisabled(),true,'no pin change while the writer is unknown');
+    await page.unroute('**/api/v1/topology');await page.getByRole('button',{name:'Reload view',exact:true}).click();
     assert.deepEqual(errors,[]);
     console.log('subscriber table check passed');
   }finally{await browser.close();}

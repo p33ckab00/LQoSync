@@ -1336,15 +1336,21 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
    toolbar rows. The canvas stays visible, so the path of the selected subscriber shows next to
    the table. */
 .canvas-find{inline-size:200px;min-block-size:32px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-size:13px}
-.subscriber-side{position:absolute;z-index:5;inset-block-start:172px;inset-inline-end:80px;inline-size:min(760px,calc(100% - 104px));max-block-size:calc(100% - 252px);display:grid;grid-template-rows:auto auto auto auto auto auto minmax(0,1fr) auto auto;gap:8px;padding:14px 16px;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 10px 30px rgb(0 0 0 / .18);overflow:hidden}
+.subscriber-side{position:absolute;z-index:5;inset-block-start:172px;inset-inline-end:80px;inline-size:min(760px,calc(100% - 104px));max-block-size:calc(100% - 252px);display:flex;flex-direction:column;gap:8px;padding:14px 16px;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 10px 30px rgb(0 0 0 / .18);overflow:hidden}
 .subscriber-side>header{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .subscriber-side h2{margin:0;font-size:16px}
 .subscriber-side input[type=search]{min-block-size:36px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
 .subscriber-count,.subscriber-empty{margin:0;font-size:13px;color:var(--muted)}
-.subscriber-scroll{overflow:auto;min-block-size:0}
+.subscriber-scroll{flex:1 1 auto;overflow:auto;min-block-size:96px}
+.subscriber-side>*:not(.subscriber-scroll){flex:none}
 .subscriber-table{inline-size:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 .subscriber-table th,.subscriber-table td{padding:6px 8px;border-block-end:1px solid var(--border);text-align:start;white-space:nowrap}
 .subscriber-table thead th{position:sticky;inset-block-start:0;background:var(--surface);font-weight:600;color:var(--muted)}
 .subscriber-table tbody th button{padding:0;border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
 .subscriber-table tr.picked{background:color-mix(in srgb,var(--accent) 10%,transparent)}
 @media(max-width:900px){.subscriber-side{inset-inline:8px;inline-size:auto;inset-block-start:110px;max-block-size:calc(100% - 190px)}.canvas-find{inline-size:150px}}
+.subscriber-card{display:grid;gap:6px;padding-block-start:10px;border-block-start:1px solid var(--border)}
+.subscriber-card h3{margin:0;font-size:15px}
+.subscriber-card dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 16px;margin:0}
+.subscriber-card dt{font-size:12px;color:var(--muted)}
+.subscriber-card dd{margin:0;font-size:13px}
