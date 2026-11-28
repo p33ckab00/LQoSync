@@ -329,6 +329,29 @@ pub fn input(summary: &TopologySummary, t: Option<&TopologyThroughput>) -> Input
     )
 }
 
+/// Adds a Distro card for each router in `routers` that is not in the flow yet: no Core or
+/// Distro card and no router node (a new or disabled router, or one with no sources read). The
+/// card has no stream; it waits in the Distro column (the first column when there is no flow).
+pub fn with_pending(mut i: Input, s: &TopologySummary, routers: &[String]) -> Input {
+    let column = if i.cards.iter().any(|c| c == LQOS) {
+        usize::from(i.cards.iter().any(|c| c.starts_with("core:"))) + 2
+    } else {
+        0
+    };
+    for r in routers {
+        let (core, distro) = (core_id(r), distro_id(r));
+        let in_flow = i.cards.iter().any(|c| *c == core || *c == distro)
+            || s.nodes
+                .iter()
+                .any(|n| n.kind != "wan" && n.kind != "group" && n.router_id.as_deref() == Some(r));
+        if !in_flow {
+            i.cards.push(distro.clone());
+            i.floor.push((distro, column));
+        }
+    }
+    i
+}
+
 /// The LibreQoS card: every stream from a WAN passes through it.
 pub const LQOS: &str = "lqos";
 
@@ -1818,6 +1841,37 @@ mod tests {
         );
         assert_eq!(card(&k, "source:a").column, 4);
         assert_eq!(card(&k, "tier:ppp").column, 5);
+    }
+
+    #[test]
+    fn a_router_without_sources_waits_in_the_distro_column() {
+        let s = layered_summary(
+            &[("wan-1", "wan-1", Some("r0"), 1000.0)],
+            &[("g1", "wan-1", "source:g", Some("r1"), 300.0)],
+        );
+        let routers = ["r0", "r1", "r2"].map(String::from);
+        let i = with_pending(input(&s, None), &s, &routers);
+        let pending: Vec<&String> = i
+            .cards
+            .iter()
+            .filter(|c| c.starts_with("distro:"))
+            .collect();
+        assert_eq!(
+            pending,
+            [&distro_id("r1"), &distro_id("r2")],
+            "r0 is Core, r1 is Distro"
+        );
+        let k = layout(&i, &[]);
+        assert_eq!(card(&k, &distro_id("r2")).column, 3);
+        assert_eq!(card(&k, &distro_id("r2")).h, MIN_H);
+        assert!(
+            k.ribbons
+                .iter()
+                .all(|r| r.from != distro_id("r2") && r.to != distro_id("r2"))
+        );
+        // Without a flow the router waits in the first column.
+        let empty = with_pending(input(&TopologySummary::default(), None), &s, &routers);
+        assert_eq!(card(&layout(&empty, &[]), &distro_id("r2")).column, 0);
     }
 
     #[test]

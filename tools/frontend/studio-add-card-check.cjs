@@ -15,9 +15,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   });
   await p.goto('http://127.0.0.1:19581');await p.getByLabel('Username',{exact:true}).fill('browser-test');await p.getByLabel('Password',{exact:true}).fill(process.env.BROWSER_TEST_PASSWORD);await p.getByRole('button',{name:'Sign in',exact:true}).click();
   await p.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Topology',exact:true}).click();
-  const launcher=p.locator('.canvas-add-router');await launcher.waitFor({timeout:5000});
+  // Add router is a floating action button, not a card on the canvas.
+  const launcher=p.locator('.canvas-add-fab');await launcher.waitFor({timeout:5000});
   assert.equal(await p.locator('.canvas-node').count(),0);assert.equal(writes.length,0,'entry reads cached metadata only');
-  assert.equal(await p.locator('.canvas-router-card').count(),0);await p.screenshot({path:`${out}/add-card-empty.png`});
+  assert.equal(await p.locator('.sankey-flow-card').count(),0);assert.equal(await launcher.evaluate(e=>!!e.closest('.canvas-layer')),false,'the FAB floats over the canvas');await p.screenshot({path:`${out}/add-card-empty.png`});
   await launcher.click();const card=p.locator('.canvas-inline-card');await card.waitFor();
   assert.equal(await p.locator('dialog[open]').count(),0,'Add router opens no dialog');
   assert.equal(await card.evaluate(e=>e.parentElement.classList.contains('canvas-layer')),true);
@@ -38,7 +39,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await p.locator('input').evaluateAll(es=>es.some(e=>/C1-(test|save)-secret/.test(e.value))),false,'no registration secret remains in the DOM');
   const create=writes.find(w=>w.url.endsWith('/routers'));assert.ok(create);assert.equal(create.body.edit.name,'C1-Router');assert.equal(create.body.edit.password,'C1-save-secret');assert.equal(create.body.edit.enabled??false,false);assert.equal(writes.length,2,'registration sends no source policy or enable request');
   await p.screenshot({path:`${out}/add-card-saved.png`});await p.keyboard.press('Escape');
-  await p.reload();await p.locator('.canvas-router-card').getByText('C1-Router',{exact:true}).waitFor();
+  // The saved router is a card on the canvas at once: a dashed Distro card, disabled, no sources.
+  await p.reload();const waiting=p.locator('.sankey-flow-card[data-pending]').filter({hasText:'C1-Router'});await waiting.waitFor();
+  assert.match(await waiting.innerText(),/Disabled/);
   for(const width of [1440,768,390]){
    await p.setViewportSize({width,height:1000});await launcher.click();await card.waitFor();await card.getByLabel('Credential',{exact:true}).fill('C1-close-secret');
    const frame=await p.locator('.canvas-viewport').boundingBox(),box=await card.boundingBox();assert.ok(box.x>=frame.x&&box.x+box.width<=frame.x+frame.width+1);assert.ok(await card.evaluate(e=>e.scrollWidth<=e.clientWidth+1));

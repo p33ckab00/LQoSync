@@ -56,7 +56,14 @@ const fs=require('node:fs');
     assert.equal(Number(await canvas.getByRole('button',{name:/^Configure Access-01, /}).getAttribute('data-column')),3,'Distro in column 3');
     assert.equal(await colOf('tier:ppp'),5,'Service in column 5');
     assert.equal(await canvas.locator('.sankey-column-head').count(),0,'no column headers');
-    assert.equal(await canvas.locator('.canvas-router-card').filter({hasText:/^Router\s*(Core-01|Access-01)/}).count(),0,'routers in the flow are not on the shelf');
+    // No router shelf: a router outside the flow is a dashed Distro card; Add router is a FAB.
+    assert.equal(await canvas.locator('.canvas-router-card, .canvas-add-router').count(),0,'no router shelf');
+    const access02=canvas.locator('.sankey-flow-card[data-pending]').filter({hasText:'Access-02'});
+    assert.equal(Number(await access02.getAttribute('data-column')),3,'a router with no sources waits in the Distro column');
+    assert.match(await access02.innerText(),/No sources read yet/);
+    assert.match(await canvas.locator('.sankey-flow-card[data-pending]').filter({hasText:'Spare-01'}).innerText(),/Disabled/);
+    assert.equal(await canvas.locator('path.sankey-ribbon[data-from="distro:'+await access02.getAttribute('data-node-id').then(x=>x.slice(7))+'"]').count(),0,'a waiting router has no stream');
+    await page.locator('.canvas-add-fab').waitFor();
     // Readable at the default fit on 1440 × 1000: the card name is at least 12 px on screen.
     const scale=await page.locator('.canvas-layer').evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).a);
     const nameSize=await canvas.locator('[data-node-id="tm-node-wan-north"] strong').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize));
@@ -543,7 +550,7 @@ const fs=require('node:fs');
     const view=await canvas.boundingBox();
     for(const b of await canvas.locator('.sankey-card').evaluateAll(cs=>cs.map(c=>c.getBoundingClientRect().toJSON())))
       assert.ok(b.left>=view.x-1&&b.right<=view.x+view.width+1&&b.top>=view.y-1&&b.bottom<=view.y+view.height+1,'Fit view shows every card');
-    assert.equal(await page.locator('.sankey-minimap rect.sankey-minimap-card').count(),await canvas.locator('.sankey-card, .canvas-candidate, .canvas-router-card, .canvas-add-router').count(),'the minimap shows each card');
+    assert.equal(await page.locator('.sankey-minimap rect.sankey-minimap-card').count(),await canvas.locator('.sankey-card, .canvas-candidate').count(),'the minimap shows each card');
     // Infinite canvas: no scroll box; drag the background to pan anywhere; the wheel zooms at the cursor.
     assert.equal(await canvas.evaluate(v=>getComputedStyle(v).overflow),'hidden','no scrollbars');
     const vb=await canvas.boundingBox();

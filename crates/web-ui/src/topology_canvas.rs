@@ -371,7 +371,19 @@ pub(crate) fn Canvas(
                     nodes: nodes.get(),
                     ..s.clone()
                 };
-                live.with(|t| crate::sankey::input(&shown, t.as_ref()))
+                // Routers outside the flow (new, disabled, or with no sources) wait as Distro cards.
+                let routers: Vec<String> = router_workspace.ctx.inventory.with(|i| {
+                    i.as_ref().map_or(Vec::new(), |i| {
+                        i.routers.iter().map(|r| r.id.clone()).collect()
+                    })
+                });
+                live.with(|t| {
+                    crate::sankey::with_pending(
+                        crate::sankey::input(&shown, t.as_ref()),
+                        &shown,
+                        &routers,
+                    )
+                })
             })
         })?;
         let out = crate::sankey::layout(&input, &order.get_value());
@@ -483,8 +495,9 @@ pub(crate) fn Canvas(
                 .collect::<Vec<_>>()
         })
     });
-    // The shelf row goes below everything else: the Sankey, WAN candidates, and draft WANs.
-    let shelf_top = Memo::new(move |_| {
+    // The Add router editor opens below everything else: the Sankey, WAN candidates, and
+    // draft WANs.
+    let add_at = move || {
         let bottom = sk.with(|k| {
             k.as_ref()
                 .map_or(SANKEY_TOP, |(_, o)| o.bounds[3] + SANKEY_TOP + MARGIN)
@@ -494,51 +507,12 @@ pub(crate) fn Canvas(
                 .map(|(_, at)| at[1] + CARD_H + MARGIN)
                 .fold(bottom, f64::max)
         });
-        draft_wans.with(|d| {
+        let bottom = draft_wans.with(|d| {
             d.iter()
                 .map(|(_, _, at)| at[1] + CARD_H + MARGIN)
                 .fold(bottom, f64::max)
-        })
-    });
-    let router_points = Memo::new(move |_| {
-        let bottom = shelf_top.get();
-        // Routers with a Core or Distro card, or a router node, are in the flow.
-        let mut in_flow: Vec<String> = sk.with(|k| {
-            k.as_ref().map_or(Vec::new(), |(_, o)| {
-                o.cards
-                    .iter()
-                    .filter_map(|c| {
-                        c.id.strip_prefix("core:")
-                            .or_else(|| c.id.strip_prefix("distro:"))
-                    })
-                    .map(str::to_string)
-                    .collect()
-            })
         });
-        nodes.with(|ns| {
-            in_flow.extend(
-                ns.iter()
-                    .filter(|n| n.kind != "wan" && n.kind != "group")
-                    .filter_map(|n| n.router_id.clone()),
-            )
-        });
-        let in_flow: Vec<&str> = in_flow.iter().map(String::as_str).collect();
-        router_workspace.ctx.inventory.with(|i| {
-            i.as_ref()
-                .map(|i| router_card_points(i, bottom, &in_flow))
-                .unwrap_or_default()
-        })
-    });
-    let add_at = move || {
-        let bottom = shelf_top.get();
-        // Next to the last router on the shelf row.
-        [
-            router_points.with(|p| {
-                p.last()
-                    .map_or(MARGIN, |(_, at)| at[0] + CARD_W + crate::sankey::GAP)
-            }),
-            bottom,
-        ]
+        [MARGIN, bottom]
     };
     let open_editor = move |editor: CanvasEditor, at: [f64; 2]| {
         if router_busy.get_untracked() {
@@ -1260,6 +1234,19 @@ pub(crate) fn Canvas(
                 })
             }
         };
+        // A router card with no stream and no structure yet: the router has no sources read.
+        let pending = {
+            let id = id.clone();
+            move || {
+                !lqos
+                    && sk.with(|k| {
+                        k.as_ref().is_some_and(|(i, _)| {
+                            !i.segments.iter().any(|x| x.from == id || x.to == id)
+                                && !i.edges.iter().any(|(a, b)| *a == id || *b == id)
+                        })
+                    })
+            }
+        };
         let name = {
             let (router, summary_of) = (router.clone(), summary_of.clone());
             move || match (&router, summary_of()) {
@@ -1269,9 +1256,20 @@ pub(crate) fn Canvas(
             }
         };
         let line = {
-            let (id, summary_of, missing) = (id.clone(), summary_of.clone(), missing.clone());
+            let (id, summary_of, missing, pending) = (
+                id.clone(),
+                summary_of.clone(),
+                missing.clone(),
+                pending.clone(),
+            );
             move || match kind {
                 _ if missing() => "Router not found".to_string(),
+                _ if pending() => if summary_of().is_some_and(|r| !r.enabled) {
+                    "Disabled"
+                } else {
+                    "No sources read yet"
+                }
+                .to_string(),
                 "Core" => {
                     let n = sk.with(|k| {
                         k.as_ref().map_or(0, |(i, _)| {
@@ -1298,11 +1296,18 @@ pub(crate) fn Canvas(
         };
         // The action first, then what the card shows: value, line, and live rate.
         let label = {
-            let (name, missing, line, id) =
-                (name.clone(), missing.clone(), line.clone(), id.clone());
+            let (name, missing, line, id, pending) = (
+                name.clone(),
+                missing.clone(),
+                line.clone(),
+                id.clone(),
+                pending.clone(),
+            );
             let value = c.value;
             move || {
-                let shows = std::iter::once(value_text(Some(value), tiers().0))
+                let shows = (!pending())
+                    .then(|| value_text(Some(value), tiers().0))
+                    .into_iter()
                     .chain((!missing()).then(&line))
                     .chain(live_text(live_of(&id), Some(live_source(&id))))
                     .collect::<Vec<_>>()
@@ -1324,6 +1329,7 @@ pub(crate) fn Canvas(
         view! {
           <button type="button" class="sankey-card sankey-flow-card" data-kind=kind.to_lowercase() data-node-id=id.clone()
             data-missing={let missing=missing.clone();move||missing().then_some("true")}
+            data-pending={let pending=pending.clone();move||pending().then_some("true")}
             data-column=c.column.to_string() aria-label=label
             style:left=format!("{}px",at[0]) style:top=format!("{}px",at[1]) style:height=format!("{}px",c.h)
             on:click=move|_|{
@@ -1336,7 +1342,7 @@ pub(crate) fn Canvas(
             }>
             <span class="canvas-node-top"><span class="canvas-node-kind">{kind}</span></span>
             <strong>{name}</strong>
-            <span class="sankey-value">{value_text(Some(c.value),tiers().0)}</span>
+            <span class="sankey-value" hidden={let pending=pending.clone();move||pending()}>{value_text(Some(c.value),tiers().0)}</span>
             <span class="canvas-flow-line">{line}</span>
             {move||live_text(live_of(&live_id),Some(live_source(&live_id))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
           </button>
@@ -1373,20 +1379,11 @@ pub(crate) fn Canvas(
             at.extend(extra);
         }
         at.extend(
-            router_points
-                .get()
-                .into_iter()
-                .map(|(id, p)| (format!("router:{id}"), p)),
-        );
-        at.extend(
             draft_wans
                 .get()
                 .into_iter()
                 .map(|(id, interface, p)| (format!("draft-wan:{id}:{interface}"), p)),
         );
-        if router_workspace.ctx.inventory.with(Option::is_some) {
-            at.push(("add-router".into(), add_at()));
-        }
         at
     });
     // The canvas size: the cards with their Sankey heights, and room around them.
@@ -1727,7 +1724,7 @@ pub(crate) fn Canvas(
             view!{<li><strong>{name.clone()}</strong>{distro.then(||view!{<small>{line}</small>})}
               <button type="button" class="quiet" disabled=move||router_busy.get() on:click=move|_|{
                 close();
-                let at=router_points.with_untracked(|p|p.iter().find(|(x,_)|x==&id).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
+                let at=points.with_untracked(|p|p.iter().find(|(x,_)|*x==crate::sankey::core_id(&id)||*x==crate::sankey::distro_id(&id)).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
                 open_editor(CanvasEditor::Router(id.clone()),at);
               }>{format!("Configure {name}")}</button></li>}
           }).collect_view()
@@ -1967,7 +1964,7 @@ pub(crate) fn Canvas(
             on:focusin=move|ev: web_sys::FocusEvent|{
               // A card that gets focus outside the view comes to the center of the view.
               let Some(e)=ev.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok()) else {return};
-              let Some(card)=e.closest(".sankey-card, .canvas-candidate, .canvas-router-card, .canvas-add-router").ok().flatten() else {return};
+              let Some(card)=e.closest(".sankey-card, .canvas-candidate").ok().flatten() else {return};
               let (Some(v),r)=(viewport.get_untracked(),card.get_bounding_client_rect()) else {return};
               let b=v.get_bounding_client_rect();
               let inside=r.left()>=b.left()&&r.right()<=b.right()&&r.top()>=b.top()&&r.bottom()<=b.bottom();
@@ -2007,22 +2004,6 @@ pub(crate) fn Canvas(
                       on:click={let (id,router,interface)=(id.clone(),router.clone(),interface.clone());move|_|open_wan(id.clone(),router.clone(),interface.clone(),p)}>{icon(ICON_SETTINGS)}</button>
                   </section>}
                 }).collect_view()}
-                <For each=move||router_points.get() key=|p|p.0.clone() children=move|(id,_)|{
-                  let id=StoredValue::new(id);
-                  let current=move||router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id.get_value()).cloned()));
-                  let at=move||router_points.with(|p|p.iter().find(|(r,_)|r==&id.get_value()).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
-                  view!{<button type="button" class="canvas-router-card" aria-label=move||current().map(|r|format!("Configure {}",r.name)).unwrap_or_default()
-                    style:left=move||format!("{}px",at()[0]) style:top=move||format!("{}px",at()[1]) on:click=move|_|open_editor(CanvasEditor::Router(id.get_value()),at())>
-                    <span class="canvas-node-kind">"Router"</span><strong>{move||current().map(|r|r.name).unwrap_or_default()}</strong>
-                    <span>{move||current().map(|r|if r.enabled{"Configured"}else{"Disabled"}).unwrap_or("Loading")}</span>
-                  </button>}
-                }/>
-                <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>
-                  <button type="button" class="canvas-add-router" aria-label="Add router" title="Add router"
-                    style:left=move||format!("{}px",add_at()[0]) style:top=move||format!("{}px",add_at()[1]) on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>
-                    {icon(ICON_PLUS)}<strong>"Add router"</strong>
-                  </button>
-                </Show>
                 </div>
                 <crate::topology_studio_preview::CandidateOverlay projection saved=data points direction/>
                 {details}
@@ -2189,6 +2170,12 @@ pub(crate) fn Canvas(
             <button type="button" class="quiet" aria-label="Fit view" title="Fit view" on:click=move|_|fit_view()>{icon(ICON_FIT)}</button>
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
+        <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>
+          <button type="button" class="canvas-add-fab" title="Add router" disabled=move||router_busy.get()
+            on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>
+            {icon(ICON_PLUS)}<span>"Add router"</span>
+          </button>
+        </Show>
         <crate::app::Theme icons=true/>
         <dialog node_ref=dialog class="topology-dialog canvas-dialog" data-panel=move||match panel.get(){Some(Panel::Step(Step::Wans|Step::Services))=>"inventory",_=>"settings"} aria-labelledby="canvas-dialog-title"
           on:close=move|_|{

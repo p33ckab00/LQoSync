@@ -22,27 +22,6 @@ impl CanvasEditor {
     }
 }
 
-/// Registered routers occupy the free space below the current graph.
-pub(crate) fn router_card_points(
-    inventory: &web_contract::routers::RouterInventory,
-    bottom: f64,
-    in_flow: &[&str],
-) -> Vec<(String, [f64; 2])> {
-    // The shelf: one row below the Sankey for the routers that have no Core or Distro card yet.
-    inventory
-        .routers
-        .iter()
-        .filter(|r| !in_flow.contains(&r.id.as_str()))
-        .enumerate()
-        .map(|(i, r)| {
-            (
-                r.id.clone(),
-                [MARGIN + i as f64 * (CARD_W + crate::sankey::GAP), bottom],
-            )
-        })
-        .collect()
-}
-
 /// Form controls and editable ancestors consume their own camera gestures.
 pub(crate) fn canvas_control(tag: &str, editable: bool) -> bool {
     editable
@@ -1376,35 +1355,6 @@ mod tests {
         assert_eq!(
             CanvasEditor::Group("r1".into(), ppp, "g".into()).node_id(),
             None
-        );
-    }
-
-    #[test]
-    fn every_registered_router_has_a_settings_card() {
-        let inventory = web_contract::routers::RouterInventory {
-            routers: vec!["r1", "r2", "r3"]
-                .into_iter()
-                .map(|id| web_contract::routers::RouterSummary {
-                    id: id.into(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let cards = router_card_points(&inventory, 500.0, &[]);
-        assert_eq!(
-            cards.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-            vec!["r1", "r2", "r3"]
-        );
-        // One row below the Sankey: the shelf adds height once, not once for each router.
-        assert!(cards[0].1[1] >= 500.0);
-        assert_eq!(cards[1].1[1], cards[0].1[1]);
-        assert!(cards[1].1[0] >= cards[0].1[0] + CARD_W);
-        // A router with a Core or Distro card is in the flow, not on the shelf.
-        let shelf = router_card_points(&inventory, 500.0, &["r2"]);
-        assert_eq!(
-            shelf.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-            vec!["r1", "r3"]
         );
     }
 
