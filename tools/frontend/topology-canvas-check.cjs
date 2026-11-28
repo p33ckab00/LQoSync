@@ -122,6 +122,7 @@ const fs=require('node:fs');
     await attention.getByText(/^2 subscribers in the fallback node/).waitFor();
     await attention.getByRole('button',{name:'Show',exact:true}).click();
     const fallbackTable=page.getByRole('region',{name:'Subscribers · fallback node'});await fallbackTable.waitFor();
+    await fallbackTable.getByText('No subscribers in the fallback node.',{exact:true}).waitFor();
     await fallbackTable.getByRole('button',{name:'Close subscribers',exact:true}).click();await fallbackTable.waitFor({state:'hidden'});
     await page.unroute('**/api/v1/topology');await page.getByRole('button',{name:'Reload view',exact:true}).click();
     // Toolbar: text tabs, one status chip with its details, and the WAN legend.

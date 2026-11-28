@@ -1,5 +1,5 @@
 //! The subscriber table side panel (UX Phase 4A): opens from a Service card or the canvas search.
-use crate::subscriber_table_model::{TableQuery, card_lines, cells};
+use crate::subscriber_table_model::{TableQuery, card_lines, cells, empty_text};
 use crate::topology_canvas::icon;
 use crate::topology_canvas_model::tier_name;
 use crate::topology_model::Change;
@@ -31,6 +31,8 @@ pub(crate) fn SubscriberTable(
     data: RwSignal<Option<TopologySummary>>,
     /// The canvas hosts the change dialog of this signal.
     action: RwSignal<Option<Change>>,
+    /// True while the canvas draws the path of the selected subscriber.
+    traced: Signal<bool>,
 ) -> impl IntoView {
     let rows = RwSignal::new(Vec::<SubscriberRow>::new());
     let total = RwSignal::new(None::<u64>);
@@ -103,6 +105,8 @@ pub(crate) fn SubscriberTable(
             }
             filter.set(q.q.clone());
             notice.set(String::new());
+            // A new list: the selection of the old list does not apply.
+            picked.set(None);
             rows.set(Vec::new());
             total.set(None);
             fetch(None);
@@ -137,9 +141,25 @@ pub(crate) fn SubscriberTable(
         })
     };
     let close = move || {
+        let kind = query.get_untracked().and_then(|q| q.kind);
         query.set(None);
         picked.set(None);
-        if let Some(e) = opener.get_value().filter(|e| e.is_connected()) {
+        // The opener can be gone (the card details) or hidden (the status details): then the
+        // Service card of the table, else the canvas search, gets the focus.
+        let back = opener
+            .get_value()
+            .filter(|e| e.is_connected() && e.offset_parent().is_some())
+            .or_else(|| {
+                let at = kind.map_or(".canvas-find".to_string(), |k| {
+                    format!(".sankey-card[data-node-id=\"tier:{k}\"]")
+                });
+                document()
+                    .query_selector(&at)
+                    .ok()
+                    .flatten()
+                    .and_then(|e| e.dyn_into().ok())
+            });
+        if let Some(e) = back {
             let _ = e.focus();
         }
         opener.set_value(None);
@@ -159,7 +179,7 @@ pub(crate) fn SubscriberTable(
             <button type="button" class="canvas-tool" aria-label="Close subscribers" title="Close subscribers"
               on:click=move|_|close()>{icon("m6 6 12 12M18 6 6 18")}</button>
           </header>
-          <input node_ref=field type="search" aria-label="Filter subscribers" placeholder="Name, IP, or MAC"
+          <input node_ref=field type="search" aria-label="Filter subscribers" placeholder="Name, IP, or MAC" maxlength="128"
             prop:value=move||filter.get()
             on:input=move|ev|{
               filter.set(event_target_value(&ev));notice.set(String::new());
@@ -172,8 +192,7 @@ pub(crate) fn SubscriberTable(
           <p class="canvas-notice" hidden=move||notice.with(String::is_empty)>{move||notice.get()}</p>
           <p class="notice" role="alert" hidden=move||error.with(String::is_empty)>{move||error.get()}</p>
           <p class="subscriber-empty" hidden=move||total.get()!=Some(0)>{move||{
-            let t=filter.get();
-            if t.is_empty(){"No subscribers for this service.".to_string()}else{format!("No subscriber matches \"{t}\".")}
+            query.with(|q|q.as_ref().map(|q|empty_text(q,&filter.get())).unwrap_or_default())
           }}</p>
           <div class="subscriber-scroll" hidden=move||rows.with(Vec::is_empty)>
             <table class="subscriber-table">
@@ -203,7 +222,12 @@ pub(crate) fn SubscriberTable(
             </table>
           </div>
           <button type="button" class="quiet" hidden=move||next.with(Option::is_none)
-            on:click=move|_|fetch(next.get_untracked())>"Load more"</button>
+            on:click=move|_|{
+              // One read for each cursor: a second click waits for the next cursor.
+              let cursor=next.get_untracked();
+              next.set(None);
+              if cursor.is_some(){fetch(cursor);}
+            }>"Load more"</button>
           {move||picked.get().map(|r|{
             let lines=card_lines(&r,&|id|node_name.run(id.to_string()),&|id|router_name.run(id.to_string()),&plan_name);
             let (pin,plan)=(Change::SubscriberPin(r.id.clone(),r.pin.clone()),Change::SubscriberPlan(r.id.clone(),r.plan_id.clone()));
@@ -211,6 +235,8 @@ pub(crate) fn SubscriberTable(
               <section class="subscriber-card" role="region" aria-label=format!("Subscriber {}",r.name)>
                 <h3>{r.name.clone()}</h3>
                 {(r.state!="online").then(||view!{<p class="subscriber-empty">"Offline. No path on the canvas."</p>})}
+                {let online=r.state=="online";move||(online && !traced.get()).then(||view!{
+                  <p class="subscriber-empty">"No path on the canvas: its WAN or profile card is not in the Sankey."</p>})}
                 <dl>{lines.into_iter().map(|(k,v)|view!{<div><dt>{k}</dt><dd>{v}</dd></div>}).collect_view()}</dl>
                 <div class="form-actions">
                   <button type="button" class="quiet" disabled=locked on:click=move|_|action.set(Some(pin.clone()))>

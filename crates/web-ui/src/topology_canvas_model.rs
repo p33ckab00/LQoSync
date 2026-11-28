@@ -633,6 +633,16 @@ pub(crate) fn age_text(seconds: u64) -> String {
     }
 }
 
+/// The bottom padding of a fit with a panel of `below` px over the bottom of a `view` px view.
+/// Without 120 px left for the cards, the fit ignores the panel: a tiny fit helps nobody.
+pub(crate) fn fit_room(view: f64, top: f64, bottom: f64, below: f64) -> f64 {
+    if view - top - below >= 120.0 {
+        bottom.max(below)
+    } else {
+        bottom
+    }
+}
+
 /// One group of exceptions in the status details (UX Phase 4A).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Exception {
@@ -1428,6 +1438,15 @@ mod tests {
                 Exception::Fallback(3),
             ]
         );
+    }
+
+    #[test]
+    fn the_fit_keeps_room_above_the_panel_only_when_there_is_room() {
+        // top 130, bottom 120: a 900 px view with a 400 px panel keeps 370 px for the cards.
+        assert_eq!(fit_room(900.0, 130.0, 120.0, 400.0), 400.0);
+        // A short view (390 px) has no 120 px left above the panel: fit as without the panel.
+        assert_eq!(fit_room(390.0, 130.0, 120.0, 250.0), 120.0);
+        assert_eq!(fit_room(900.0, 130.0, 120.0, 0.0), 120.0);
     }
 
     // --- Studio status (UX Phase 1) ---

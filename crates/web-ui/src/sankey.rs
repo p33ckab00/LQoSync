@@ -384,6 +384,16 @@ pub fn route(i: &Input, from: &str, to: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The Service card that a profile card feeds: the target of its stream or structure edge.
+pub fn tier_of(i: &Input, card: &str) -> Option<String> {
+    i.segments
+        .iter()
+        .map(|s| (&s.from, &s.to))
+        .chain(i.edges.iter().map(|(a, b)| (a, b)))
+        .find(|(a, b)| *a == card && b.starts_with("tier:"))
+        .map(|(_, b)| b.clone())
+}
+
 /// One SVG path through the cards: from the right middle of each card to the left middle of the
 /// next, and across each card in between. Layout coordinates, as the ribbons.
 pub fn thread(s: &Sankey, ids: &[String]) -> Option<String> {
@@ -1981,6 +1991,16 @@ mod tests {
         assert_eq!(d.matches('C').count(), 3, "one curve for each card pair");
         let missing = [ids[0].clone(), "missing".to_string()];
         assert_eq!(thread(&k, &missing), None);
+    }
+
+    #[test]
+    fn the_service_of_a_profile_comes_from_its_stream() {
+        let mut i = input(&mixed().0, None);
+        assert_eq!(tier_of(&i, "dhcp-1").as_deref(), Some("tier:dhcp"));
+        assert_eq!(tier_of(&i, "ppp-1").as_deref(), Some("tier:ppp"));
+        i.segments.retain(|s| s.from != "ppp-1");
+        i.edges.retain(|(a, _)| a != "ppp-1");
+        assert_eq!(tier_of(&i, "ppp-1"), None, "no stream to a service card");
     }
 
     #[test]

@@ -39,8 +39,9 @@ const fs=require('node:fs');
     assert.equal(await rows.count(),1);
     await filter.fill('nomatch');await panel.getByText('No subscriber matches "nomatch".',{exact:true}).waitFor();
     assert.equal(await panel.locator('.subscriber-scroll').isVisible(),false,'no empty table');
-    // Escape closes the panel; the focus returns to the opener.
+    // Escape closes the panel; the opener (the card details) is gone, so the Service card gets the focus.
     await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-node-id')),'tier:ppp','the focus returns to the Service card');
     // The canvas search finds a subscriber by IP address, over all services.
     const find=page.getByLabel('Find subscriber',{exact:true});
     await find.fill('192.0.2.16');await find.press('Enter');
@@ -138,6 +139,32 @@ const fs=require('node:fs');
       const b=await l.boundingBox();
       assert.ok(b.y+b.height<=pb.y+1||b.y>=pb.y+pb.height-1||b.x+b.width<=pb.x+1||b.x>=pb.x+pb.width-1,`${sel} is outside the subscriber panel`);
     }
+    await page.unroute('**/api/v1/topology/subscribers*');
+    // Both search fields take at most 128 characters (the read refuses longer text).
+    assert.equal(await filter.getAttribute('maxlength'),'128');
+    assert.equal(await page.getByLabel('Find subscriber',{exact:true}).getAttribute('maxlength'),'128');
+    // A new list clears the selection of the old list and its path.
+    await panel.getByRole('button',{name:'Select account-03',exact:true}).click();await card.waitFor();
+    const find2=page.getByLabel('Find subscriber',{exact:true});await find2.fill('192.0.2.16');await find2.press('Enter');
+    await page.getByRole('region',{name:'Subscribers · "192.0.2.16"'}).waitFor();
+    assert.equal(await page.getByRole('region',{name:'Subscriber account-03'}).count(),0,'no old card');
+    assert.equal(await canvas.locator('path.sankey-path').count(),0,'no old path');
+    await page.keyboard.press('Escape');
+    // An online subscriber whose profile card is not in the Sankey: the card says why there is no path.
+    await page.route('**/api/v1/topology/subscribers*',async r=>{const res=await r.fetch();const j=await res.json();
+      for(const x of j.items)if(x.name==='account-02')x.node='tm-node-missing';await r.fulfill({response:res,json:j});});
+    await tier.focus();await page.keyboard.press('Enter');await details.getByRole('button',{name:'Open subscribers',exact:true}).click();
+    await panel.getByRole('button',{name:'Select account-02',exact:true}).click();
+    await page.getByRole('region',{name:'Subscriber account-02'}).getByText('No path on the canvas: its WAN or profile card is not in the Sankey.',{exact:true}).waitFor();
+    await page.unroute('**/api/v1/topology/subscribers*');
+    // "Load more" reads each cursor once, also on a double click.
+    let cursors=0;
+    await page.route('**/api/v1/topology/subscribers*',async r=>{const url=new URL(r.request().url());
+      if(url.searchParams.has('cursor')){cursors++;await new Promise(f=>setTimeout(f,400));await r.fulfill({json:{snapshot_id:'s',total:3,items:[],next_cursor:null}});return;}
+      const res=await r.fetch();const j=await res.json();j.next_cursor='s~0~3';await r.fulfill({response:res,json:j});});
+    await filter.fill('account');await panel.getByRole('button',{name:'Load more',exact:true}).waitFor();
+    await panel.getByRole('button',{name:'Load more',exact:true}).dblclick();await page.waitForTimeout(1200);
+    assert.equal(cursors,1,'one read for one cursor');
     await page.unroute('**/api/v1/topology/subscribers*');
     assert.deepEqual(errors,[]);
     console.log('subscriber table check passed');

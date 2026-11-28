@@ -1054,7 +1054,8 @@ pub(crate) fn Canvas(
         sk.with(|k| {
             let (i, o) = k.as_ref()?;
             let mut ids = crate::sankey::route(i, &wan, &node)?;
-            let tier = format!("tier:{}", r.kind);
+            // The Service card that the profile feeds; the first identity kind can differ.
+            let tier = crate::sankey::tier_of(i, &node).unwrap_or(format!("tier:{}", r.kind));
             if o.cards.iter().any(|c| c.id == tier) {
                 ids.push(tier);
             }
@@ -1483,7 +1484,7 @@ pub(crate) fn Canvas(
             return;
         }
         let [top, right, bottom, left] = FIT_PAD;
-        let bottom = bottom.max(below);
+        let bottom = fit_room(h, top, bottom, below);
         let (z, x, y) = fit(b, [w - left - right, h - top - bottom]);
         zoom.set(z);
         pan.set([
@@ -1850,7 +1851,7 @@ pub(crate) fn Canvas(
           format!("--studio-left:{x}px;--studio-top:{y}px;--studio-width:{w}px;--studio-height:{h}px")
         }>
         <div class="sankey-toolbar">
-          <input type="search" class="canvas-find" aria-label="Find subscriber" placeholder="Name, IP, or MAC"
+          <input type="search" class="canvas-find" aria-label="Find subscriber" placeholder="Name, IP, or MAC" maxlength="128"
             prop:value=move||find.get() on:input=move|ev|find.set(event_target_value(&ev))
             on:keydown=move|ev:web_sys::KeyboardEvent|{
               let q=find.get_untracked().trim().to_string();
@@ -2250,6 +2251,7 @@ pub(crate) fn Canvas(
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
         <crate::subscriber_table::SubscriberTable session query=table_query picked data action=adopt
+          traced=Signal::derive(move||thread.with(Option::is_some))
           node_name=Callback::new(move|id:String|nodes.with(|ns|ns.iter().find(|n|n.id==id).map(|n|n.name.clone())))
           router_name=Callback::new(move|id:String|router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id).map(|r|r.name.clone()))))/>
         <Show when=move||router_workspace.ctx.inventory.with(Option::is_some)>

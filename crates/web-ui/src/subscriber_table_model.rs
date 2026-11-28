@@ -49,6 +49,17 @@ fn live(bps: Option<[u64; 2]>) -> String {
     }
 }
 
+/// The text of an empty table: no match for the filter, or no rows at all.
+pub(crate) fn empty_text(q: &TableQuery, filter: &str) -> String {
+    if !filter.is_empty() {
+        format!("No subscriber matches \"{filter}\".")
+    } else if q.state.as_deref() == Some("fallback") {
+        "No subscribers in the fallback node.".into()
+    } else {
+        "No subscribers for this service.".into()
+    }
+}
+
 pub(crate) fn cells(
     row: &SubscriberRow,
     node_name: &dyn Fn(&str) -> Option<String>,
@@ -262,6 +273,27 @@ mod tests {
                 ("Distro", "Access-01"),
                 ("Local plan", "Source rate (no local plan)")
             ]
+        );
+    }
+
+    #[test]
+    fn the_empty_table_says_why() {
+        let service = TableQuery {
+            kind: Some("ppp".into()),
+            ..Default::default()
+        };
+        assert_eq!(empty_text(&service, ""), "No subscribers for this service.");
+        assert_eq!(
+            empty_text(&service, "abc"),
+            "No subscriber matches \"abc\"."
+        );
+        let fallback = TableQuery {
+            state: Some("fallback".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            empty_text(&fallback, ""),
+            "No subscribers in the fallback node."
         );
     }
 
