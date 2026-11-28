@@ -121,6 +121,23 @@ const fs=require('node:fs');
       await panel.getByText(has,{exact:false}).first().waitFor();
       await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
     }
+    // A cog opens a card's settings. A router card is itself the configure button; its card has
+    // the discovery actions of that router only.
+    await canvas.getByRole('button',{name:'Configure Core-01',exact:true}).click();
+    const coreCard=page.getByRole('group',{name:'Core-01',exact:true});await coreCard.waitFor();
+    const discover=coreCard.getByRole('region',{name:'Discover'});
+    await discover.getByRole('button',{name:'Find WAN interfaces'}).waitFor();
+    assert.equal(await discover.getByRole('heading',{name:'Access-02'}).count(),0,'only this router');
+    await page.keyboard.press('Escape');await coreCard.waitFor({state:'hidden'});
+    await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
+    const wanSettings=page.getByRole('group',{name:'WAN North',exact:true});await wanSettings.waitFor();
+    await page.keyboard.press('Escape');await wanSettings.waitFor({state:'hidden'});
+    // A router opens from its step panel too, with or without a card on the canvas.
+    await setup.getByRole('button',{name:/Distro routers$/}).click();
+    const distroPanel=page.getByRole('dialog',{name:'Distro routers'});await distroPanel.waitFor();
+    await distroPanel.getByRole('button',{name:'Configure Access-02',exact:true}).click();
+    const accessCard=page.getByRole('group',{name:'Access-02',exact:true});await accessCard.waitFor();
+    await page.keyboard.press('Escape');await accessCard.waitFor({state:'hidden'});
     // A complete install: the strip collapses to one button that expands it again.
     await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const j=await res.json();j.output_target='v3_pair';await r.fulfill({response:res,json:j});});
     await page.reload();

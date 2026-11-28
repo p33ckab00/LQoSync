@@ -55,7 +55,7 @@ pub(crate) fn Inventory(
     #[prop(optional)]
     part: InventoryPart,
     /// Only this router (a router card). `None`: every router.
-    #[prop(optional)]
+    #[prop(optional_no_strip)]
     router: Option<String>,
 ) -> impl IntoView {
     let only = StoredValue::new(router);

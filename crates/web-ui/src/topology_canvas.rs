@@ -790,6 +790,7 @@ pub(crate) fn Canvas(
             .unwrap_or(&label)
             .to_string();
         let card_name = n.name.clone();
+        let cog_label = format!("Configure {}", n.name);
         let height = move || id.with_value(|i| box_of(i)).map_or(CARD_H, |b| b.h);
         let column = move || id.with_value(|i| box_of(i)).map_or(0, |b| b.column);
         let value = move || id.with_value(|i| box_of(i)).map(|b| b.value);
@@ -855,6 +856,11 @@ pub(crate) fn Canvas(
             <span class="canvas-node-meta"><span>{rate}</span>{members.map(|m|view!{<span>{m}</span>})}</span>
             {warning.map(|t|view!{<span class="canvas-node-warning">{t}</span>})}
           </button>
+          // A WAN card's cog: a sibling of the card button, on its corner, as buttons cannot nest.
+          {is_wan.then(||view!{<button type="button" class="canvas-tool canvas-card-cog" aria-label=cog_label.clone() title="Settings"
+            aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)
+            style:left=move||format!("{}px",pos()[0]+CARD_W-40.0) style:top=move||format!("{}px",pos()[1]+4.0)
+            on:click=move|_|{ selected.set(Some(id.get_value())); popover.set(false); open(Panel::Node); }>{icon(ICON_SETTINGS)}</button>})}
         }
     };
     // Inventory actions from the router reads.
@@ -1397,9 +1403,9 @@ pub(crate) fn Canvas(
                 })}
     }.into_any()
     };
-    let inventory = move |part: InventoryPart| {
+    let inventory = move |part: InventoryPart, router: Option<String>| {
         view!{
-                <crate::topology_inventory::Inventory session data reload locked action=read_action part
+                <crate::topology_inventory::Inventory session data reload locked action=read_action part router
                   show=Callback::new(move|card:String|{
                     close();
                     selected.set(Some(card.clone()));
@@ -1793,7 +1799,7 @@ pub(crate) fn Canvas(
                   let id=StoredValue::new(id);
                   let current=move||router_workspace.ctx.inventory.with(|i|i.as_ref().and_then(|i|i.routers.iter().find(|r|r.id==id.get_value()).cloned()));
                   let at=move||router_points.with(|p|p.iter().find(|(r,_)|r==&id.get_value()).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
-                  view!{<button type="button" class="canvas-router-card" aria-label=move||current().map(|r|format!("{}, Router settings",r.name)).unwrap_or_default()
+                  view!{<button type="button" class="canvas-router-card" aria-label=move||current().map(|r|format!("Configure {}",r.name)).unwrap_or_default()
                     style:left=move||format!("{}px",at()[0]) style:top=move||format!("{}px",at()[1]) on:click=move|_|open_editor(CanvasEditor::Router(id.get_value()),at())>
                     <span class="canvas-node-kind">"Router"</span><strong>{move||current().map(|r|r.name).unwrap_or_default()}</strong>
                     <span>{move||current().map(|r|if r.enabled{"Configured"}else{"Disabled"}).unwrap_or("Loading")}</span>
@@ -1867,7 +1873,8 @@ pub(crate) fn Canvas(
                         })}
                       </div></Show>}.into_any(),
                       Some(CanvasEditor::Group(router_id,kind,_))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::GroupCard state=router_workspace router_id kind visible=fields_visible data projection busy=router_busy on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
-                      Some(CanvasEditor::Router(id))=>view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider></div>}.into_any(),
+                      Some(CanvasEditor::Router(id))=>{let discover_id=id.clone();view!{<div class="canvas-inline-body"><leptos::context::Provider value=router_workspace.ctx><crate::topology_router_cards::ConnectionCard state=router_workspace router_id=id.clone() visible=fields_visible data projection busy=router_busy reload_canvas=Callback::new(move|()|reload.run(())) on_closed=Callback::new(move|()|close()) load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/></leptos::context::Provider>
+                        <section class="canvas-discover" aria-label="Discover"><h3>"Discover"</h3>{inventory(InventoryPart::All,Some(discover_id))}</section></div>}.into_any()},
                       _=>view!{<Show when=move||fields_visible.get()><div class="canvas-inline-body">
                         <NodeEditor data forms selected locked flush act=Callback::new(move|(c,d)|act(c,d)) send=Callback::new(submit) close=Callback::new(move|()|close())
                           unlink=Callback::new(move|(from,to)|remove_link(from,to)) status/>
@@ -2001,7 +2008,7 @@ pub(crate) fn Canvas(
             {move||match panel.get(){
               Some(Panel::Node)=>().into_any(),
               Some(Panel::Inventory)=>view!{
-                {add_group()}{wan_form_view()}{inventory(InventoryPart::All)}
+                {add_group()}{wan_form_view()}{inventory(InventoryPart::All,None)}
               }.into_any(),
               Some(Panel::Settings)=>view!{
                 {start_empty()}{speed_lines()}{wan_failover()}{routing_lists()}
@@ -2018,7 +2025,7 @@ pub(crate) fn Canvas(
               Some(Panel::Excluded)=>excluded_view(),
               Some(Panel::Step(Step::Core))=>configure_routers(false),
               Some(Panel::Step(Step::Wans))=>view!{
-                {wan_form_view()}{inventory(InventoryPart::Wans)}{wan_failover()}{routing_lists()}
+                {wan_form_view()}{inventory(InventoryPart::Wans,None)}{wan_failover()}{routing_lists()}
               }.into_any(),
               Some(Panel::Step(Step::Libreqos))=>view!{
                 <dl class="router-facts">{move||data.with(|d|d.as_ref().map(|s|view!{
@@ -2032,7 +2039,7 @@ pub(crate) fn Canvas(
                 {configure_routers(true)}{add_group()}{allocation_view()}{speed_lines()}
               }.into_any(),
               Some(Panel::Step(Step::Services))=>view!{
-                {inventory(InventoryPart::Sources)}{excluded_view()}
+                {inventory(InventoryPart::Sources,None)}{excluded_view()}
               }.into_any(),
               None=>().into_any(),
             }}
