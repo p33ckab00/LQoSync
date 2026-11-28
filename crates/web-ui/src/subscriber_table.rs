@@ -43,6 +43,7 @@ pub(crate) fn SubscriberTable(
     let opener = StoredValue::new_local(None::<web_sys::HtmlElement>);
     let field = NodeRef::<leptos::html::Input>::new();
     let restart = RwSignal::new(0u32);
+    let typed = StoredValue::new(0u32);
     let fetch = move |cursor: Option<String>| {
         let Some(q) = query.get_untracked() else {
             return;
@@ -160,7 +161,13 @@ pub(crate) fn SubscriberTable(
           </header>
           <input node_ref=field type="search" aria-label="Filter subscribers" placeholder="Name, IP, or MAC"
             prop:value=move||filter.get()
-            on:input=move|ev|{filter.set(event_target_value(&ev));notice.set(String::new());fetch(None);}/>
+            on:input=move|ev|{
+              filter.set(event_target_value(&ev));notice.set(String::new());
+              // One read after the typing stops (250 ms), not one for each key.
+              typed.update_value(|n|*n+=1);
+              let mine=typed.get_value();
+              set_timeout(move||if typed.try_get_value()==Some(mine){fetch(None);},std::time::Duration::from_millis(250));
+            }/>
           <p class="subscriber-count" aria-live="polite">{move||total.get().map(|t|format!("{t} subscriber{}",if t==1{""}else{"s"}))}</p>
           <p class="canvas-notice" hidden=move||notice.with(String::is_empty)>{move||notice.get()}</p>
           <p class="notice" role="alert" hidden=move||error.with(String::is_empty)>{move||error.get()}</p>
@@ -176,7 +183,8 @@ pub(crate) fn SubscriberTable(
                 <th scope="col">"Live"</th><th scope="col">"State"</th><th scope="col">"Schedule"</th>
               </tr></thead>
               <tbody>
-                <For each=move||rows.get() key=|r|r.id.clone() children=move|r|{
+                <For each=move||rows.get() key=|r|format!("{r:?}") children=move|r|{
+                  // The key is the whole row: a reload with new values builds the row again.
                   // The names follow the node and router lists, which can load after the rows.
                   let c=Memo::new({let r=r.clone();move|_|names(&r)});
                   let name=r.name.clone();

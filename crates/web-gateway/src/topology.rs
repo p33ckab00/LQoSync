@@ -254,6 +254,25 @@ pub fn subscriber_rows(
     now: u64,
 ) -> TopologyReply {
     let telemetry = telemetry.filter(|t| t.version == 1 && crate::throughput::fresh(t, now));
+    // One pass over the observations and the hosts for each request, not one for each row.
+    let mut linked: std::collections::HashMap<&str, Vec<&Observation>> =
+        std::collections::HashMap::new();
+    for o in &view.observations {
+        if let Some(id) = &o.subscriber_id {
+            linked.entry(id.as_str()).or_default().push(o);
+        }
+    }
+    let mut rates: std::collections::HashMap<std::net::IpAddr, [u64; 2]> =
+        std::collections::HashMap::new();
+    for (ip, r) in telemetry
+        .iter()
+        .flat_map(|t| t.hosts.values())
+        .flat_map(|h| h.iter())
+    {
+        let sum = rates.entry(*ip).or_default();
+        sum[0] += crate::throughput::bps(r.down_mbps);
+        sum[1] += crate::throughput::bps(r.up_mbps);
+    }
     let rows: Vec<SubscriberRow> = view
         .subscribers
         .iter()
@@ -262,7 +281,13 @@ pub fn subscriber_rows(
                 .as_ref()
                 .is_none_or(|k| s.identities.iter().any(|i| i.kind == *k))
         })
-        .map(|s| row(view, s, telemetry))
+        .map(|s| {
+            row(
+                s,
+                linked.get(s.id.as_str()).map_or(&[][..], Vec::as_slice),
+                &rates,
+            )
+        })
         .filter(|r| {
             let state = match q.state.as_deref() {
                 None => true,
@@ -282,15 +307,10 @@ pub fn subscriber_rows(
 }
 
 fn row(
-    view: &TopologyView,
     s: &Subscriber,
-    telemetry: Option<&crate::throughput::Telemetry>,
+    linked: &[&Observation],
+    rates: &std::collections::HashMap<std::net::IpAddr, [u64; 2]>,
 ) -> SubscriberRow {
-    let linked: Vec<&Observation> = view
-        .observations
-        .iter()
-        .filter(|o| o.subscriber_id.as_deref() == Some(s.id.as_str()))
-        .collect();
     let first = s.identities.first();
     let name = linked.first().map(|o| o.name.clone()).unwrap_or_else(|| {
         first
@@ -304,27 +324,19 @@ fn row(
             .unwrap_or_else(|| s.id.clone())
     });
     let mut macs: Vec<String> = Vec::new();
-    for o in &linked {
+    for o in linked {
         if !o.mac.is_empty() && !macs.contains(&o.mac) {
             macs.push(o.mac.clone());
         }
     }
     let ips = s.active.as_ref().map_or(Vec::new(), |a| a.ips.clone());
-    let live_bps = telemetry.and_then(|t| {
-        let rates: Vec<&crate::throughput::HostRate> = ips
-            .iter()
-            .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
-            .flat_map(|ip| t.hosts.values().filter_map(move |h| h.get(&ip)))
-            .collect();
-        (!rates.is_empty()).then(|| {
-            rates.iter().fold([0, 0], |[d, u], r| {
-                [
-                    d + crate::throughput::bps(r.down_mbps),
-                    u + crate::throughput::bps(r.up_mbps),
-                ]
-            })
-        })
-    });
+    let found: Vec<[u64; 2]> = ips
+        .iter()
+        .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .filter_map(|ip| rates.get(&ip).copied())
+        .collect();
+    let live_bps =
+        (!found.is_empty()).then(|| found.iter().fold([0, 0], |[d, u], r| [d + r[0], u + r[1]]));
     SubscriberRow {
         id: s.id.clone(),
         name,

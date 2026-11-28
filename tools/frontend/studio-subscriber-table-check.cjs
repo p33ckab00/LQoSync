@@ -120,6 +120,25 @@ const fs=require('node:fs');
     await panel.getByRole('button',{name:'Close subscribers',exact:true}).click();await panel.waitFor({state:'hidden'});
     assert.equal(await canvas.locator('path.sankey-path').count(),0,'no path after close');
     assert.ok(await canvas.locator('path.sankey-ribbon:not(.dim)').count()>0,'not every ribbon is dimmed after close');
+    // Review fix 1: a reload shows the new values of a row with the same ID.
+    let moved=false;
+    await page.route('**/api/v1/topology/subscribers*',async r=>{const res=await r.fetch();const j=await res.json();
+      if(moved)for(const x of j.items)if(x.name==='account-02')x.wan='tm-node-wan-south';
+      await r.fulfill({response:res,json:j});});
+    await tier.focus();await page.keyboard.press('Enter');await details.getByRole('button',{name:'Open subscribers',exact:true}).click();
+    await panel.waitFor();await rows.nth(2).waitFor();
+    moved=true;await filter.fill('account-0');await page.waitForTimeout(1500);
+    assert.equal((await cells('account-02'))[4],'WAN South','the row shows its new WAN');
+    await panel.getByRole('button',{name:'Select account-02',exact:true}).click();
+    await page.getByRole('region',{name:'Subscriber account-02'}).getByText('WAN South',{exact:true}).waitFor();
+    // Review fix 2: the panel covers no canvas control.
+    const pb=await panel.boundingBox();
+    for(const sel of ['.canvas-zoom','.canvas-add-fab','.canvas-appearance','.sankey-minimap','.canvas-setup']){
+      const l=page.locator(sel).first();if(!(await l.count())||!(await l.isVisible()))continue;
+      const b=await l.boundingBox();
+      assert.ok(b.y+b.height<=pb.y+1||b.y>=pb.y+pb.height-1||b.x+b.width<=pb.x+1||b.x>=pb.x+pb.width-1,`${sel} is outside the subscriber panel`);
+    }
+    await page.unroute('**/api/v1/topology/subscribers*');
     assert.deepEqual(errors,[]);
     console.log('subscriber table check passed');
   }finally{await browser.close();}

@@ -1500,7 +1500,11 @@ pub(crate) fn Canvas(
             .ok()
             .flatten()
             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-            .map_or(0.0, |e| f64::from(e.offset_height()) + 24.0);
+            // From the top of the panel to the bottom of the frame.
+            .map_or(0.0, |e| {
+                let frame = e.offset_parent().map_or(0, |p| p.client_height());
+                f64::from(frame - e.offset_top()) + 24.0
+            });
         fit_above(below);
     };
     // Opening or closing the panel fits the view again.
