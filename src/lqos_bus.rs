@@ -27,8 +27,21 @@ fn format_error(text: impl Into<String>) -> anyhow::Error {
     FormatError(text.into()).into()
 }
 
-/// The largest reply body that the client reads.
-pub(crate) const MAX_BODY: u64 = 4 * 1024 * 1024;
+/// The reply announces a body larger than `MAX_BODY`: more circuits than this reader allows.
+#[derive(Debug)]
+pub(crate) struct TooLarge(pub(crate) u64);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the lqosd bus reply is too large ({} bytes)", self.0)
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
+/// The largest reply body that the client reads. A live reply was about 509 bytes for each
+/// circuit address (2026-11-28), so this holds about 65,000 addresses.
+pub(crate) const MAX_BODY: u64 = 32 * 1024 * 1024;
 
 /// Send one session with `requests` and return the `responses` in order.
 pub(crate) async fn request(
@@ -68,9 +81,7 @@ async fn exchange(path: &Path, requests: Vec<Value>) -> anyhow::Result<Vec<Value
     let total = u64::from_le_bytes(header[8..16].try_into()?);
     let first = u64::from(u32::from_le_bytes(header[16..20].try_into()?));
     if total > MAX_BODY {
-        return Err(format_error(format!(
-            "the lqosd bus reply is too large ({total} bytes)"
-        )));
+        return Err(TooLarge(total).into());
     }
     if first > total {
         return Err(format_error("the lqosd bus reply has a bad chunk length"));
@@ -267,7 +278,16 @@ mod tests {
         .await;
         let e = request(&sock, vec![], secs(2)).await.unwrap_err();
         assert!(e.to_string().contains("too large"), "{e}");
+        assert!(
+            e.downcast_ref::<TooLarge>().is_some(),
+            "not a format error: {e}"
+        );
+        assert!(e.downcast_ref::<FormatError>().is_none());
     }
+
+    // The limit holds the measured reply of 60,000 addresses. Live 2026-11-28: 14_256 bytes for
+    // 28 circuit addresses (about 509 bytes each).
+    const _: () = assert!(MAX_BODY >= 60_000 * 14_256 / 28);
 
     #[tokio::test]
     async fn a_silent_server_times_out() {

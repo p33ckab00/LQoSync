@@ -147,7 +147,9 @@ impl Tracker {
             Err(e) => {
                 self.report.stale = true;
                 self.report.reason = Some(
-                    if e.downcast_ref::<FormatError>().is_some() {
+                    if e.downcast_ref::<crate::lqos_bus::TooLarge>().is_some() {
+                        "LibreQoS bus reply too large"
+                    } else if e.downcast_ref::<FormatError>().is_some() {
                         "LibreQoS bus format not recognized"
                     } else {
                         "LibreQoS bus unavailable"
@@ -361,6 +363,16 @@ mod tests {
         assert_eq!(
             t.report.reason.as_deref(),
             Some("LibreQoS bus format not recognized")
+        );
+    }
+
+    #[test]
+    fn a_reply_over_the_limit_names_the_size() {
+        let mut t = Tracker::default();
+        t.record(Err(crate::lqos_bus::TooLarge(40_000_000).into()), 102, None);
+        assert_eq!(
+            t.report.reason.as_deref(),
+            Some("LibreQoS bus reply too large")
         );
     }
 

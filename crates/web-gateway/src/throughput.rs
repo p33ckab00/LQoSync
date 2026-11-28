@@ -169,8 +169,16 @@ fn overlay_wans(
             source: SOURCE_MIKROTIK.into(),
         });
     }
+    // The Core value is the sum of all its WAN interfaces: with one stale, it keeps LibreQoS.
     for (id, (down, up)) in cores {
-        set(id, down, up);
+        let all_fresh = view
+            .nodes
+            .iter()
+            .filter(|c| c.kind == "wan" && c.parent.as_deref() == Some(id))
+            .all(|c| fresh.contains_key(c.id.as_str()));
+        if all_fresh {
+            set(id, down, up);
+        }
     }
     for line in lines {
         out.flows
@@ -757,6 +765,32 @@ mod tests {
         assert!(t.nodes.iter().all(|n| n.source == SOURCE_LIBREQOS));
         assert!(t.flows.iter().all(|f| f.source == SOURCE_LIBREQOS));
         assert!(compute(&core_view(), None, None, 110).wan_stale);
+    }
+
+    #[test]
+    fn a_core_with_one_stale_wan_keeps_the_libreqos_sum() {
+        let mut v = core_view();
+        v.nodes[2].parent = Some("core".into()); // wan-2 under core too
+        let w = wan_rates(&[("wan-1", 50_000_000, 105), ("wan-2", 40_000_000, 70)]);
+        let t = compute(&v, Some(&sample(100, &[])), Some(&w), 110);
+        assert_eq!(
+            node(&t, "core").source,
+            SOURCE_LIBREQOS,
+            "wan-2 has no fresh rate"
+        );
+        assert_eq!(
+            node(&t, "core").down_bps,
+            60_000_000,
+            "the LibreQoS sum of 10 + 20 + 30"
+        );
+        assert_eq!(node(&t, "wan-1").source, SOURCE_MIKROTIK);
+        assert_eq!(flow(&t, "core", "wan-1").unwrap().source, SOURCE_MIKROTIK);
+        let both = wan_rates(&[("wan-1", 50_000_000, 105), ("wan-2", 40_000_000, 105)]);
+        let t = compute(&v, Some(&sample(100, &[])), Some(&both), 110);
+        assert_eq!(
+            (node(&t, "core").down_bps, node(&t, "core").source.as_str()),
+            (90_000_000, SOURCE_MIKROTIK)
+        );
     }
 
     #[test]
