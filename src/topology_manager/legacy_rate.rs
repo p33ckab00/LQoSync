@@ -1,4 +1,5 @@
-//! Explicit conversion of legacy speed priorities. Dynamic source text stays in memory.
+//! Explicit conversion of legacy speed priorities. The speed steps keep at most 64 characters
+//! of each source text for the view (UX Phase 4B); the full text stays in memory.
 use super::model::SourceKind;
 use super::normalize::{AuthorityEvidence, CurrentAccount, CurrentProfile, CurrentService};
 use super::rates::RateBps;

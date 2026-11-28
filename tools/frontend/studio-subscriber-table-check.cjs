@@ -109,6 +109,8 @@ const fs=require('node:fs');
     // The speed steps of account-02: each source, the text it read, and the result (UX Phase 4B).
     const steps2=page.getByRole('region',{name:'Subscriber account-02'}).getByRole('list',{name:'Speed steps'});
     assert.deepEqual(await steps2.locator('li').allInnerTexts(),['Active comment: empty','Profile comment "VIP gold": no valid rate','Profile name "PPP-100M": used · 100 / 50 Mbps']);
+    // The steps sit under the Speed value they explain (design 7.4).
+    assert.equal(await page.getByRole('region',{name:'Subscriber account-02'}).locator('div:has(> dt:text-is("Speed")) ul[aria-label="Speed steps"]').count(),1,'the steps are in the Speed item');
     await page.getByRole('region',{name:'Subscriber account-02'}).getByText(/^WAN North · Allocation · since \d\d:\d\d$/).waitFor();
     // An offline subscriber has no path.
     await panel.getByRole('button',{name:'Select account-04',exact:true}).click();

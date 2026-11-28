@@ -259,13 +259,14 @@ pub(crate) fn SubscriberTable(
                 <dl>{lines.into_iter().map(|(k,v)|{
                   // The WAN line adds why the subscriber is on it, and since when.
                   let v=if k=="WAN"{wan_line(&v,r.wan_reason.as_ref(),&|id|node_name.run(id.to_string()).unwrap_or_else(||id.to_string()),&clock)}else{v};
-                  view!{<div><dt>{k}</dt><dd>{v}</dd></div>}
+                  // The speed steps sit under the Speed value they explain.
+                  let steps=(k=="Speed").then_some(r.speed.as_ref()).flatten().map(|s|view!{
+                    <ul class="subscriber-steps" aria-label="Speed steps">
+                      {s.steps.iter().map(|st|view!{<li>{step_line(st)}</li>}).collect_view()}
+                    </ul>
+                  });
+                  view!{<div class:subscriber-speed=k=="Speed"><dt>{k}</dt><dd>{v}{steps}</dd></div>}
                 }).collect_view()}</dl>
-                {r.speed.as_ref().map(|s|view!{
-                  <ul class="subscriber-steps" aria-label="Speed steps">
-                    {s.steps.iter().map(|st|view!{<li>{step_line(st)}</li>}).collect_view()}
-                  </ul>
-                })}
                 <div class="form-actions">
                   <button type="button" class="quiet" disabled=locked on:click=move|_|action.set(Some(pin.clone()))>
                     {if r.pin.is_some(){"Change or release pin"}else{"Pin to WAN"}}</button>
