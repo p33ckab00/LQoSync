@@ -5,7 +5,9 @@ use crate::canvas_layout::{clamp_zoom, fit};
 use crate::topology::{Evidence, now};
 use crate::topology_canvas_model::*;
 use crate::topology_forms::{blocked, new_key, post, run_read, settle, structural_blocked};
+use crate::topology_inventory::InventoryPart;
 use crate::topology_model::*;
+use crate::topology_setup_model::{Step, core_routers, distro_routers, services_line, setup_steps};
 use leptos::prelude::*;
 use std::collections::{HashMap, VecDeque};
 use wasm_bindgen::JsCast;
@@ -20,6 +22,8 @@ enum Panel {
     Allocation,
     Preview,
     Excluded,
+    /// One step of the setup strip: the existing panel parts of that step.
+    Step(Step),
 }
 
 /// The fields of the node modal. An invalid form stays as a draft for its node.
@@ -1361,6 +1365,213 @@ pub(crate) fn Canvas(
     // Only another interface rebuilds the WAN card; typing keeps its fields and focus.
     let wan_change = Memo::new(move |_| wan_form.with(|w| w.as_ref().map(|(c, _, _)| c.clone())));
 
+    // Panel parts. The old tools and the setup step panels show the same parts.
+    let add_group = move || {
+        view!{
+                <p class="field-help">{move||match selected_node(){Some(n)=>format!("New items go under {}.",n.name),None=>"New items go at the top level. Select a card first to place them under it.".into()}}</p>
+                <div class="form-actions">
+                  <button type="button" class="quiet" disabled=locked on:click=move|_|act(Change::Create,Draft{
+                    name:"New group".into(),kind:"group".into(),mode:"automatic".into(),..under()})>"Add empty group"</button>
+                </div>
+    }.into_any()
+    };
+    let wan_form_view = move || {
+        view!{
+                {move||wan_form.get().map(|(change,draft,error)|{
+                  let label=match &change{Change::CreateWan(_,router,iface)=>format!("{iface} on {router}"),_=>String::new()};
+                  view!{<form class="router-form canvas-wan-form" on:submit=move|ev|{
+                      ev.prevent_default();
+                      let Some((c,d,_))=wan_form.get_untracked() else {return};
+                      match build_edit(&c,&d){
+                        Ok(edit)=>{submit(edit);wan_form.set(None);}
+                        Err(e)=>wan_form.update(|w|if let Some((_,_,err))=w{*err=e.into();}),
+                      }
+                    }>
+                    <h3>{format!("New WAN · {label}")}</h3>
+                    <label>"Name"<input prop:value=draft.name.clone() on:input=move|ev|wan_field(|d|&mut d.name,event_target_value(&ev))/></label>
+                    <label>"Download Mbps"<input inputmode="numeric" prop:value=draft.down.clone() on:input=move|ev|wan_field(|d|&mut d.down,event_target_value(&ev))/></label>
+                    <label>"Upload Mbps"<input inputmode="numeric" prop:value=draft.up.clone() on:input=move|ev|wan_field(|d|&mut d.up,event_target_value(&ev))/></label>
+                    {(!error.is_empty()).then(||view!{<p class="field-error" role="alert">{error.clone()}</p>})}
+                    <div class="form-actions"><button type="submit" class="primary">"Add WAN to canvas"</button></div>
+                  </form>}
+                })}
+    }.into_any()
+    };
+    let inventory = move |part: InventoryPart| {
+        view!{
+                <crate::topology_inventory::Inventory session data reload locked action=read_action part
+                  show=Callback::new(move|card:String|{
+                    close();
+                    selected.set(Some(card.clone()));
+                    // Focus moves the card into view.
+                    if let Ok(Some(el))=document().query_selector(&format!("[data-node-id=\"{card}\"]"))
+                      && let Ok(el)=el.dyn_into::<web_sys::HtmlElement>() { let _=el.focus(); }
+                  })
+                  attach=Callback::new(move|id:String|act(Change::AttachSource(id,String::new(),None),under()))
+                  send=Callback::new(submit)/>
+    }.into_any()
+    };
+    let start_empty = move || {
+        view!{
+                <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|!s.frontend_initialized && !s.enrolled && s.writer=="legacy" && s.sources.is_empty()))>
+                  <button type="button" class="primary" on:click=move|_|act(Change::Initialize,Draft::default())>"Start empty topology"</button>
+                </Show>
+    }.into_any()
+    };
+    let speed_lines = move || {
+        view!{
+                <p class="field-help">"Plans, speed rules, group factors, and fallback keep their reviewed editors in Policies for now."</p>
+                <dl class="router-facts">
+                  {move||data.with(|d|d.as_ref().and_then(|s|s.speed.clone()).map(|sp|{
+                    let rule=|r:&SpeedRule|format!("{} {}",r.value,if r.unit=="mbps"{"Mbps"}else{"%"});
+                    view!{<div><dt>"Minimum down / up"</dt><dd>{format!("{} / {}",rule(&sp.down_min),rule(&sp.up_min))}</dd></div>
+                      <div><dt>"Maximum down / up"</dt><dd>{format!("{} / {}",rule(&sp.down_max),rule(&sp.up_max))}</dd></div>}
+                  }))}
+                  <div><dt>"Plans"</dt><dd>{move||data.with(|d|d.as_ref().map(|s|s.plans.len()).unwrap_or(0)).to_string()}</dd></div>
+                </dl>
+                <a class="button quiet" href="/topology?tab=policies">"Open Policies"</a>
+    }.into_any()
+    };
+    let wan_failover = move || {
+        view!{
+                <fieldset class="canvas-modes"><legend>"WAN failover"</legend>
+                  <div class="check">
+                    <input type="checkbox" id="canvas-failback" disabled=locked
+                      prop:checked=move||data.with(|d|d.as_ref().is_none_or(|s|s.auto_failback))
+                      on:change=move|ev|submit(BuilderEdit::AutoFailback{enabled:event_target_checked(&ev)})/>
+                    <label for="canvas-failback">"Automatic failback"
+                      <small>"On: subscribers return to a WAN after it is stable for 10 minutes. Off: they stay on the other WAN until you return them."</small></label>
+                  </div>
+                  {move||data.with(|d|d.as_ref().map(|s|s.nodes.iter().filter_map(|n|{
+                    let h=n.wan_health.as_ref()?;
+                    h.error.as_ref().map(|e|view!{<p class="field-help">{format!("{}: {e}",n.name)}</p>})
+                  }).collect_view()))}
+                  <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|s.nodes.iter().any(|n|n.wan_health.as_ref().is_some_and(|h|h.state=="waiting_for_rebalance"))))>
+                    <div class="form-actions">
+                      <button type="button" class="quiet" disabled=locked on:click=move|_|submit(BuilderEdit::FailbackRelease)>"Return subscribers to recovered WANs"</button>
+                    </div>
+                  </Show>
+                </fieldset>
+    }.into_any()
+    };
+    let routing_lists = move || {
+        view!{
+                <fieldset class="canvas-modes"><legend>"Routing lists"</legend>
+                  <p role="status">{move||data.with(|d|match d.as_ref().and_then(|s|s.wan_lists.as_ref()){
+                    None=>"Off. The service writes no routing list.".to_string(),
+                    Some(w) if w.state=="written"=>format!("Written · {} entries · {} added, {} changed, {} removed",w.owned,w.added,w.changed,w.removed),
+                    Some(w) if w.state=="held"=>format!("Held: {}",w.error.clone().unwrap_or_default()),
+                    Some(w)=>format!("Not written: {}",w.error.clone().unwrap_or_default()),
+                  })}</p>
+                  <p class="field-help">"The service writes one via- list for each WAN on the core router. It publishes shaping only after the router has the lists."</p>
+                  <div class="form-actions">
+                    <button type="button" class="quiet" disabled=locked on:click=move|_|{close();adopt.set(Some(Change::AdoptRouting));}>"Adopt current routing"</button>
+                  </div>
+                  {move||{
+                    let moves=data.with(|d|d.as_ref().map(|s|s.routing_moves).unwrap_or(0));
+                    view!{
+                      <p class="field-help">{if moves==0 {"Routing is balanced. Rebalance routing moves nobody now.".to_string()}
+                        else {format!("Rebalance routing moves {moves} subscriber{} to another WAN. Their open connections break.",if moves==1{""}else{"s"})}}</p>
+                      <div class="form-actions">
+                        <button type="button" class="quiet" disabled=move||locked()||moves==0 on:click=move|_|{
+                          if confirm_rebalance.get_untracked(){
+                            submit(BuilderEdit::RoutingRebalance{apply:true});
+                            confirm_rebalance.set(false);
+                          } else { confirm_rebalance.set(true); }
+                        }>{move||if confirm_rebalance.get(){format!("Confirm: move {moves}")}else{"Rebalance routing".to_string()}}</button>
+                      </div>
+                    }
+                  }}
+                </fieldset>
+    }.into_any()
+    };
+    let allocation_view = move || {
+        view!{
+                {move||{
+                  let current=data.with(|d|d.as_ref().map(|s|s.allocation.clone())).filter(|m|!m.is_empty()).unwrap_or("count".into());
+                  let pick=move|m:&'static str|move|_|submit(BuilderEdit::AllocationDefault{mode:m.into()});
+                  view!{
+                  <fieldset class="canvas-modes"><legend>"Topology default"</legend>
+                    <label><input type="radio" name="allocation-default" prop:checked=current=="count" disabled=locked on:change=pick("count")/>"Equal subscriber count, pins included"</label>
+                    <label><input type="radio" name="allocation-default" prop:checked=current=="capacity" disabled=locked on:change=pick("capacity")/>"Capacity: plan demand against the capacity above each node"</label>
+                    <label><input type="radio" name="allocation-default" prop:checked=current=="quality" disabled=locked on:change=pick("quality")/>"Quality: capacity multiplied by the WAN quality score"</label>
+                  </fieldset>}
+                }}
+                {move||selected_node().filter(|n|n.kind=="group").and_then(|n|n.source_id.clone().map(|s|(s,n.name))).map(|(source,name)|{
+                  let mode=data.with(|d|d.as_ref().and_then(|s|s.factors.iter().find(|f|f.source_id==source).map(|f|f.allocation.clone()))).unwrap_or_default();
+                  view!{
+                  <label>{format!("Mode of {name}")}<select prop:value=mode disabled=locked on:change=move|ev|{
+                      let m=event_target_value(&ev);
+                      submit(BuilderEdit::GroupAllocation{source_id:source.clone(),mode:(!m.is_empty()).then_some(m)});
+                    }>
+                    <option value="">"Use the topology default"</option>
+                    <option value="count">"Equal subscriber count"</option>
+                    <option value="capacity">"Capacity"</option>
+                    <option value="quality">"Quality"</option>
+                  </select></label>}
+                })}
+                <p class="field-help">"A mode applies to new subscribers and to the next rebalance. It moves nobody now. Stale WAN quality data uses capacity."</p>
+                <p class="field-help">"A shaping placement does not change MikroTik routing."</p>
+                <div class="form-actions">
+                  {move||selected_node().filter(|n|n.kind=="group").and_then(|n|n.source_id.clone().map(|s|(s,n.name))).map(|(source,name)|view!{
+                    <button type="button" class="quiet" disabled=move||blocked(data).is_some()
+                      on:click=move|_|act(Change::Rebalance(Some(source.clone()),String::new()),Draft::default())>{format!("Rebalance {name}")}</button>})}
+                  <button type="button" class="quiet" disabled=move||blocked(data).is_some()
+                    on:click=move|_|act(Change::Rebalance(None,String::new()),Draft::default())>"Rebalance all sources"</button>
+                </div>
+                {move||blocked(data).map(|why|view!{<p class="field-help">{why}</p>})}
+    }.into_any()
+    };
+    let excluded_view = move || {
+        view!{
+                <p class="field-help">"LQoSync does not shape the subscribers of these sources, and does not add them to the canvas again."</p>
+                <ul class="plain-list">
+                  {move||data.with(|d|d.as_ref().map(|s|s.sources.iter().filter(|x|x.excluded).map(|src|{
+                    let id=src.id.clone();
+                    view!{<li><strong>{src.name.clone()}</strong><small>"Not read"</small>
+                      <button type="button" class="quiet" disabled=locked aria-label=format!("Read {} again",src.name)
+                        on:click=move|_|submit(BuilderEdit::SourceExclude{source_id:id.clone(),excluded:false})>"Read again"</button></li>}
+                  }).collect_view()))}
+                </ul>
+                <Show when=move||data.with(|d|d.as_ref().is_none_or(|s|!s.sources.iter().any(|x|x.excluded)))>
+                  <p class="field-help">"No source is excluded."</p>
+                </Show>
+    }.into_any()
+    };
+    // The Core or Distro routers of a step panel, each with the button that opens its card.
+    let configure_routers = move |distro: bool| {
+        view!{
+      <ul class="plain-list canvas-step-routers">
+        {move||router_workspace.ctx.inventory.with(|i|i.as_ref().map(|i|{
+          let list=if distro {distro_routers(&i.routers)} else {core_routers(&i.routers)};
+          list.into_iter().map(|r|{
+            let (id,name,line)=(r.id.clone(),r.name.clone(),services_line(r));
+            view!{<li><strong>{name.clone()}</strong>{distro.then(||view!{<small>{line}</small>})}
+              <button type="button" class="quiet" disabled=locked on:click=move|_|{
+                close();
+                let at=router_points.with_untracked(|p|p.iter().find(|(x,_)|x==&id).map(|(_,p)|*p)).unwrap_or([MARGIN,SANKEY_TOP]);
+                open_editor(CanvasEditor::Router(id.clone()),at);
+              }>{format!("Configure {name}")}</button></li>}
+          }).collect_view()
+        }))}
+      </ul>
+      <div class="form-actions"><button type="button" class="quiet" disabled=locked
+        on:click=move|_|{close();open_editor(CanvasEditor::AddRouter,add_at());}>"Add router"</button></div>
+    }.into_any()
+    };
+    // The setup strip: collapsed to one button when every step is done.
+    let setup_open = RwSignal::new(false);
+    let steps = move || {
+        data.with(|d| {
+            d.as_ref().and_then(|s| {
+                router_workspace
+                    .ctx
+                    .inventory
+                    .with(|i| i.as_ref().map(|i| setup_steps(s, &i.routers)))
+            })
+        })
+    };
+
     view! {
       <section class="canvas-shell" aria-label="Topology canvas workspace"
         data-metric=move||match metric(){crate::sankey::Metric::Capacity=>"capacity",crate::sankey::Metric::Subscribers=>"subscribers"}>
@@ -1674,6 +1885,34 @@ pub(crate) fn Canvas(
               </div>
             </Show>
           </div>
+          <nav class="canvas-setup" aria-label="Setup">
+            {move||match steps(){
+              None=>view!{<p class="canvas-setup-loading">"Loading routers…"</p>}.into_any(),
+              Some(list)=>{
+                let complete=list.iter().all(|x|x.done);
+                let hint=list.iter().find_map(|x|x.hint.clone());
+                view!{
+                  {complete.then(||view!{<button type="button" class="quiet canvas-setup-toggle" aria-expanded=move||setup_open.get().to_string()
+                    on:click=move|_|setup_open.update(|o|*o=!*o)>"Setup ✓"</button>})}
+                  <Show when=move||!complete||setup_open.get()>
+                    <ol class="canvas-setup-steps">
+                      {list.iter().enumerate().map(|(i,x)|{
+                        let (step,done,label)=(x.step,x.done,x.label);
+                        let current=x.hint.is_some();
+                        // As the dock tools: no step panel over a preview overlay or an open editor.
+                        view!{<li><button type="button" class="canvas-setup-step" data-done=done.to_string() aria-haspopup="dialog"
+                          disabled=move||projection.with(Option::is_some)||inline_card.with(Option::is_some)
+                          aria-current=current.then_some("step") on:click=move|_|{measure();open(Panel::Step(step));}>
+                          <span class="canvas-setup-mark" aria-hidden="true">{if done{"✓".to_string()}else{(i+1).to_string()}}</span>{label}</button></li>}
+                      }).collect_view()}
+                    </ol>
+                    {hint.clone().map(|h|view!{<p class="canvas-setup-hint">{format!("Next step: {h}")}</p>})}
+                    <button type="button" class="quiet" disabled=locked on:click=move|_|open_editor(CanvasEditor::AddRouter,add_at())>"+ Add router"</button>
+                  </Show>
+                }.into_any()
+              }
+            }}
+          </nav>
           <div class="canvas-dock" role="toolbar" aria-label="Topology tools" aria-orientation="vertical">
             {tool(Panel::Inventory,"Router inventory",ICON_INVENTORY)}
             {tool(Panel::Settings,"Topology settings",ICON_SETTINGS)}
@@ -1730,7 +1969,7 @@ pub(crate) fn Canvas(
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
         <crate::app::Theme icons=true/>
-        <dialog node_ref=dialog class="topology-dialog canvas-dialog" data-panel=move||match panel.get(){Some(Panel::Inventory)=>"inventory",_=>"settings"} aria-labelledby="canvas-dialog-title"
+        <dialog node_ref=dialog class="topology-dialog canvas-dialog" data-panel=move||match panel.get(){Some(Panel::Inventory|Panel::Step(Step::Wans|Step::Services))=>"inventory",_=>"settings"} aria-labelledby="canvas-dialog-title"
           on:close=move|_|{
             // A late close event of an earlier modal must not clear a modal that is open again.
             if dialog.get_untracked().is_some_and(|d|d.open()) { return; }
@@ -1745,6 +1984,7 @@ pub(crate) fn Canvas(
               Some(Panel::Allocation)=>"Subscriber allocation".into(),
               Some(Panel::Preview)=>"Preview and evidence".into(),
               Some(Panel::Excluded)=>"Excluded sources".into(),
+              Some(Panel::Step(step))=>steps().and_then(|list|list.into_iter().find(|x|x.step==step).map(|x|x.label.to_string())).unwrap_or_default(),
               None=>String::new(),
             }}</h2></div>
             <Show when=move||selected_node().is_some_and(|n|n.router_id.is_some())>
@@ -1761,135 +2001,12 @@ pub(crate) fn Canvas(
             {move||match panel.get(){
               Some(Panel::Node)=>().into_any(),
               Some(Panel::Inventory)=>view!{
-                <p class="field-help">{move||match selected_node(){Some(n)=>format!("New items go under {}.",n.name),None=>"New items go at the top level. Select a card first to place them under it.".into()}}</p>
-                <div class="form-actions">
-                  <button type="button" class="quiet" disabled=locked on:click=move|_|act(Change::Create,Draft{
-                    name:"New group".into(),kind:"group".into(),mode:"automatic".into(),..under()})>"Add empty group"</button>
-                </div>
-                {move||wan_form.get().map(|(change,draft,error)|{
-                  let label=match &change{Change::CreateWan(_,router,iface)=>format!("{iface} on {router}"),_=>String::new()};
-                  view!{<form class="router-form canvas-wan-form" on:submit=move|ev|{
-                      ev.prevent_default();
-                      let Some((c,d,_))=wan_form.get_untracked() else {return};
-                      match build_edit(&c,&d){
-                        Ok(edit)=>{submit(edit);wan_form.set(None);}
-                        Err(e)=>wan_form.update(|w|if let Some((_,_,err))=w{*err=e.into();}),
-                      }
-                    }>
-                    <h3>{format!("New WAN · {label}")}</h3>
-                    <label>"Name"<input prop:value=draft.name.clone() on:input=move|ev|wan_field(|d|&mut d.name,event_target_value(&ev))/></label>
-                    <label>"Download Mbps"<input inputmode="numeric" prop:value=draft.down.clone() on:input=move|ev|wan_field(|d|&mut d.down,event_target_value(&ev))/></label>
-                    <label>"Upload Mbps"<input inputmode="numeric" prop:value=draft.up.clone() on:input=move|ev|wan_field(|d|&mut d.up,event_target_value(&ev))/></label>
-                    {(!error.is_empty()).then(||view!{<p class="field-error" role="alert">{error.clone()}</p>})}
-                    <div class="form-actions"><button type="submit" class="primary">"Add WAN to canvas"</button></div>
-                  </form>}
-                })}
-                <crate::topology_inventory::Inventory session data reload locked action=read_action
-                  show=Callback::new(move|card:String|{
-                    close();
-                    selected.set(Some(card.clone()));
-                    // Focus moves the card into view.
-                    if let Ok(Some(el))=document().query_selector(&format!("[data-node-id=\"{card}\"]"))
-                      && let Ok(el)=el.dyn_into::<web_sys::HtmlElement>() { let _=el.focus(); }
-                  })
-                  attach=Callback::new(move|id:String|act(Change::AttachSource(id,String::new(),None),under()))
-                  send=Callback::new(submit)/>
+                {add_group()}{wan_form_view()}{inventory(InventoryPart::All)}
               }.into_any(),
               Some(Panel::Settings)=>view!{
-                <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|!s.frontend_initialized && !s.enrolled && s.writer=="legacy" && s.sources.is_empty()))>
-                  <button type="button" class="primary" on:click=move|_|act(Change::Initialize,Draft::default())>"Start empty topology"</button>
-                </Show>
-                <p class="field-help">"Plans, speed rules, group factors, and fallback keep their reviewed editors in Policies for now."</p>
-                <dl class="router-facts">
-                  {move||data.with(|d|d.as_ref().and_then(|s|s.speed.clone()).map(|sp|{
-                    let rule=|r:&SpeedRule|format!("{} {}",r.value,if r.unit=="mbps"{"Mbps"}else{"%"});
-                    view!{<div><dt>"Minimum down / up"</dt><dd>{format!("{} / {}",rule(&sp.down_min),rule(&sp.up_min))}</dd></div>
-                      <div><dt>"Maximum down / up"</dt><dd>{format!("{} / {}",rule(&sp.down_max),rule(&sp.up_max))}</dd></div>}
-                  }))}
-                  <div><dt>"Plans"</dt><dd>{move||data.with(|d|d.as_ref().map(|s|s.plans.len()).unwrap_or(0)).to_string()}</dd></div>
-                </dl>
-                <a class="button quiet" href="/topology?tab=policies">"Open Policies"</a>
-                <fieldset class="canvas-modes"><legend>"WAN failover"</legend>
-                  <div class="check">
-                    <input type="checkbox" id="canvas-failback" disabled=locked
-                      prop:checked=move||data.with(|d|d.as_ref().is_none_or(|s|s.auto_failback))
-                      on:change=move|ev|submit(BuilderEdit::AutoFailback{enabled:event_target_checked(&ev)})/>
-                    <label for="canvas-failback">"Automatic failback"
-                      <small>"On: subscribers return to a WAN after it is stable for 10 minutes. Off: they stay on the other WAN until you return them."</small></label>
-                  </div>
-                  {move||data.with(|d|d.as_ref().map(|s|s.nodes.iter().filter_map(|n|{
-                    let h=n.wan_health.as_ref()?;
-                    h.error.as_ref().map(|e|view!{<p class="field-help">{format!("{}: {e}",n.name)}</p>})
-                  }).collect_view()))}
-                  <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|s.nodes.iter().any(|n|n.wan_health.as_ref().is_some_and(|h|h.state=="waiting_for_rebalance"))))>
-                    <div class="form-actions">
-                      <button type="button" class="quiet" disabled=locked on:click=move|_|submit(BuilderEdit::FailbackRelease)>"Return subscribers to recovered WANs"</button>
-                    </div>
-                  </Show>
-                </fieldset>
-                <fieldset class="canvas-modes"><legend>"Routing lists"</legend>
-                  <p role="status">{move||data.with(|d|match d.as_ref().and_then(|s|s.wan_lists.as_ref()){
-                    None=>"Off. The service writes no routing list.".to_string(),
-                    Some(w) if w.state=="written"=>format!("Written · {} entries · {} added, {} changed, {} removed",w.owned,w.added,w.changed,w.removed),
-                    Some(w) if w.state=="held"=>format!("Held: {}",w.error.clone().unwrap_or_default()),
-                    Some(w)=>format!("Not written: {}",w.error.clone().unwrap_or_default()),
-                  })}</p>
-                  <p class="field-help">"The service writes one via- list for each WAN on the core router. It publishes shaping only after the router has the lists."</p>
-                  <div class="form-actions">
-                    <button type="button" class="quiet" disabled=locked on:click=move|_|{close();adopt.set(Some(Change::AdoptRouting));}>"Adopt current routing"</button>
-                  </div>
-                  {move||{
-                    let moves=data.with(|d|d.as_ref().map(|s|s.routing_moves).unwrap_or(0));
-                    view!{
-                      <p class="field-help">{if moves==0 {"Routing is balanced. Rebalance routing moves nobody now.".to_string()}
-                        else {format!("Rebalance routing moves {moves} subscriber{} to another WAN. Their open connections break.",if moves==1{""}else{"s"})}}</p>
-                      <div class="form-actions">
-                        <button type="button" class="quiet" disabled=move||locked()||moves==0 on:click=move|_|{
-                          if confirm_rebalance.get_untracked(){
-                            submit(BuilderEdit::RoutingRebalance{apply:true});
-                            confirm_rebalance.set(false);
-                          } else { confirm_rebalance.set(true); }
-                        }>{move||if confirm_rebalance.get(){format!("Confirm: move {moves}")}else{"Rebalance routing".to_string()}}</button>
-                      </div>
-                    }
-                  }}
-                </fieldset>
+                {start_empty()}{speed_lines()}{wan_failover()}{routing_lists()}
               }.into_any(),
-              Some(Panel::Allocation)=>view!{
-                {move||{
-                  let current=data.with(|d|d.as_ref().map(|s|s.allocation.clone())).filter(|m|!m.is_empty()).unwrap_or("count".into());
-                  let pick=move|m:&'static str|move|_|submit(BuilderEdit::AllocationDefault{mode:m.into()});
-                  view!{
-                  <fieldset class="canvas-modes"><legend>"Topology default"</legend>
-                    <label><input type="radio" name="allocation-default" prop:checked=current=="count" disabled=locked on:change=pick("count")/>"Equal subscriber count, pins included"</label>
-                    <label><input type="radio" name="allocation-default" prop:checked=current=="capacity" disabled=locked on:change=pick("capacity")/>"Capacity: plan demand against the capacity above each node"</label>
-                    <label><input type="radio" name="allocation-default" prop:checked=current=="quality" disabled=locked on:change=pick("quality")/>"Quality: capacity multiplied by the WAN quality score"</label>
-                  </fieldset>}
-                }}
-                {move||selected_node().filter(|n|n.kind=="group").and_then(|n|n.source_id.clone().map(|s|(s,n.name))).map(|(source,name)|{
-                  let mode=data.with(|d|d.as_ref().and_then(|s|s.factors.iter().find(|f|f.source_id==source).map(|f|f.allocation.clone()))).unwrap_or_default();
-                  view!{
-                  <label>{format!("Mode of {name}")}<select prop:value=mode disabled=locked on:change=move|ev|{
-                      let m=event_target_value(&ev);
-                      submit(BuilderEdit::GroupAllocation{source_id:source.clone(),mode:(!m.is_empty()).then_some(m)});
-                    }>
-                    <option value="">"Use the topology default"</option>
-                    <option value="count">"Equal subscriber count"</option>
-                    <option value="capacity">"Capacity"</option>
-                    <option value="quality">"Quality"</option>
-                  </select></label>}
-                })}
-                <p class="field-help">"A mode applies to new subscribers and to the next rebalance. It moves nobody now. Stale WAN quality data uses capacity."</p>
-                <p class="field-help">"A shaping placement does not change MikroTik routing."</p>
-                <div class="form-actions">
-                  {move||selected_node().filter(|n|n.kind=="group").and_then(|n|n.source_id.clone().map(|s|(s,n.name))).map(|(source,name)|view!{
-                    <button type="button" class="quiet" disabled=move||blocked(data).is_some()
-                      on:click=move|_|act(Change::Rebalance(Some(source.clone()),String::new()),Draft::default())>{format!("Rebalance {name}")}</button>})}
-                  <button type="button" class="quiet" disabled=move||blocked(data).is_some()
-                    on:click=move|_|act(Change::Rebalance(None,String::new()),Draft::default())>"Rebalance all sources"</button>
-                </div>
-                {move||blocked(data).map(|why|view!{<p class="field-help">{why}</p>})}
-              }.into_any(),
+              Some(Panel::Allocation)=>allocation_view(),
               Some(Panel::Preview)=>view!{
                 <p class="field-help">"Read-only. Saving and applying never wait for this preview."</p>
                 <Evidence data/>
@@ -1898,19 +2015,24 @@ pub(crate) fn Canvas(
                   <ul class="plain-list">{s.conflicts.iter().take(20).map(|c|view!{<li><strong>{c.subject.clone()}</strong><small>{c.detail.clone()}</small></li>}).collect_view()}</ul>
                 }))}
               }.into_any(),
-              Some(Panel::Excluded)=>view!{
-                <p class="field-help">"LQoSync does not shape the subscribers of these sources, and does not add them to the canvas again."</p>
-                <ul class="plain-list">
-                  {move||data.with(|d|d.as_ref().map(|s|s.sources.iter().filter(|x|x.excluded).map(|src|{
-                    let id=src.id.clone();
-                    view!{<li><strong>{src.name.clone()}</strong><small>"Not read"</small>
-                      <button type="button" class="quiet" disabled=locked aria-label=format!("Read {} again",src.name)
-                        on:click=move|_|submit(BuilderEdit::SourceExclude{source_id:id.clone(),excluded:false})>"Read again"</button></li>}
-                  }).collect_view()))}
-                </ul>
-                <Show when=move||data.with(|d|d.as_ref().is_none_or(|s|!s.sources.iter().any(|x|x.excluded)))>
-                  <p class="field-help">"No source is excluded."</p>
-                </Show>
+              Some(Panel::Excluded)=>excluded_view(),
+              Some(Panel::Step(Step::Core))=>configure_routers(false),
+              Some(Panel::Step(Step::Wans))=>view!{
+                {wan_form_view()}{inventory(InventoryPart::Wans)}{wan_failover()}{routing_lists()}
+              }.into_any(),
+              Some(Panel::Step(Step::Libreqos))=>view!{
+                <dl class="router-facts">{move||data.with(|d|d.as_ref().map(|s|view!{
+                  <div><dt>"Output target"</dt><dd>{s.output_target.clone().unwrap_or("Not detected".into())}</dd></div>
+                  <div><dt>"Writer"</dt><dd>{s.writer.clone()}</dd></div>
+                  <div><dt>"Mode"</dt><dd>{s.mode.clone()}</dd></div>
+                }))}</dl>
+                {start_empty()}
+              }.into_any(),
+              Some(Panel::Step(Step::Distro))=>view!{
+                {configure_routers(true)}{add_group()}{allocation_view()}{speed_lines()}
+              }.into_any(),
+              Some(Panel::Step(Step::Services))=>view!{
+                {inventory(InventoryPart::Sources)}{excluded_view()}
               }.into_any(),
               None=>().into_any(),
             }}

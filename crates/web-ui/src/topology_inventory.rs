@@ -29,6 +29,15 @@ fn access_label(access: &str) -> &str {
     }
 }
 
+/// Which part of the inventory a place shows: the setup steps show one part each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InventoryPart {
+    #[default]
+    All,
+    Wans,
+    Sources,
+}
+
 #[component]
 pub(crate) fn Inventory(
     session: RwSignal<Option<Principal>>,
@@ -42,7 +51,15 @@ pub(crate) fn Inventory(
     /// Put a source on the canvas below the selected card.
     attach: Callback<String>,
     send: Callback<BuilderEdit>,
+    /// `All` (default), or only the WAN reads or only the subscriber sources.
+    #[prop(optional)]
+    part: InventoryPart,
+    /// Only this router (a router card). `None`: every router.
+    #[prop(optional)]
+    router: Option<String>,
 ) -> impl IntoView {
+    let only = StoredValue::new(router);
+    let (show_wans, show_sources) = (part != InventoryPart::Sources, part != InventoryPart::Wans);
     // The running read and its router (WAN discovery of one router).
     let running = RwSignal::new(None::<(ReadJob, Option<String>)>);
     let wan_reads = RwSignal::new(Vec::<DiscoveredRouter>::new());
@@ -111,6 +128,11 @@ pub(crate) fn Inventory(
                     )
                 })
                 .unwrap_or_default()
+                .into_iter()
+                .filter(|r: &InvRouter| {
+                    only.with_value(|o| o.as_ref().is_none_or(|id| *id == r.id))
+                })
+                .collect::<Vec<_>>()
         })
     };
     let chip = |text: String, tone: &'static str| view! {<span class="inv-chip" data-tone=tone>{text}</span>};
@@ -235,10 +257,11 @@ pub(crate) fn Inventory(
                 <h3 id=head.clone()>{r.name.clone()}</h3>
                 <p class="inv-meta">{chip(state.to_string(), tone)}{read.map(|t|view!{<span>{t}</span>})}{counts}{wan_read.map(|t|view!{<span>{t}</span>})}</p>
               </div>
-              <button type="button" class="quiet" disabled=move||locked()||running.with(Option::is_some)
+              {show_wans.then(||view!{<button type="button" class="quiet" disabled=move||locked()||running.with(Option::is_some)
                 on:click=move|_|start(ReadJob::Wan,Some(rid2.clone()))>
-                {let id=r.id.clone(); move||if busy(ReadJob::Wan,Some(&id)){"Reading…"}else{"Find WAN interfaces"}}</button>
+                {let id=r.id.clone(); move||if busy(ReadJob::Wan,Some(&id)){"Reading…"}else{"Find WAN interfaces"}}</button>})}
             </header>
+            {show_wans.then(||view!{
             {error.map(|e|view!{<p class="field-error" role="alert">{format!("WAN read failed: {e}")}</p>})}
             <div class="inv-wrap" role="region" tabindex="0" aria-labelledby=wan_cap>
               <table class="inv-table">
@@ -250,6 +273,8 @@ pub(crate) fn Inventory(
                 </tbody>
               </table>
             </div>
+            })}
+            {show_sources.then(||view!{
             <div class="inv-wrap" role="region" tabindex="0" aria-labelledby=src_cap>
               <table class="inv-table">
                 <caption id=src_id>"Subscriber sources"</caption>
@@ -260,18 +285,19 @@ pub(crate) fn Inventory(
                 </tbody>
               </table>
             </div>
+            })}
           </section>
         }
     };
     view! {
       <div class="inv-bar">
         <p class="field-help">"Reads start only from these buttons. Opening the inventory reads no router."</p>
-        <div class="form-actions">
+        {show_sources.then(||view!{<div class="form-actions">
           <button type="button" class="quiet" disabled=move||running.with(Option::is_some) on:click=move|_|start(ReadJob::Refresh,None)>
             {move||if busy(ReadJob::Refresh,None){"Refreshing…"}else{"Refresh observations"}}</button>
           <button type="button" class="quiet" disabled=move||locked()||running.with(Option::is_some) on:click=move|_|start(ReadJob::Sources,None)>
             {move||if busy(ReadJob::Sources,None){"Discovering…"}else{"Discover sources"}}</button>
-        </div>
+        </div>})}
         <p role="status" class="field-help">{move||message.get()}</p>
       </div>
       {move||{

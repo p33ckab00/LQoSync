@@ -97,6 +97,41 @@ const fs=require('node:fs');
     assert.equal(await statusChip.getAttribute('aria-expanded'),'false');
     assert.ok(await statusChip.evaluate(b=>document.activeElement===b),'focus returns to the status chip');
     assert.equal(await page.getByText(/instance/i).count(),0,'the word instance never shows');
+    // Setup strip: five steps from the router roles and the view. The fixture has no output
+    // target, so LibreQoS is the first open step and shows its hint.
+    const setup=page.getByRole('navigation',{name:'Setup'});
+    await setup.waitFor();
+    const stepTexts=async()=>(await setup.getByRole('listitem').allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim());
+    assert.deepEqual(await stepTexts(),['✓ Core router','✓ WANs','3 LibreQoS','✓ Distro routers','✓ Services read']);
+    assert.equal(await setup.locator('[aria-current="step"]').innerText().then(t=>t.replace(/\s+/g,' ').trim()),'3 LibreQoS');
+    await page.getByText('Next step: LibreQoS is not detected. Check libreqos.target in the LQoSync configuration.',{exact:true}).waitFor();
+    // Keyboard: a step opens its panel; Escape closes it and returns focus to the step.
+    const wansStep=setup.getByRole('button',{name:/WANs$/});
+    await wansStep.focus();await page.keyboard.press('Enter');
+    const wansPanel=page.getByRole('dialog',{name:'WANs'});await wansPanel.waitFor();
+    await wansPanel.getByRole('group',{name:'WAN failover'}).waitFor();
+    await wansPanel.getByRole('group',{name:'Routing lists'}).waitFor();
+    await wansPanel.getByRole('button',{name:'Find WAN interfaces'}).first().waitFor();
+    assert.equal(await wansPanel.getByRole('button',{name:'Discover sources'}).count(),0,'the WANs step shows only WAN reads');
+    await page.keyboard.press('Escape');await wansPanel.waitFor({state:'hidden'});
+    assert.ok(await wansStep.evaluate(b=>document.activeElement===b),'focus returns to the step');
+    for(const [step,has] of [['Core router','Add router'],['LibreQoS','Not detected'],['Distro routers','Rebalance all sources'],['Services read','Refresh observations']]){
+      await setup.getByRole('button',{name:new RegExp(step+'$')}).click();
+      const panel=page.getByRole('dialog',{name:step});await panel.waitFor();
+      await panel.getByText(has,{exact:false}).first().waitFor();
+      await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+    }
+    // A complete install: the strip collapses to one button that expands it again.
+    await page.route('**/api/v1/topology',async r=>{const res=await r.fetch();const j=await res.json();j.output_target='v3_pair';await r.fulfill({response:res,json:j});});
+    await page.reload();
+    const done=page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:'Setup ✓'});
+    await done.waitFor();
+    assert.equal(await done.getAttribute('aria-expanded'),'false');
+    await done.click();
+    assert.deepEqual(await stepTexts(),['✓ Core router','✓ WANs','✓ LibreQoS','✓ Distro routers','✓ Services read']);
+    await page.unroute('**/api/v1/topology');
+    await page.reload();
+    await canvas.locator('.canvas-node').nth(3).waitFor();
     const dock=page.getByRole('toolbar',{name:'Topology tools'});
     for(const name of ['Router inventory','Topology settings','Subscriber allocation','Preview and evidence']){
       const box=await dock.getByRole('button',{name,exact:true}).boundingBox();
@@ -143,6 +178,9 @@ const fs=require('node:fs');
     assert.equal(await dialog.getByLabel('Longitude',{exact:true}).inputValue(),'122.02419129509887');
     assert.equal(await dialog.getByRole('button',{name:/^(Save|Approve|Confirm)/}).count(),0,'no approval step');
     await page.screenshot({path:`${out}/node-modal.png`});
+    // While an editor is open, the setup steps stay disabled, as the dock tools do: a step panel
+    // never opens over an editor draft.
+    assert.ok(await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:/WANs$/}).isDisabled(),'steps wait for the editor');
     // Escape on the open status details closes only them: the editor stays and sends nothing.
     const editsBefore=edits.length;
     await statusChip.click();await details.waitFor();

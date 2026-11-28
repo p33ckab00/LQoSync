@@ -70,7 +70,7 @@ pub(crate) const MARGIN: f64 = 48.0;
 // Wasm-only modules (canvas, Studio preview) use these items; native tests do not.
 /// The free border that "Fit view" keeps for the floating controls: top, right, bottom, left.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) const FIT_PAD: [f64; 4] = [130.0, 100.0, 84.0, 16.0];
+pub(crate) const FIT_PAD: [f64; 4] = [130.0, 100.0, 150.0, 16.0];
 /// The room above the Sankey for the column headers.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) const SANKEY_TOP: f64 = 56.0;
