@@ -64,6 +64,9 @@ pub struct Ribbon {
     /// The lanes of a ribbon that skips columns: column, top, and height. A lane holds space
     /// in the column stack, so the ribbon never passes under a card.
     pub lanes: Vec<(usize, f64, f64)>,
+    /// The access type (`ppp`, `dhcp`, `hotspot`) of a stream into a service card or into a
+    /// group card that feeds one. Other streams keep their WAN tone.
+    pub service: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,6 +506,19 @@ pub fn layered(mut i: Input, s: &TopologySummary) -> Input {
 
 /// `order`: the card order of the last layout, for stable columns.
 pub fn layout(input: &Input, order: &[String]) -> Sankey {
+    let service_of = |to: &str| -> Option<String> {
+        to.strip_prefix("tier:")
+            .or_else(|| {
+                input
+                    .segments
+                    .iter()
+                    .map(|s| (&s.from, &s.to))
+                    .chain(input.edges.iter().map(|(a, b)| (a, b)))
+                    .filter(|(a, _)| *a == to)
+                    .find_map(|(_, b)| b.strip_prefix("tier:"))
+            })
+            .map(str::to_string)
+    };
     use std::collections::{BTreeMap, HashMap};
     let n = input.cards.len();
     let index: HashMap<&str, usize> = input
@@ -739,6 +755,7 @@ pub fn layout(input: &Input, order: &[String]) -> Sankey {
                 live_h,
                 d_live: (live_h > 0.0).then(|| shape(live_h)),
                 lanes,
+                service: service_of(&s.to),
             }
         })
         .collect();
@@ -1354,6 +1371,24 @@ mod tests {
             with_hosts.cards.iter().any(|c| c.id == "tier:dhcp"),
             "an idle tier keeps its card"
         );
+    }
+
+    #[test]
+    fn ribbons_into_profile_and_service_cards_carry_their_service() {
+        let (summary, live) = mixed();
+        let s = layout(&input(&summary, Some(&live)), &[]);
+        let service = |from: &str, to: &str| {
+            s.ribbons
+                .iter()
+                .find(|r| r.from == from && r.to == to)
+                .unwrap_or_else(|| panic!("no ribbon {from} -> {to}"))
+                .service
+                .clone()
+        };
+        assert_eq!(service("distro", "ppp-1").as_deref(), Some("ppp"));
+        assert_eq!(service("ppp-1", "tier:ppp").as_deref(), Some("ppp"));
+        assert_eq!(service("dhcp-1", "tier:dhcp").as_deref(), Some("dhcp"));
+        assert_eq!(service("wan-1", LQOS), None, "a WAN stream has no service");
     }
 
     #[test]

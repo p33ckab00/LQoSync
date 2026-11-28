@@ -97,6 +97,10 @@ const fs=require('node:fs');
     await page.setViewportSize(size);
     const legend=page.getByRole('list',{name:'WAN streams'});
     assert.deepEqual(await legend.locator('li').allInnerTexts(),['WAN North','WAN South']);
+    // Profile and Service streams take the color of their service; the legend lists the services present.
+    assert.ok(await canvas.locator('path.sankey-ribbon[data-service="ppp"][data-tone="ppp"]').count()>0,'a PPPoE stream has the PPPoE color');
+    assert.equal(await canvas.locator('path.sankey-ribbon[data-to="lqos"][data-service]').count(),0,'a WAN stream has no service');
+    assert.deepEqual(await page.getByRole('list',{name:'Services'}).locator('li').allInnerTexts(),['PPPoE','IPoE / DHCP']);
     const lb=await legend.boundingBox();
     for(const b of await canvas.locator('.sankey-card').evaluateAll(cs=>cs.map(c=>c.getBoundingClientRect().toJSON())))
       assert.ok(lb.x+lb.width<=b.left||b.right<=lb.x||lb.y+lb.height<=b.top||b.bottom<=lb.y,'the legend covers no card');

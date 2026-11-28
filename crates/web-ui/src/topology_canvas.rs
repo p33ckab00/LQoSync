@@ -1065,11 +1065,16 @@ pub(crate) fn Canvas(
                         .as_ref()
                         .is_some_and(|(a, b, w)| *a == r.from && *b == r.to && *w == r.wan);
                 let dim = (sel.is_some() || link.is_some()) && !active;
-                let tone = wan_tone(&wans, r.wan.as_deref());
+                // A stream into a profile or service card takes its service color.
+                let tone = r
+                    .service
+                    .clone()
+                    .unwrap_or_else(|| wan_tone(&wans, r.wan.as_deref()));
                 let (from, to, wan) = (r.from.clone(), r.to.clone(), r.wan.clone());
                 view! {
                   <path class="sankey-ribbon" class:active=active class:dim=dim d=r.d.clone()
                     data-from=r.from.clone() data-to=r.to.clone() data-tone=tone.clone()
+                    data-service=r.service.clone()
                     data-wan=r.wan.clone().unwrap_or_else(||"unknown".into())
                     on:click=move|ev: web_sys::MouseEvent|{
                       ev.stop_propagation();
@@ -1797,6 +1802,15 @@ pub(crate) fn Canvas(
                 let tone=wan_tone(&i.wans,w.as_deref());
                 view!{<li><span class="sankey-swatch" data-tone=tone aria-hidden="true"></span>{wan_name(w.as_deref())}</li>}
               }).collect_view()
+            }))}
+          </ul>
+          <ul class="sankey-legend" aria-label="Services">
+            {move||sk.with(|k|k.as_ref().map(|(_,o)|{
+              ["ppp","dhcp","hotspot"].into_iter()
+                .filter(|a|o.ribbons.iter().any(|r|r.service.as_deref()==Some(*a)))
+                .map(|a|view!{<li><span class="sankey-swatch" data-tone=a aria-hidden="true"></span>
+                  {tier_name(&format!("tier:{a}")).unwrap_or(a)}</li>})
+                .collect_view()
             }))}
           </ul>
         </div>
