@@ -1184,3 +1184,33 @@ async fn rebalance_routing_reports_then_applies() {
     );
     assert_eq!(view(&e).routing_moves, 0);
 }
+
+// UX Phase 5: the WAN probe with the legacy writer (display only).
+
+#[tokio::test]
+async fn legacy_writer_gives_the_wan_monitor_its_wans() {
+    use web_contract::topology::{BuilderEdit, WebCommand};
+    let e = env();
+    let config = setup(&e, None);
+    let mut r = runner(&e, config.clone());
+    let init = WebCommand::Edit {
+        expected_revision: 0,
+        edit: BuilderEdit::Initialize,
+    };
+    r.api_web_mutate("legacy-wan-probe", "operator", init)
+        .await
+        .unwrap();
+    add_wans(&mut r, true);
+    assert_eq!(r.writer(), "legacy");
+    let monitor = crate::wan_monitor::Handle::new(&config);
+    r.wan_monitor = Some(monitor.clone());
+    r.feed_wan_monitor_legacy();
+    let now = unix_now();
+    fail_wan_a(&monitor, now);
+    let view = monitor.view(now);
+    assert_eq!(
+        view["wanA"].state,
+        crate::topology_manager::wan_health::WanState::Unavailable
+    );
+    assert!(view.contains_key("wanB"));
+}

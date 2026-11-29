@@ -2199,6 +2199,21 @@ where
 
     /// Live source canvas: read the WAN routers at the first cycle and every 10 cycles. Only an
     /// enrolled topology has a canvas, so a legacy installation gets no extra router reads.
+    /// With the legacy writer, give the WAN monitor the WAN nodes of the registry (UX Phase 5).
+    /// The canvas shows the WAN state; placement does not change.
+    pub(crate) fn feed_wan_monitor_legacy(&mut self) {
+        if self.writer() != "legacy" {
+            return;
+        }
+        let Some(monitor) = self.wan_monitor.clone() else {
+            return;
+        };
+        if let Ok(Some(doc)) = self.api_document() {
+            let (wans, auto_failback) = crate::wan_monitor::probes_of(&doc);
+            monitor.set_wans(wans, auto_failback);
+        }
+    }
+
     pub(crate) async fn refresh_wan_discovery(&mut self, now: u64) {
         self.load_wan_discovery();
         if self.wan_read_at.is_some_and(|at| self.cycle_seq < at + 10) {
@@ -3502,6 +3517,7 @@ where
         self.collection = Some(collection);
         self.record_live_groups(now).await;
         self.refresh_wan_discovery(now).await;
+        self.feed_wan_monitor_legacy();
         self.publish_web_view(now);
         // A cache for the Settings preview (Plan 4b). A write error never stops the cycle.
         if let Err(e) = write_snapshot(state_dir, &routers, &status.routers, now) {
