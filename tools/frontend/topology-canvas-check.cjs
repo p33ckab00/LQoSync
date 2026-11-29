@@ -211,7 +211,7 @@ const fs=require('node:fs');
     assert.equal(await wansPanel.getByRole('button',{name:'Discover sources'}).count(),0,'the WANs step shows only WAN reads');
     await page.keyboard.press('Escape');await wansPanel.waitFor({state:'hidden'});
     assert.ok(await wansStep.evaluate(b=>document.activeElement===b),'focus returns to the step');
-    for(const [step,has] of [['Core router','Add router'],['LibreQoS','Not detected'],['Distro routers','Rebalance all sources'],['Services read','Refresh observations']]){
+    for(const [step,has] of [['Core router','Add router'],['LibreQoS','Not detected'],['Distro routers','The Rebalance icon on the canvas'],['Services read','Refresh observations']]){
       await setup.getByRole('button',{name:new RegExp('^'+step+', ')}).click();
       const panel=page.getByRole('dialog',{name:step});await panel.waitFor();
       await panel.getByText(has,{exact:false}).first().waitFor();
@@ -420,8 +420,8 @@ const fs=require('node:fs');
     assert.equal(await failback.isChecked(),true);
     await failback.uncheck();
     assert.deepEqual(await wait('failback.auto'),{kind:'failback.auto',enabled:false});
-    await settings.getByRole('button',{name:'Return subscribers to recovered WANs',exact:true}).click();
-    assert.deepEqual(await wait('failback.release'),{kind:'failback.release'});
+    // UX Phase 5: the one Rebalance icon on the canvas returns them; no button here.
+    assert.equal(await settings.getByRole('button',{name:'Return subscribers to recovered WANs',exact:true}).count(),0);
     // Routing lists: the last write as text, and the one-time adoption as a reviewed change.
     await settings.getByText('Written · 24 entries · 3 added, 1 changed, 0 removed').waitFor();
     await page.screenshot({path:`${out}/settings-failback.png`});
@@ -546,12 +546,10 @@ const fs=require('node:fs');
     await links.getByRole('button',{name:'Remove link from WAN North'}).focus();await page.keyboard.press('Enter');
     assert.deepEqual(await edit('link.remove'),{kind:'link.remove',parent:'tm-node-wan-north',child:'tm-node-ppp-north'});
     await page.keyboard.press('Escape');await pppDialog.waitFor({state:'hidden'});
-    // Rebalance routing: the count of moves, then a confirmation.
+    // UX Phase 5: the one Rebalance is the canvas icon (studio-failover-check); the WANs step has
+    // no Rebalance routing button.
     await step('WANs');
-    await settings.getByText('Rebalance routing moves 2 subscribers to another WAN. Their open connections break.').waitFor();
-    await settings.getByRole('button',{name:'Rebalance routing',exact:true}).click();
-    await settings.getByRole('button',{name:'Confirm: move 2',exact:true}).click();
-    assert.deepEqual(await edit('routing.rebalance'),{kind:'routing.rebalance',apply:true});
+    assert.equal(await settings.getByRole('button',{name:'Rebalance routing',exact:true}).count(),0);
     await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});
     // List view by keyboard: editing opens on the canvas and returns to the list.
     const listButton=page.getByRole('button',{name:'List view',exact:true});

@@ -4,7 +4,7 @@
 use crate::canvas_layout::{clamp_zoom, fit};
 use crate::topology::{Evidence, now};
 use crate::topology_canvas_model::*;
-use crate::topology_forms::{blocked, new_key, post, run_read, settle, structural_blocked};
+use crate::topology_forms::{new_key, post, run_read, settle, structural_blocked};
 use crate::topology_inventory::InventoryPart;
 use crate::topology_model::*;
 use crate::topology_setup_model::{
@@ -135,6 +135,8 @@ const ICON_PREVIEW: &str =
 const ICON_HELP: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 11v6M12 7v1";
 const ICON_LIST: &str = "M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1";
 const ICON_MINUS: &str = "M4 12h16";
+/// Two opposite arrows: the one Rebalance (UX Phase 5).
+const ICON_REBALANCE: &str = "M4 8h13l-3-3M20 16H7l3 3";
 const ICON_PLUS: &str = "M4 12h16M12 4v16";
 const ICON_FIT: &str = "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6";
 const ICON_ACTUAL: &str = "M5 7v10M3 9l2-2 2 2M12 7h7v10h-7z";
@@ -545,6 +547,29 @@ pub(crate) fn Canvas(
         edit_camera();
         focus_editor();
     };
+    // The one Rebalance (UX Phase 5). `rebalance_seen`: the check before the last click;
+    // a different check answers that click.
+    let rebalance_asked = RwSignal::new(false);
+    let rebalance_seen = RwSignal::new(None::<web_contract::topology::RebalanceCheck>);
+    let rebalance_check = move || data.with(|d| d.as_ref().and_then(|s| s.rebalance.clone()));
+    let pending_check = move || {
+        let c = rebalance_check()?;
+        (rebalance_asked.get() && !c.applied && Some(&c) != rebalance_seen.get().as_ref())
+            .then_some(c)
+    };
+    // A count of zero for the current revision: nothing to move now.
+    let balanced_now = move || {
+        let revision = data.with(|d| d.as_ref().and_then(|s| s.registry_revision.clone()));
+        pending_check().is_some_and(|c| c.moves == 0 && Some(&c.revision) == revision.as_ref())
+    };
+    Effect::new(move |_| {
+        if let Some(c) = rebalance_check().filter(|c| c.applied)
+            && Some(&c) != rebalance_seen.get_untracked().as_ref()
+        {
+            rebalance_seen.set(Some(c.clone()));
+            status.set(rebalance_result(&c));
+        }
+    });
     let locked = move || structural_blocked(data).is_some() || projection.with(Option::is_some);
     let topology_writer = move || {
         data.with_untracked(|d| {
@@ -817,6 +842,12 @@ pub(crate) fn Canvas(
             .wan_health
             .as_ref()
             .map(|h| (h.state.clone(), health_label(h)));
+        // A WAN that placement does not use has the disabled look (UX Phase 5).
+        let wan_down = n
+            .wan_health
+            .as_ref()
+            .is_some_and(crate::topology_canvas_model::wan_is_down);
+        let moved = n.wan_health.as_ref().and_then(moved_line);
         let excluded = n.tree_excluded.then_some("Display only · not shaped");
         let warning = nodes
             .with_untracked(|ns| routing_warning(ns, &n.id, writer_off()))
@@ -837,7 +868,8 @@ pub(crate) fn Canvas(
             health
                 .as_ref()
                 .map(|(_, h)| format!(", WAN {h}"))
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                + &moved.as_ref().map(|m| format!(", {m}")).unwrap_or_default(),
         ) + &[excluded, warning]
             .iter()
             .flatten()
@@ -881,7 +913,7 @@ pub(crate) fn Canvas(
             }
         };
         view! {
-          <button type="button" class="canvas-node sankey-card" data-kind=n.kind.clone() data-node-id=c.id.clone()
+          <button type="button" class="canvas-node sankey-card" class:wan-down=wan_down data-kind=n.kind.clone() data-node-id=c.id.clone()
             data-column=move||column().to_string() data-tone=move||wan_id.is_some().then(&tone)
             aria-pressed=move||is_selected().to_string()
             aria-describedby=move||(is_selected()&&popover.get()).then_some("sankey-details")
@@ -906,6 +938,7 @@ pub(crate) fn Canvas(
             </span>
             <strong>{n.name.clone()}</strong>
             <span class="sankey-value">{headline}</span>
+            {moved.map(|m|view!{<span class="canvas-flow-line wan-moved">{m}</span>})}
             {move||(is_wan && metric()==crate::sankey::Metric::Capacity).then(||{
               let (_,allocated,percent,_)=wan_lines();
               let line=percent.map_or(allocated.clone(),|p|format!("{allocated} · {p}"));
@@ -1012,7 +1045,6 @@ pub(crate) fn Canvas(
     };
     // The one-time routing adoption is a reviewed change in the house change dialog.
     let adopt = RwSignal::new(None::<Change>);
-    let confirm_rebalance = RwSignal::new(false);
     let candidate = move |(id, router_id, router, iface): (String, String, String, String)| {
         let card_id = StoredValue::new(id);
         let pos = move || card_id.with_value(|i| point_of(i)).unwrap_or([0.0, 0.0]);
@@ -1688,11 +1720,6 @@ pub(crate) fn Canvas(
                     let h=n.wan_health.as_ref()?;
                     h.error.as_ref().map(|e|view!{<p class="field-help">{format!("{}: {e}",n.name)}</p>})
                   }).collect_view()))}
-                  <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|s.nodes.iter().any(|n|n.wan_health.as_ref().is_some_and(|h|h.state=="waiting_for_rebalance"))))>
-                    <div class="form-actions">
-                      <button type="button" class="quiet" disabled=locked on:click=move|_|submit(BuilderEdit::FailbackRelease)>"Return subscribers to recovered WANs"</button>
-                    </div>
-                  </Show>
                 </fieldset>
     }.into_any()
     };
@@ -1709,21 +1736,6 @@ pub(crate) fn Canvas(
                   <div class="form-actions">
                     <button type="button" class="quiet" disabled=locked on:click=move|_|{close();adopt.set(Some(Change::AdoptRouting));}>"Adopt current routing"</button>
                   </div>
-                  {move||{
-                    let moves=data.with(|d|d.as_ref().map(|s|s.routing_moves).unwrap_or(0));
-                    view!{
-                      <p class="field-help">{if moves==0 {"Routing is balanced. Rebalance routing moves nobody now.".to_string()}
-                        else {format!("Rebalance routing moves {moves} subscriber{} to another WAN. Their open connections break.",if moves==1{""}else{"s"})}}</p>
-                      <div class="form-actions">
-                        <button type="button" class="quiet" disabled=move||locked()||moves==0 on:click=move|_|{
-                          if confirm_rebalance.get_untracked(){
-                            submit(BuilderEdit::RoutingRebalance{apply:true});
-                            confirm_rebalance.set(false);
-                          } else { confirm_rebalance.set(true); }
-                        }>{move||if confirm_rebalance.get(){format!("Confirm: move {moves}")}else{"Rebalance routing".to_string()}}</button>
-                      </div>
-                    }
-                  }}
                 </fieldset>
     }.into_any()
     };
@@ -1753,15 +1765,8 @@ pub(crate) fn Canvas(
                   </select></label>}
                 })}
                 <p class="field-help">"A mode applies to new subscribers and to the next rebalance. It moves nobody now. Stale WAN quality data uses capacity."</p>
-                <p class="field-help">"A shaping placement does not change MikroTik routing."</p>
-                <div class="form-actions">
-                  {move||selected_node().filter(|n|n.kind=="group").and_then(|n|n.source_id.clone().map(|s|(s,n.name))).map(|(source,name)|view!{
-                    <button type="button" class="quiet" disabled=move||blocked(data).is_some()
-                      on:click=move|_|act(Change::Rebalance(Some(source.clone()),String::new()),Draft::default())>{format!("Rebalance {name}")}</button>})}
-                  <button type="button" class="quiet" disabled=move||blocked(data).is_some()
-                    on:click=move|_|act(Change::Rebalance(None,String::new()),Draft::default())>"Rebalance all sources"</button>
-                </div>
-                {move||blocked(data).map(|why|view!{<p class="field-help">{why}</p>})}
+                <p class="field-help">"Shaping and routing move together: the via- list follows the WAN of the placement."</p>
+                <p class="field-help">"The Rebalance icon on the canvas moves subscribers between the WANs that are up."</p>
     }.into_any()
     };
     // The Core or Distro routers of a step panel, each with the button that opens its card.
@@ -1877,6 +1882,29 @@ pub(crate) fn Canvas(
                   on:click=move|_|status_open.update(|o|*o = !*o)>{text}</button>
               }
             }))}
+            // The one Rebalance (UX Phase 5): the first click counts, the second click runs it.
+            <button type="button" class="sankey-chip studio-rebalance" aria-label="Rebalance"
+              title=move||match pending_check(){
+                Some(c) if c.moves==0=>"Balanced".to_string(),
+                Some(c)=>rebalance_prompt(&c),
+                None=>"Rebalance: move subscribers between the WANs that are up".to_string(),
+              }
+              disabled=move||locked()||balanced_now()
+              on:click=move|_|match pending_check(){
+                Some(c) if c.moves>0=>{
+                  rebalance_seen.set(rebalance_check());
+                  rebalance_asked.set(false);
+                  submit(BuilderEdit::WanRebalance{apply:true});
+                }
+                _=>{
+                  rebalance_seen.set(rebalance_check());
+                  rebalance_asked.set(true);
+                  submit(BuilderEdit::WanRebalance{apply:false});
+                }
+              }>
+              {icon(ICON_REBALANCE)}
+              <span>{move||pending_check().filter(|c|c.moves>0).map(|c|rebalance_prompt(&c)).unwrap_or_default()}</span>
+            </button>
             // Always mounted and updated in place: a live poll never replaces it under a screen reader.
             <div class="sankey-popover studio-status-details" id="studio-status-details" role="region"
               aria-label="Topology status" hidden=move||!status_open.get()>
@@ -1886,7 +1914,8 @@ pub(crate) fn Canvas(
                 <li class="studio-status-sub" hidden=move||last_write().is_none()>{last_write}</li>
                 <li>{move||parts().map(|p|format!("Runtime: {}",p.runtime))}</li>
                 <li class="studio-status-sub" hidden=move||parts().and_then(|p|p.runtime_warning).is_none()>
-                  {move||parts().and_then(|p|p.runtime_warning)}</li>
+                  {move||data.with(|d|d.as_ref().and_then(|s|down_line(s,&crate::subscriber_table::clock)))
+                    .or_else(||parts().and_then(|p|p.runtime_warning))}</li>
                 <li title=move||live_chip(live.get().as_ref(),now()).2>
                   {move||format!("Live traffic: {}",live_chip(live.get().as_ref(),now()).0)}</li>
               </ul>
@@ -2345,17 +2374,15 @@ pub(crate) fn Canvas(
 
 /// The text of a WAN probe state. Text, not only color, carries the state.
 fn health_label(h: &WanHealthView) -> String {
-    match h.state.as_str() {
-        "up" => match h.quality_percent {
-            Some(q) => format!("Up, {q}%"),
-            None => "Up".into(),
-        },
-        "degraded" => "Degraded".into(),
-        "unavailable" => "Unavailable".into(),
-        "recovering" => "Recovering".into(),
-        "waiting_for_rebalance" => "Waiting for Rebalance".into(),
-        _ => "No probe data".into(),
-    }
+    crate::topology_canvas_model::wan_state_text(h, &crate::subscriber_table::clock)
+}
+
+/// The moved subscribers of a WAN that is down, for its card (UX Phase 5).
+fn moved_line(h: &WanHealthView) -> Option<String> {
+    (crate::topology_canvas_model::wan_is_down(h) && h.moved > 0).then(|| match h.moved {
+        1 => "1 subscriber moved".to_string(),
+        n => format!("{n} subscribers moved"),
+    })
 }
 
 /// The display name of a router ID from the collection, or the ID itself.

@@ -1360,3 +1360,10 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .subscriber-card .subscriber-speed{grid-column:1/-1}
 .subscriber-steps{margin:4px 0 0;padding-inline-start:18px;font-size:13px;color:var(--muted)}
 .subscriber-steps li{margin-block:2px}
+/* UX Phase 5: a WAN that placement does not use, and the one Rebalance. */
+.canvas-node.wan-down{border:2px dotted var(--muted);background:transparent;opacity:.55}
+.canvas-node.wan-down .canvas-node-health{font-weight:600}
+.studio-rebalance::before{display:none}
+.studio-rebalance svg{inline-size:16px;block-size:16px}
+.studio-rebalance:disabled{opacity:.5;cursor:not-allowed}
+.studio-rebalance span:empty{display:none}

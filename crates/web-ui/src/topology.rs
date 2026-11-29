@@ -652,7 +652,7 @@ fn Changes(data: RwSignal<Option<TopologySummary>>) -> impl IntoView {
       </section>
       <section class="panel" aria-labelledby="history-title">
         <h2 id="history-title">"Web changes"</h2>
-        <p class="panel-note">"Changes saved from this web page, newest first. Changes from the TUI or the CLI are not recorded here."</p>
+        <p class="panel-note">"Changes saved from this web page and service events of the WAN failover, newest first. Changes from the TUI or the CLI are not recorded here."</p>
         <Show when=move||data.with(|d|d.as_ref().is_some_and(|s|!s.history.is_empty()))
           fallback=||view!{<p class="router-empty">"No web change yet."</p>}>
           <div class="table-scroll" role="region" aria-label="Web change history" tabindex="0">
@@ -664,7 +664,11 @@ fn Changes(data: RwSignal<Option<TopologySummary>>) -> impl IntoView {
                   <th scope="row">{h.change.clone()}</th>
                   <td>{h.actor.clone()}</td>
                   <td><span class="chip neutral">{h.state.replace('_'," ")}</span></td>
-                  <td>{h.revision.clone().map(|r|format!("{} from {}",r,h.base_revision)).unwrap_or(format!("base {}",h.base_revision))}</td>
+                  <td>{match (h.revision.clone(),h.base_revision.is_empty()) {
+                    (Some(r),_)=>format!("{} from {}",r,h.base_revision),
+                    (None,true)=>"—".to_string(),
+                    (None,false)=>format!("base {}",h.base_revision),
+                  }}</td>
                 </tr>}).collect_view()}
               </tbody>
             </table>

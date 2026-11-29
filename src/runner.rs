@@ -147,6 +147,8 @@ pub struct Runner<C: Connector + 'static> {
     last_good_loaded: bool,
     /// The last `wan.discover` answer. `wan.create` checks candidates against it.
     wan_discovery: Option<serde_json::Value>,
+    /// The last count or run of the one Rebalance, for the view (UX Phase 5).
+    rebalance_check: Option<web_contract::topology::RebalanceCheck>,
     /// The cycle of the last WAN discovery read by the cycle. `None`: no read since the start.
     wan_read_at: Option<u64>,
     /// The one kept Builder edit proposal.
@@ -324,6 +326,7 @@ where
             last_good_restored: false,
             last_good_loaded: false,
             wan_discovery: None,
+            rebalance_check: None,
             wan_read_at: None,
             edit_proposal: None,
             edit_sequence: 0,
@@ -804,6 +807,7 @@ where
                 routing: routing.as_ref(),
                 saved: self.routing.as_ref(),
                 events: &events,
+                rebalance: self.rebalance_check.as_ref(),
                 wan_discovery: self.wan_discovery.as_ref(),
                 wan_routers: &wan_routers,
             });
@@ -3134,8 +3138,8 @@ where
         match self.api_edit_propose(expected_revision, group).await {
             Ok(proposal) => {
                 for m in proposal["moves"].as_array().into_iter().flatten() {
-                    let from = m["from"].as_str().and_then(&wan_of);
-                    let to = m["to"].as_str().and_then(&wan_of);
+                    let from = m["from"].as_str().and_then(wan_of);
+                    let to = m["to"].as_str().and_then(wan_of);
                     if let (Some(from), Some(to)) = (from, to)
                         && from != to
                     {
@@ -3159,16 +3163,26 @@ where
                 monitor.release_waiting();
             }
             self.reconcile_requested = true;
-            self.publish_web_view(now);
         }
         let name = crate::topology_manager::wan_events::names(Some(&catalog));
         let moves: u64 = pairs.values().sum();
-        let pairs: Vec<serde_json::Value> = pairs
+        let pairs: Vec<(String, String, u64)> = pairs
             .into_iter()
-            .map(|((from, to), n)| serde_json::json!([name(&from), name(&to), n]))
+            .map(|((from, to), n)| (name(&from), name(&to), n))
             .collect();
+        let revision = self
+            .api_document()?
+            .map_or(expected_revision, |d| d.revision);
+        self.rebalance_check = Some(web_contract::topology::RebalanceCheck {
+            at: now,
+            revision: revision.to_string(),
+            applied: apply,
+            moves,
+            pairs: pairs.clone(),
+        });
+        self.publish_web_view(now);
         Ok(serde_json::json!({
-            "revision": self.api_document()?.map_or(expected_revision, |d| d.revision),
+            "revision": revision,
             "moves": moves,
             "pairs": pairs,
         }))

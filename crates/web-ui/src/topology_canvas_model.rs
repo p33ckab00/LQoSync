@@ -811,6 +811,92 @@ pub(crate) fn status_chip(
     }
 }
 
+fn plural(n: u64, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// True for a WAN that placement does not use: the card has the disabled look (UX Phase 5).
+pub(crate) fn wan_is_down(h: &web_contract::topology::WanHealthView) -> bool {
+    matches!(
+        h.state.as_str(),
+        "unavailable" | "recovering" | "waiting_for_rebalance"
+    )
+}
+
+/// The WAN state on its card. `clock` gives the local time of a Unix time.
+pub(crate) fn wan_state_text(
+    h: &web_contract::topology::WanHealthView,
+    clock: &dyn Fn(u64) -> String,
+) -> String {
+    match h.state.as_str() {
+        "up" => h
+            .quality_percent
+            .map_or("Up".into(), |q| format!("Up, {q}%")),
+        "degraded" => "Degraded".into(),
+        "unavailable" => h
+            .down_since
+            .map_or("Down".into(), |t| format!("Down since {}", clock(t))),
+        "recovering" => "Recovering".into(),
+        "waiting_for_rebalance" => "Waiting for Rebalance".into(),
+        _ => "No probe data".into(),
+    }
+}
+
+/// The status line of the WANs that are down, with the moved subscribers.
+pub(crate) fn down_line(
+    s: &web_contract::topology::TopologySummary,
+    clock: &dyn Fn(u64) -> String,
+) -> Option<String> {
+    let down: Vec<(&str, &web_contract::topology::WanHealthView)> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "wan")
+        .filter_map(|n| Some((n.name.as_str(), n.wan_health.as_ref()?)))
+        .filter(|(_, h)| h.state == "unavailable")
+        .collect();
+    let moved: u64 = down.iter().map(|(_, h)| h.moved).sum();
+    let tail = if s.writer == "legacy" {
+        " · not moved (legacy writer)".to_string()
+    } else {
+        format!(" · {} moved", plural(moved, "subscriber"))
+    };
+    match down.as_slice() {
+        [] => None,
+        [(name, h)] => Some(format!(
+            "{name} down{}{tail}",
+            h.down_since
+                .map(|t| format!(" since {}", clock(t)))
+                .unwrap_or_default()
+        )),
+        many => Some(format!("{} WANs down{tail}", many.len())),
+    }
+}
+
+/// The confirm text of the Rebalance icon.
+pub(crate) fn rebalance_prompt(c: &web_contract::topology::RebalanceCheck) -> String {
+    format!("Move {}?", plural(c.moves, "subscriber"))
+}
+
+/// The status line after a Rebalance: at most three WAN pairs, then the count of the others.
+pub(crate) fn rebalance_result(c: &web_contract::topology::RebalanceCheck) -> String {
+    if c.pairs.is_empty() {
+        return "Balanced".into();
+    }
+    let shown: Vec<String> = c
+        .pairs
+        .iter()
+        .take(3)
+        .map(|(from, to, n)| format!("{} {from} → {to}", plural(*n, "subscriber")))
+        .collect();
+    let rest = c.pairs.len().saturating_sub(3);
+    let more = if rest > 0 {
+        format!(" and {rest} more")
+    } else {
+        String::new()
+    };
+    format!("Rebalanced · {}{more}", shown.join(", "))
+}
+
 /// A notice when the canvas shows a snapshot from before a restart or of an older revision.
 pub(crate) fn observed_notice(
     s: &web_contract::topology::TopologySummary,
@@ -1743,5 +1829,118 @@ mod tests {
                 "Last observed 1 min ago, before the service restart. Refresh observations for current data. The saved configuration is newer than this snapshot. Refresh observations to see it."
             )
         );
+    }
+
+    // UX Phase 5: the down WAN lines and the one Rebalance.
+
+    fn down_wan(name: &str, state: &str, since: Option<u64>, moved: u64) -> Node {
+        let mut n = wan_node(name, state);
+        let h = n.wan_health.as_mut().unwrap();
+        h.down_since = since;
+        h.moved = moved;
+        n
+    }
+
+    fn at(t: u64) -> String {
+        format!("t{t}")
+    }
+
+    #[test]
+    fn down_line_one_wan() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.nodes = vec![
+            down_wan("WAN1", "unavailable", Some(5), 37),
+            wan_node("WAN2", "up"),
+        ];
+        assert_eq!(
+            down_line(&s, &at).as_deref(),
+            Some("WAN1 down since t5 · 37 subscribers moved")
+        );
+        s.nodes = vec![wan_node("WAN2", "up")];
+        assert_eq!(down_line(&s, &at), None);
+    }
+
+    #[test]
+    fn down_line_two_wans() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.nodes = vec![
+            down_wan("WAN1", "unavailable", Some(5), 30),
+            down_wan("WAN2", "unavailable", Some(6), 22),
+            wan_node("WAN3", "up"),
+        ];
+        assert_eq!(
+            down_line(&s, &at).as_deref(),
+            Some("2 WANs down · 52 subscribers moved")
+        );
+    }
+
+    #[test]
+    fn down_line_legacy_writer() {
+        let mut s = summary_with("legacy", "apply", Some("applied"), Some("52"));
+        s.nodes = vec![
+            down_wan("WAN1", "unavailable", Some(5), 0),
+            wan_node("WAN2", "up"),
+        ];
+        assert_eq!(
+            down_line(&s, &at).as_deref(),
+            Some("WAN1 down since t5 · not moved (legacy writer)")
+        );
+    }
+
+    #[test]
+    fn wan_state_text_and_the_disabled_look() {
+        let h = |state: &str, since: Option<u64>| web_contract::topology::WanHealthView {
+            state: state.into(),
+            quality_percent: Some(87),
+            error: None,
+            down_since: since,
+            moved: 0,
+        };
+        assert_eq!(
+            wan_state_text(&h("unavailable", Some(5)), &at),
+            "Down since t5"
+        );
+        assert_eq!(wan_state_text(&h("unavailable", None), &at), "Down");
+        assert_eq!(wan_state_text(&h("recovering", Some(5)), &at), "Recovering");
+        assert_eq!(
+            wan_state_text(&h("waiting_for_rebalance", Some(5)), &at),
+            "Waiting for Rebalance"
+        );
+        assert_eq!(wan_state_text(&h("up", None), &at), "Up, 87%");
+        assert!(wan_is_down(&h("unavailable", None)));
+        assert!(wan_is_down(&h("recovering", None)));
+        assert!(wan_is_down(&h("waiting_for_rebalance", None)));
+        assert!(!wan_is_down(&h("degraded", None)));
+    }
+
+    #[test]
+    fn rebalance_lines() {
+        let check = |pairs: Vec<(&str, &str, u64)>| web_contract::topology::RebalanceCheck {
+            at: 1,
+            revision: "3".into(),
+            applied: true,
+            moves: pairs.iter().map(|p| p.2).sum(),
+            pairs: pairs
+                .into_iter()
+                .map(|(a, b, n)| (a.to_string(), b.to_string(), n))
+                .collect(),
+        };
+        let one = check(vec![("WAN1", "WAN2", 12)]);
+        assert_eq!(rebalance_prompt(&one), "Move 12 subscribers?");
+        assert_eq!(
+            rebalance_result(&one),
+            "Rebalanced · 12 subscribers WAN1 → WAN2"
+        );
+        let many = check(vec![
+            ("A", "B", 1),
+            ("B", "C", 2),
+            ("C", "D", 3),
+            ("D", "A", 4),
+        ]);
+        assert_eq!(
+            rebalance_result(&many),
+            "Rebalanced · 1 subscriber A → B, 2 subscribers B → C, 3 subscribers C → D and 1 more"
+        );
+        assert_eq!(rebalance_result(&check(vec![])), "Balanced");
     }
 }

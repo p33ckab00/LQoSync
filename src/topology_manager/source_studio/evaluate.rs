@@ -957,6 +957,7 @@ fn project(
             routing: None,
             saved: None,
             events: &[],
+            rebalance: None,
             wan_discovery: None,
             wan_routers: &routers,
         });

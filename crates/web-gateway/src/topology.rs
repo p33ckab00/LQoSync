@@ -138,6 +138,7 @@ fn summary(v: &TopologyView) -> TopologySummary {
         wan_candidates: v.wan_candidates.clone(),
         layout_direction: v.layout_direction,
         routing_moves: v.routing_moves,
+        rebalance: v.rebalance.clone(),
         flows: Vec::new(),
         balance: Vec::new(),
     };

@@ -11,7 +11,7 @@ use web_contract::Principal;
 use web_contract::topology::{Page, PageQuery, SubscriberRow, TopologySummary};
 
 /// The browser local time of a Unix time: "10:42", or "Nov 27 10:42" when it is older than a day.
-fn clock(at: u64) -> String {
+pub(crate) fn clock(at: u64) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at as f64 * 1000.0));
     let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
     if crate::topology::now().saturating_sub(at) < 86_400 {

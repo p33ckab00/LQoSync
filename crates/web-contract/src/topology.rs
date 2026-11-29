@@ -72,6 +72,9 @@ pub struct TopologyView {
     /// The subscribers that "Rebalance routing" would move to another routing WAN now.
     #[serde(default)]
     pub routing_moves: u64,
+    /// The last Rebalance count or run of the canvas icon (UX Phase 5).
+    #[serde(default)]
+    pub rebalance: Option<RebalanceCheck>,
     /// The saved canvas direction.
     #[serde(default)]
     pub layout_direction: Direction,
@@ -518,6 +521,19 @@ pub struct SpeedStepView {
     pub mbps: Option<[f64; 2]>,
 }
 
+/// The result of the one Rebalance (UX Phase 5): a count (`applied: false`) or a run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RebalanceCheck {
+    /// Unix seconds.
+    pub at: u64,
+    /// The registry revision that the count was made for. Decimal string.
+    pub revision: String,
+    pub applied: bool,
+    pub moves: u64,
+    /// From WAN name, to WAN name, and the number of subscribers.
+    pub pairs: Vec<(String, String, u64)>,
+}
+
 /// Why a subscriber is on its routing WAN (UX Phase 4B).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WanReasonView {
@@ -669,6 +685,8 @@ pub struct TopologySummary {
     pub layout_direction: Direction,
     #[serde(default)]
     pub routing_moves: u64,
+    #[serde(default)]
+    pub rebalance: Option<RebalanceCheck>,
     #[serde(default)]
     pub flows: Vec<Flow>,
     /// The leaf labels can be cut by the reply limit; `by_wan` stays.

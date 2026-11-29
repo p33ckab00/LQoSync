@@ -260,7 +260,6 @@ pub(crate) enum Change {
     /// One saved subscriber and its current pin. `Draft::parent` holds the chosen WAN node ID.
     SubscriberPin(String, Option<String>),
     /// One source ID and its label, or all sources with `None`.
-    Rebalance(Option<String>, String),
     /// One time: keep the WAN that the operator range lists give each client today.
     AdoptRouting,
     SpeedDefaults(SpeedDefaults),
@@ -327,8 +326,7 @@ impl Draft {
             Change::Initialize
             | Change::AddSource(..)
             | Change::CreatePlan
-            | Change::AdoptRouting
-            | Change::Rebalance(..) => {
+            | Change::AdoptRouting => {
                 return Self::default();
             }
             Change::EditPlan(p) | Change::DeletePlan(p) => {
@@ -581,9 +579,6 @@ pub(crate) fn build_edit(action: &Change, d: &Draft) -> Result<BuilderEdit, &'st
                 },
             }
         }
-        Change::Rebalance(source, _) => BuilderEdit::Rebalance {
-            source_id: source.clone(),
-        },
         Change::AdoptRouting => BuilderEdit::WanAdopt,
         Change::SpeedDefaults(_) => {
             let mut out = [RuleInput::Mbps(0); 4];
@@ -846,13 +841,6 @@ mod tests {
                 subscriber_id: "tm-sub-1".into(),
                 wan_node_id: Some("wan1".into())
             })
-        );
-        assert_eq!(
-            build_edit(
-                &Change::Rebalance(None, "All sources".into()),
-                &Draft::default()
-            ),
-            Ok(BuilderEdit::Rebalance { source_id: None })
         );
         assert_eq!(
             build_edit(&Change::AdoptRouting, &Draft::default()),

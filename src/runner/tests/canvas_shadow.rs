@@ -1289,3 +1289,22 @@ async fn wan_rebalance_never_moves_onto_a_down_wan_and_keeps_it_down() {
         WanState::Unavailable
     );
 }
+
+#[tokio::test]
+async fn the_last_rebalance_check_is_in_the_view() {
+    use web_contract::topology::TopologyView;
+    let e = env();
+    let mut r = lopsided(&e, "wanA").await;
+    r.api_preview_refresh().await.unwrap();
+    let revision = r.api_document().unwrap().unwrap().revision;
+    r.api_edit_apply(revision, &rebalance(false)).await.unwrap();
+    let view: TopologyView = serde_json::from_slice(
+        &std::fs::read(e.state.join(web_contract::topology::CACHE)).unwrap(),
+    )
+    .unwrap();
+    let check = view.rebalance.unwrap();
+    assert!(!check.applied);
+    assert!(check.moves > 0);
+    assert_eq!(check.revision, revision.to_string());
+    assert_eq!(check.pairs[0].0, "wanA");
+}

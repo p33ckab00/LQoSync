@@ -49,6 +49,8 @@ pub struct Input<'a> {
     pub saved: Option<&'a crate::topology_manager::routing_balance::RoutingState>,
     /// The service events of the WAN failover, oldest first (UX Phase 5).
     pub events: &'a [crate::topology_manager::wan_events::WanEvent],
+    /// The last count or run of the one Rebalance.
+    pub rebalance: Option<&'a web_contract::topology::RebalanceCheck>,
     /// The last WAN discovery answer (`wan::answer`), and the names of the WAN routers.
     pub wan_discovery: Option<&'a Value>,
     pub wan_routers: &'a std::collections::BTreeSet<String>,
@@ -379,6 +381,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
         layout_revision: input.layout.map(|l| l.revision.to_string()),
         layout_direction: input.layout.map(|l| l.direction).unwrap_or_default(),
         routing_moves: input.routing_moves,
+        rebalance: input.rebalance.cloned(),
         flows,
         balance,
         wan_candidates: wan_candidates(input),
