@@ -137,6 +137,7 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         placements,
         conflicts,
         candidate,
+        catalog: _,
     } = input;
     if !conflicts.is_empty() {
         anyhow::bail!(super::conflicts::PreparationConflicts(

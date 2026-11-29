@@ -40,6 +40,9 @@ pub struct Placement {
     pub home: Option<String>,
     /// `None`: no parent (flat). The CSV row gets an empty `Parent Node`.
     pub target_id: Option<String>,
+    /// `target_id` is a copy below a WAN that is up (UX Phase 5); only the evaluation catalog
+    /// has it.
+    pub temporary: bool,
     pub profile_id: Option<String>,
     pub base: RateBps,
     pub rates: SubscriberRates,
@@ -53,6 +56,9 @@ pub struct PlacementResolution {
     pub conflicts: Vec<PlacementConflict>,
     /// Present only if all required active placements pass. Aggregate/native checks remain required.
     pub candidate: Option<RegistryDocument>,
+    /// The catalog of the placements: the registry catalog with the temporary branches of a
+    /// WAN failover. The registry never gets them.
+    pub catalog: TopologyCatalog,
 }
 
 #[derive(Default)]
@@ -88,10 +94,22 @@ struct Index<'a> {
     excluded: Vec<bool>,
     /// The quality score of each WAN node. `None`: stale, use capacity.
     quality: Vec<Option<super::rates::Fraction>>,
+    /// For each target, its temporary copies below the WANs that are up (UX Phase 5).
+    temps: Vec<Vec<usize>>,
 }
 
 impl<'a> Index<'a> {
     fn new(catalog: &'a TopologyCatalog) -> anyhow::Result<Self> {
+        Self::with_failover(catalog, &HashMap::new())
+    }
+
+    /// `alternatives`: from `failover::evaluation_catalog`. A copy is a target only as an
+    /// alternative of its original target.
+    fn with_failover(
+        catalog: &'a TopologyCatalog,
+        alternatives: &HashMap<String, Vec<String>>,
+    ) -> anyhow::Result<Self> {
+        use super::failover::is_temp;
         let layout = catalog.layout()?;
         let nodes: HashMap<_, _> = catalog
             .nodes
@@ -168,6 +186,7 @@ impl<'a> Index<'a> {
         }
         let mut leaves: Vec<_> = (0..layout.len())
             .filter(|i| children[*i].is_empty() && layout[*i].kind != NodeKind::Intermediate)
+            .filter(|i| !is_temp(&catalog.nodes[*i].id))
             .collect();
         leaves.sort_unstable_by_key(|i| &catalog.nodes[*i].id);
         let mut targets = Vec::with_capacity(leaves.len());
@@ -182,7 +201,8 @@ impl<'a> Index<'a> {
                     && !catalog.nodes[*i].tree_excluded
                     && families[*i].is_none_or(|f| f == r)
             };
-            let nodes = catalog.router_nodes(r);
+            let mut nodes = catalog.router_nodes(r);
+            nodes.retain(|&i| !is_temp(&catalog.nodes[i].id));
             let mut own: Vec<usize> = nodes
                 .iter()
                 .flat_map(|&node| children[node].iter().copied().filter(eligible))
@@ -224,6 +244,14 @@ impl<'a> Index<'a> {
             extra.remove(i);
         }
         leaves.extend(extra);
+        let copies: BTreeSet<usize> = leaves
+            .iter()
+            .filter_map(|&i| alternatives.get(catalog.nodes[i].id.as_str()))
+            .flatten()
+            .filter(|id| is_temp(id))
+            .filter_map(|id| nodes.get(id.as_str()).copied())
+            .collect();
+        leaves.extend(copies);
         for i in leaves {
             let mut cursor = Some(i);
             let mut independent_path = Vec::new();
@@ -271,6 +299,9 @@ impl<'a> Index<'a> {
             }
         }
         for (t, target) in targets.iter().enumerate() {
+            if is_temp(&catalog.nodes[target.node].id) {
+                continue;
+            }
             if let Some(source) = catalog.nodes[target.node].source_id.as_deref()
                 && matches!(
                     catalog.sources[sources[source]].origin,
@@ -302,7 +333,20 @@ impl<'a> Index<'a> {
             .flat_map(|f| &f.node_ids)
             .filter_map(|id| target_ids.get(id.as_str()).copied())
             .collect();
+        let temps = targets
+            .iter()
+            .map(|t| {
+                alternatives
+                    .get(catalog.nodes[t.node].id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| is_temp(id))
+                    .filter_map(|id| target_ids.get(id.as_str()).copied())
+                    .collect()
+            })
+            .collect();
         Ok(Self {
+            temps,
             catalog,
             selectors,
             source_targets,
@@ -431,18 +475,38 @@ impl<'a> Index<'a> {
                 .collect();
             eligible.retain(|t| allowed.contains(t));
         }
-        // Failover: a WAN that is not available leaves the set. If no WAN stays, nobody moves.
+        // Failover: a WAN that is not available leaves the set. Without an other target below a
+        // WAN that is up, the temporary copies take its place (UX Phase 5). Only when no WAN is
+        // up does nobody move.
+        let excluded = |t: &usize| self.excluded.get(*t).copied().unwrap_or(false);
         let full = eligible.clone();
-        let available: BTreeSet<usize> = full
-            .iter()
-            .copied()
-            .filter(|t| !self.excluded.get(*t).copied().unwrap_or(false))
-            .collect();
+        // A pin on a down WAN is detached for the failover; the registry keeps it.
+        let pin_down = record
+            .policy
+            .pin
+            .as_deref()
+            .and_then(|p| self.target_ids.get(p))
+            .is_some_and(|t| full.contains(t) && excluded(t));
+        let available: BTreeSet<usize> = full.iter().copied().filter(|t| !excluded(t)).collect();
+        let mut temporary = false;
         if !available.is_empty() {
             eligible = available;
+        } else {
+            let copies: BTreeSet<usize> = full
+                .iter()
+                .flat_map(|t| self.temps.get(*t).into_iter().flatten().copied())
+                .filter(|t| !excluded(t))
+                .collect();
+            if !copies.is_empty() {
+                eligible = copies;
+                temporary = true;
+            }
         }
         let mut home = None;
-        let fixed = if let Some(pin) = &record.policy.pin {
+        let fixed = if temporary || pin_down {
+            home = record.policy.assignment.clone();
+            None
+        } else if let Some(pin) = &record.policy.pin {
             // A pin stays on its node also during a failover.
             Some(
                 *self
@@ -486,6 +550,7 @@ impl<'a> Index<'a> {
                 base,
                 rates,
                 profile_id: profile_id.map(str::to_owned),
+                temporary,
             });
         }
         let profile = profile.ok_or(PlacementConflictReason::MissingRateAuthority)?;
@@ -517,6 +582,7 @@ impl<'a> Index<'a> {
             base,
             rates,
             profile_id: profile_id.map(str::to_owned),
+            temporary,
         })
     }
 }
@@ -608,6 +674,7 @@ struct Prepared {
     base: RateBps,
     rates: SubscriberRates,
     profile_id: Option<String>,
+    temporary: bool,
 }
 
 const ZERO: RateBps = RateBps { down: 0, up: 0 };
@@ -654,9 +721,17 @@ fn ratio(demand: RateBps, capacity: Option<RateBps>) -> Ratio {
 /// Keep valid saved intent. This function does not perform an explicit rebalance or any I/O.
 pub fn resolve(collection: Reconciliation) -> anyhow::Result<PlacementResolution> {
     let registry_index = collection.registry.index()?;
-    let catalog = collection.registry.catalog.clone().unwrap_or_default();
-    let catalog = &catalog;
-    let mut index = Index::new(catalog)?;
+    let failover = super::failover::evaluation_catalog(
+        collection
+            .registry
+            .catalog
+            .as_ref()
+            .unwrap_or(&TopologyCatalog::default()),
+        &collection.wan,
+        collection.routable_wans.as_ref(),
+    );
+    let catalog = &failover.catalog;
+    let mut index = Index::with_failover(catalog, &failover.alternatives)?;
     index.apply_wan(&collection.wan);
     let mut active = collection.active;
     // An excluded source is not shaped. Its records stay, so its Circuit IDs stay.
@@ -716,6 +791,7 @@ pub fn resolve(collection: Reconciliation) -> anyhow::Result<PlacementResolution
             placements.push(Placement {
                 subscriber_id: active[a].subscriber_id.clone(),
                 home: None,
+                temporary: false,
                 target_id: None,
                 profile_id: prepared.profile_id,
                 base: prepared.base,
@@ -765,11 +841,20 @@ pub fn resolve(collection: Reconciliation) -> anyhow::Result<PlacementResolution
             node_demand[n] = add(node_demand[n], prepared.base)?;
         }
         let target_id = &catalog.nodes[index.targets[target].node].id;
-        // During a failover the saved assignment stays the home of the subscriber.
-        assignments.push((record, prepared.home.clone().or(Some(target_id.clone()))));
+        // During a failover the saved assignment stays the home of the subscriber. A temporary
+        // copy is never saved.
+        assignments.push((
+            record,
+            if prepared.temporary {
+                prepared.home.clone()
+            } else {
+                prepared.home.clone().or(Some(target_id.clone()))
+            },
+        ));
         placements.push(Placement {
             subscriber_id: active[a].subscriber_id.clone(),
             home: prepared.home,
+            temporary: prepared.temporary,
             target_id: Some(target_id.clone()),
             profile_id: prepared.profile_id,
             base: prepared.base,
@@ -793,6 +878,7 @@ pub fn resolve(collection: Reconciliation) -> anyhow::Result<PlacementResolution
         placements,
         conflicts,
         candidate,
+        catalog: failover.catalog,
     })
 }
 

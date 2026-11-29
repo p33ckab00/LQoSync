@@ -88,6 +88,9 @@ pub struct Reconciliation {
     pub active: Vec<ActiveSubscriber>,
     /// WAN availability and quality for placement. `reconcile` leaves it empty.
     pub wan: super::wan_health::WanSnapshot,
+    /// The WANs that the routing can use for a temporary branch (UX Phase 5). `None`: every
+    /// WAN that is up.
+    pub routable_wans: Option<std::collections::BTreeSet<String>>,
 }
 
 impl ObservationGate {
@@ -273,6 +276,7 @@ pub fn reconcile(
         registry: candidate,
         active,
         wan: Default::default(),
+        routable_wans: None,
     })
 }
 

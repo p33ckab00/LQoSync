@@ -1272,3 +1272,200 @@ fn an_excluded_source_leaves_the_pair() {
     // The registry keeps the records, so a source that returns keeps its Circuit IDs.
     assert_eq!(result.candidate.as_ref().unwrap().subscribers.len(), 3);
 }
+
+// UX Phase 5: a temporary branch below a WAN that is up.
+
+use super::super::failover::{is_temp, temp_id};
+
+/// The test catalog with `group1` below `wan1` only, and `extra` more WANs.
+fn one_link(extra: u32) -> RegistryDocument {
+    let mut r = registry();
+    let c = r.catalog.as_mut().unwrap();
+    c.nodes.retain(|n| n.id != "group2");
+    c.sources[2].targets = vec!["group1".into()];
+    for i in 0..extra {
+        let id = format!("wan{}", 3 + i);
+        let source = format!("wan-source-{}", 3 + i);
+        let mut s = c.sources[1].clone();
+        s.id = source.clone();
+        s.origin = catalog::SourceOrigin::Wan {
+            router_id: "core".into(),
+            endpoint_ref: format!("endpoint-{}", 3 + i),
+        };
+        c.sources.push(s);
+        let mut n = c.nodes[1].clone();
+        n.id = id.clone();
+        n.name = id;
+        n.source_id = Some(source);
+        c.nodes.push(n);
+    }
+    c.allocation = catalog::AllocationMode::Count;
+    r
+}
+
+fn with_wan(r: &RegistryDocument, count: u32, wan: &[WanRow<'_>]) -> PlacementResolution {
+    let mut c = collect(r, (0..count).map(observed).collect());
+    c.wan = wan_of(wan);
+    resolve(c).unwrap()
+}
+
+#[test]
+fn one_wan_link_and_that_wan_down_uses_a_temporary_branch() {
+    let saved = run(&one_link(0), 1).candidate.unwrap();
+    let result = with_wan(&saved, 1, &[("wan1", WanState::Unavailable, None)]);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    let p = &result.placements[0];
+    assert_eq!(
+        p.target_id.as_deref(),
+        Some(temp_id("group1", "wan2").as_str())
+    );
+    assert!(p.temporary);
+    assert_eq!(p.home.as_deref(), Some("group1"));
+    let candidate = result.candidate.unwrap();
+    assert_eq!(
+        candidate.subscribers[0].policy.assignment.as_deref(),
+        Some("group1")
+    );
+    assert!(
+        candidate
+            .catalog
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|n| !is_temp(&n.id))
+    );
+    let copy = result
+        .catalog
+        .nodes
+        .iter()
+        .find(|n| is_temp(&n.id))
+        .unwrap();
+    assert_eq!(copy.parent.as_deref(), Some("wan2"));
+}
+
+#[test]
+fn a_real_instance_on_an_up_wan_wins_over_a_temporary_one() {
+    let (r, group, wan) = saved_one();
+    let result = with_wan(&r, 1, &[(wan, WanState::Unavailable, None)]);
+    let p = &result.placements[0];
+    assert!(!p.temporary);
+    assert!(!is_temp(p.target_id.as_deref().unwrap()));
+    assert_ne!(p.target_id.as_deref(), Some(group.as_str()));
+}
+
+#[test]
+fn three_wans_one_down_splits_by_count() {
+    let saved = run(&one_link(1), 4).candidate.unwrap();
+    let result = with_wan(&saved, 4, &[("wan1", WanState::Unavailable, None)]);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert_eq!(count(&result, &temp_id("group1", "wan2")), 2);
+    assert_eq!(count(&result, &temp_id("group1", "wan3")), 2);
+}
+
+#[test]
+fn nobody_moves_only_when_no_wan_is_up() {
+    let saved = run(&one_link(0), 1).candidate.unwrap();
+    let result = with_wan(
+        &saved,
+        1,
+        &[
+            ("wan1", WanState::Unavailable, None),
+            ("wan2", WanState::Unavailable, None),
+        ],
+    );
+    let p = &result.placements[0];
+    assert_eq!(p.target_id.as_deref(), Some("group1"));
+    assert!(!p.temporary);
+    assert_eq!(p.home, None);
+}
+
+#[test]
+fn a_pinned_subscriber_leaves_a_down_wan() {
+    let mut saved = run(&one_link(0), 1).candidate.unwrap();
+    saved.subscribers[0].policy.pin = Some("group1".into());
+    let result = with_wan(&saved, 1, &[("wan1", WanState::Unavailable, None)]);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    let p = &result.placements[0];
+    assert_eq!(
+        p.target_id.as_deref(),
+        Some(temp_id("group1", "wan2").as_str())
+    );
+    let candidate = result.candidate.unwrap();
+    assert_eq!(
+        candidate.subscribers[0].policy.pin.as_deref(),
+        Some("group1")
+    );
+    assert_eq!(
+        candidate.subscribers[0].policy.assignment.as_deref(),
+        Some("group1")
+    );
+}
+
+#[test]
+fn a_new_subscriber_on_a_down_wan_gets_no_saved_temporary_assignment() {
+    let result = with_wan(&one_link(0), 1, &[("wan1", WanState::Unavailable, None)]);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.placements[0].temporary);
+    let candidate = result.candidate.unwrap();
+    assert!(
+        candidate.subscribers[0]
+            .policy
+            .assignment
+            .as_deref()
+            .is_none_or(|a| !is_temp(a))
+    );
+}
+
+#[test]
+fn a_router_set_below_a_down_wan_moves_as_a_branch() {
+    let mut r = registry();
+    add(
+        &mut r,
+        "rn",
+        Some("wan1"),
+        NodeKind::Intermediate,
+        Some("distro"),
+    );
+    add(&mut r, "leaf", Some("rn"), NodeKind::SubscriberGroup, None);
+    let before = auto_run(&r, 1);
+    assert_eq!(targets(&before), set(&["leaf"]));
+    let result = auto_with(&r, 1, &[("wan1", WanState::Unavailable, None)]);
+    assert_eq!(targets(&result), set(&[&temp_id("leaf", "wan2")]));
+    let copy = result
+        .catalog
+        .nodes
+        .iter()
+        .find(|n| n.id == temp_id("leaf", "wan2"))
+        .unwrap();
+    assert_eq!(copy.parent.as_deref(), Some(temp_id("rn", "wan2").as_str()));
+    let rn = result
+        .catalog
+        .nodes
+        .iter()
+        .find(|n| n.id == temp_id("rn", "wan2"))
+        .unwrap();
+    assert_eq!(rn.parent.as_deref(), Some("wan2"));
+}
+
+#[test]
+fn the_wan_coming_back_returns_the_home() {
+    let saved = run(&one_link(0), 1).candidate.unwrap();
+    let down = with_wan(&saved, 1, &[("wan1", WanState::Unavailable, None)]);
+    let after = down.candidate.unwrap();
+    let back = with_wan(&after, 1, &[("wan1", WanState::Up, None)]);
+    let p = &back.placements[0];
+    assert_eq!(p.target_id.as_deref(), Some("group1"));
+    assert!(!p.temporary);
+    assert_eq!(p.home, None);
+    assert!(back.catalog.nodes.iter().all(|n| !is_temp(&n.id)));
+}
+
+#[test]
+fn routable_wans_limit_the_temporary_branch() {
+    let saved = run(&one_link(1), 2).candidate.unwrap();
+    let mut c = collect(&saved, (0..2).map(observed).collect());
+    c.wan = wan_of(&[("wan1", WanState::Unavailable, None)]);
+    c.routable_wans = Some(BTreeSet::from(["wan3".to_string()]));
+    let result = resolve(c).unwrap();
+    assert_eq!(count(&result, &temp_id("group1", "wan3")), 2);
+}

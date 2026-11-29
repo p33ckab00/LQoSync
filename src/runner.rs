@@ -1309,6 +1309,7 @@ where
                         .context("the rebalance gave no candidate")?,
                     active: evaluation.active,
                     wan,
+                    routable_wans: None,
                 };
             }
             candidate = current.registry;
@@ -1484,6 +1485,7 @@ where
                 registry,
                 active: read.active.clone(),
                 wan: read.wan.clone(),
+                routable_wans: read.routable_wans.clone(),
             })
         };
         let (before, after) = (side(current)?, side(read.registry.clone())?);
@@ -1564,6 +1566,7 @@ where
                 generation: read.generation,
                 registry,
                 wan: read.wan.clone(),
+                routable_wans: read.routable_wans.clone(),
                 active: read
                     .active
                     .iter()

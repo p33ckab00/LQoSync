@@ -5,6 +5,7 @@ pub mod aggregate;
 pub mod canvas;
 pub mod catalog;
 pub mod edits;
+pub mod failover;
 pub mod identity;
 pub mod ids;
 pub mod layout;
