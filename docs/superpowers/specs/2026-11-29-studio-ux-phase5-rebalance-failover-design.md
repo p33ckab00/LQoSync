@@ -1,6 +1,6 @@
 # Studio UX Phase 5: rebalance and WAN failover (design)
 
-Status: draft, waits for owner approval. Date: 2026-11-29.
+Status: approved by the owner on 2026-11-29.
 Parent design: `2026-11-25-topology-studio-ux-consolidation-design.md`, section 7.6 and
 section 9 step 5. This document replaces section 7.6 where they differ.
 
@@ -248,6 +248,18 @@ Open minors with an effect on the operator (owner rule 2026-11-29: fix them now)
     automatic failback is on; a cycle in that gap can move subscribers back to the dead
     WAN.
 
+Sankey cosmetics (owner, 2026-11-29, with the approval):
+
+12. The live band (throughput as a part of the capacity) is centered in its capacity
+    ribbon. Today it starts at the top edge of the ribbon (`sankey.rs`, `shape(live_h)`
+    uses the top edge), so it is easy to miss.
+13. A selected card lights a continuous path: every ribbon upstream of the card, back to
+    the Core and WAN cards, and every ribbon downstream, to the Service cards. Today only
+    the ribbons that touch the selected card light (`topology_canvas.rs`, `active`), so the
+    path stops at the next card. The traversal follows the WAN streams that pass through
+    the selected card: with WAN1 selected, only the WAN1 streams below it light. The
+    other ribbons dim as today.
+
 Not fixed (no operator effect): the group table rows use `data-node-id` (test hook only);
 `preview.json` is cloned twice per cycle (45 KB).
 
@@ -272,6 +284,8 @@ Not fixed (no operator effect): the group table rows use `data-node-id` (test ho
 - Browser checks: the disabled WAN card look and text, the status line, the history events,
   the Rebalance icon two-click confirm and its disabled state, and each fix of section 9.
 - The browser fixture gets a down WAN with moved subscribers and a temporary node.
+- Sankey tests: the live band is centered in its ribbon; a selected middle card lights the
+  ribbons up to the WAN and down to the Service cards, and only of its WAN streams.
 
 ## 11. Decided by the owner (2026-11-29)
 
