@@ -1271,3 +1271,24 @@ fn service_events_join_the_history() {
         (77, "service", "WAN1 down · 37 subscribers to WAN2", "saved")
     );
 }
+
+// UX Phase 5 (Phase 1 minor): the publish of a cycle raises the revision after the preview.
+
+#[test]
+fn the_preview_of_the_published_pair_is_not_stale() {
+    let mut d = doc();
+    d.revision = 8;
+    let preview = |generation: u64| {
+        json!({"registry_revision": 7, "generation": generation, "collected_at": 90,
+            "state": "ok", "nodes": [], "subscribers": [], "inventory": [], "conflicts": [], "rounded": []})
+    };
+    let receipt = write("IMPORT_CONFIRMED", Some(8));
+    let same = preview(3);
+    let mut i = input(Some(&d), Some(&same), None);
+    i.publication = Some(&receipt);
+    assert!(!project(&i).observed.unwrap().stale, "the published pair");
+    let other = preview(4);
+    let mut i = input(Some(&d), Some(&other), None);
+    i.publication = Some(&receipt);
+    assert!(project(&i).observed.unwrap().stale, "an other observation");
+}

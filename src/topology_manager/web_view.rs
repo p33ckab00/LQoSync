@@ -69,7 +69,18 @@ pub fn project(input: &Input<'_>) -> TopologyView {
             collected_at: p["collected_at"].as_u64().unwrap_or(0),
             generation: p["generation"].as_u64(),
             state: p["state"].as_str().unwrap_or("unknown").into(),
-            stale: doc.is_none_or(|d| d.revision != revision),
+            // The publish of a cycle saves the revision after the preview of its pair: the
+            // preview of the published observation is current.
+            stale: doc.is_none_or(|d| {
+                let published = input
+                    .publication
+                    .and_then(|r| r.meta.topology.as_ref())
+                    .is_some_and(|t| {
+                        t.policy_revision == d.revision
+                            && Some(t.observation_generation) == p["generation"].as_u64()
+                    });
+                d.revision != revision && !published
+            }),
             restored: input.preview_restored,
         }
     });

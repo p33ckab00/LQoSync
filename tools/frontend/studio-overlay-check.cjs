@@ -22,6 +22,10 @@ const overlap=(a,b)=>a&&b&&a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b
     const cog=await page.getByRole('button',{name:'Configure WAN North',exact:true}).boundingBox();
     for(const sel of ['.canvas-node-health','.canvas-node-auto'])
       assert.ok(!overlap(cog,await north.locator(sel).boundingBox()),`the cog covers ${sel}`);
+    // Phase 1 minor: a click outside the status chips closes the status details.
+    await page.locator('.studio-status-chip').click();
+    const details=page.getByRole('region',{name:'Topology status'});await details.waitFor();
+    await page.mouse.click(700,820);await details.waitFor({state:'hidden'});
     // 6. The canvas status text is not under the Add router button.
     await page.evaluate(()=>{const p=document.querySelector('.canvas-status');p.textContent='Rebalanced · 2 subscribers WAN South → WAN North';});
     assert.ok(!overlap(await page.locator('.canvas-status').boundingBox(),await page.locator('.canvas-add-fab').boundingBox()),'the status text is free');

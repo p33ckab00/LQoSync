@@ -302,7 +302,10 @@ pub(crate) fn Inventory(
       </div>
       {move||{
         let all=routers();
-        if all.is_empty() {
+        if all.is_empty() && only.with_value(Option::is_some) {
+          // A router card of a router that the service has not read yet.
+          view!{<p class="inv-empty">"This router is not collected yet. Refresh observations."</p>}.into_any()
+        } else if all.is_empty() {
           view!{<p class="inv-empty">"No router is collected yet. Add a router on the Routers page."</p>}.into_any()
         } else {
           all.into_iter().map(router_view).collect_view().into_any()

@@ -181,6 +181,22 @@ pub(crate) fn Canvas(
     let config_state = RwSignal::new(ConfigState::Clean);
     let status_open = RwSignal::new(false);
     let status_chip_ref = NodeRef::<leptos::html::Button>::new();
+    // A click outside the status chips closes the status details (Phase 1 minor).
+    let outside =
+        leptos::leptos_dom::helpers::window_event_listener(leptos::ev::click, move |ev| {
+            if !status_open.try_get_untracked().unwrap_or(false) {
+                return;
+            }
+            let inside = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .and_then(|e| e.closest(".studio-status").ok().flatten())
+                .is_some();
+            if !inside {
+                status_open.set(false);
+            }
+        });
+    on_cleanup(move || outside.remove());
     // An open inline editor is a draft, unless a save is running or was refused.
     let config_now = move || match config_state.get() {
         ConfigState::Clean if inline_card.with(Option::is_some) => ConfigState::Draft,
@@ -1685,9 +1701,11 @@ pub(crate) fn Canvas(
                   show=Callback::new(move|card:String|{
                     close();
                     selected.set(Some(card.clone()));
-                    // Focus moves the card into view.
-                    if let Ok(Some(el))=document().query_selector(&format!("[data-node-id=\"{card}\"]"))
-                      && let Ok(el)=el.dyn_into::<web_sys::HtmlElement>() { let _=el.focus(); }
+                    // After the close restored the camera and the focus: focus moves the card into view.
+                    request_animation_frame(move||{
+                      if let Ok(Some(el))=document().query_selector(&format!("[data-node-id=\"{card}\"]"))
+                        && let Ok(el)=el.dyn_into::<web_sys::HtmlElement>() { let _=el.focus(); }
+                    });
                   })
                   attach=Callback::new(move|id:String|act(Change::AttachSource(id,String::new(),None),under()))
                   send=Callback::new(submit)/>
