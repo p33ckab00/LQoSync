@@ -76,3 +76,18 @@ The legacy writer, preflight, the policy draft, and the Studio evaluator read th
 The Studio save writes them with its router edit, before `router.sources_set`.
 
 Plan: `docs/superpowers/plans/2026-11-25-ppp-router-speed-settings.md`.
+
+## Owner decisions (2026-11-29): resume gaps 2 and 3
+
+- Resume the plan now (owner: "proceed sa PPP speed plan").
+- Each rate source has an on/off switch. A source that is off keeps its place in the order;
+  the service does not read it. At least one source stays on.
+  - Config: `speed_sources` keeps the full order; `speed_sources_off` lists the sources that
+    are off. `PppoeCfg::sources()` gives the order without the sources that are off.
+  - Studio draft: `SourcePolicyDraft.rates_off` lists the kinds that are off; `rates` keeps
+    the full order.
+- The PPP order and the profile rules are edited in the Distro card settings (its cog, then
+  Sources, then the source rules), as the approved UX design (artboard 5) places them. Only the
+  cog opens card settings (`2026-11-29-studio-card-settings-cog-design.md`).
+- The speed steps of UX Phase 4B follow the router order: a subscriber's "Speed source" and its
+  steps name the sources of its router, and a source that is off is not a step.
