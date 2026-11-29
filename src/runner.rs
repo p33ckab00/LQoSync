@@ -2796,6 +2796,14 @@ where
         if let Some(b) = issues.iter().find(|i| i.severity == Severity::Blocker) {
             return Err(rule(format!("{}: {}", b.code, b.message)));
         }
+        // The router config holds the PPP speed settings: the Studio saves them first.
+        if let Some(p) = &intent.ppp
+            && !ev::ppp_config_matches(&self.cfg, &router, &p.speed)
+        {
+            return Err(rule(
+                "config_pending: save the PPP speed settings first".into(),
+            ));
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

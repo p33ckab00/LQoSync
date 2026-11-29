@@ -278,6 +278,10 @@ pub struct SourcePolicyDraft {
     pub capacity: CapacityRule,
     #[serde(default)]
     pub writes: Vec<WriteGrant>,
+    /// The `kind` names of `rates` entries that are off. They keep their place in `rates`
+    /// (owner, 2026-11-29). PPP only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rates_off: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

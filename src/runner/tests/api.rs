@@ -609,7 +609,9 @@ mod operations {
                "filter": {"kind": "all", "rules": []},
                "group": {"kind": "by_field", "field": "account.profile"},
                "identity": "registry", "rates": rates, "parent": {"kind": "router"},
-               "capacity": {"kind": "from_plans", "down_factor": "1", "up_factor": "1",
+               // The factors of the router config (scenario pppoe_aggregate_factor 0.35): a PPP
+               // policy saves only what the router config holds (Phase 2 gap 2).
+               "capacity": {"kind": "from_plans", "down_factor": "0.35", "up_factor": "0.35",
                             "minimum_down_bps": "0", "minimum_up_bps": "0"},
                "writes": []})
     }
@@ -694,6 +696,54 @@ mod operations {
         );
         let doc = r.topology_store.as_ref().unwrap().document().unwrap();
         assert!(doc.catalog.is_none() && doc.revision == 0);
+    }
+
+    #[tokio::test]
+    async fn sources_set_waits_for_the_ppp_config() {
+        let e = env();
+        let mut r = runner(&e, setup(&e, None));
+        r.lock().unwrap();
+        let d = draft(&mut r).await;
+        let v = call(&mut r, "policy.commit",
+            json!({"expected_revision": 0, "catalog": d["catalog"], "source_settings": d["source_settings"]})).await;
+        assert_eq!(v["result"]["revision"], json!(1), "{v}");
+        let id = crate::topology_manager::policy_draft::router_id(&r.cfg.routers[0].name);
+        let digest = r.config_digest.clone();
+        call(
+            &mut r,
+            "source_studio.collect",
+            json!({"router_id": id, "expected_config_digest": digest, "sources": ["ppp"]}),
+        )
+        .await;
+        // Factors that the router config does not hold: save the router settings first.
+        let mut other = ppp_policy();
+        other["capacity"]["down_factor"] = json!("1");
+        other["capacity"]["up_factor"] = json!("1");
+        let out = r
+            .api_web_mutate(
+                "studio-save-0000000091",
+                "alice",
+                sources_set(1, &id, &digest, json!([other])),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["state"], json!("failed"), "{out}");
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("config_pending"),
+            "{out}"
+        );
+        let out = r
+            .api_web_mutate(
+                "studio-save-0000000092",
+                "alice",
+                sources_set(1, &id, &digest, json!([ppp_policy()])),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["state"], json!("saved"), "{out}");
     }
 
     #[tokio::test]

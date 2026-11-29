@@ -24,9 +24,12 @@ use web_contract::source_studio::{
 };
 
 /// The PPP part of a router after translation: one selection with scope `ppp`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PppIntent {
     pub policy_id: String,
+    /// The PPP speed settings of the router from the policies: the order, the switches, the
+    /// router factors, and the profile factors (Phase 2 gaps 2 and 3).
+    pub speed: web_contract::routers::PppSpeedSetting,
     /// One group for each profile (the legacy `per_plan_node`), or one fixed group.
     pub per_plan: bool,
     pub parent: ParentRule,
@@ -43,7 +46,7 @@ pub struct DhcpIntent {
 }
 
 /// What the enabled drafts of one router ask the engine to do.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RouterIntent {
     pub ppp: Option<PppIntent>,
     /// In priority order: a server goes to the first policy that names it.
@@ -169,6 +172,122 @@ fn expected(priority: &LegacyPriority) -> Vec<RateKind> {
     out
 }
 
+/// The config name of a PPP rate source (`PppSource`), or `None` for a kind that PPP cannot read.
+fn ppp_name(k: RateKind) -> Option<&'static str> {
+    Some(match k {
+        RateKind::AccountComment => "secret_comment",
+        RateKind::ActiveComment => "active_comment",
+        RateKind::ProfileComment => "profile_comment",
+        RateKind::ProfileRateLimit => "profile_rate_limit",
+        RateKind::ProfileName => "profile_name",
+        RateKind::Settings => "default",
+        _ => return None,
+    })
+}
+
+/// The serde `kind` name of a rate source, as `rates_off` names it.
+fn rate_kind_name(r: &RateSource) -> String {
+    serde_json::to_value(r)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The PPP order and the switches of a policy. `Err`: the message of the blocker.
+fn ppp_order(p: &SourcePolicyDraft) -> Result<(Vec<String>, Vec<String>), &'static str> {
+    if p.rates.first() != Some(&RateSource::SubscriberOverride) {
+        return Err("The subscriber override comes first in the PPP order.");
+    }
+    let mut order = Vec::new();
+    let mut off = Vec::new();
+    for r in &p.rates[1..] {
+        let name = rate_kind(r)
+            .and_then(ppp_name)
+            .ok_or("This rate source cannot be in the PPP order yet.")?;
+        if order.iter().any(|x| x == name) {
+            return Err("Each rate source can be in the PPP order once.");
+        }
+        if p.rates_off.contains(&rate_kind_name(r)) {
+            off.push(name.to_string());
+        }
+        order.push(name.to_string());
+    }
+    if p.rates_off.len() != off.len() {
+        return Err("A rate source that is off must be in the PPP order once.");
+    }
+    if order.is_empty() || off.len() == order.len() {
+        return Err("Keep one rate source on.");
+    }
+    Ok((order, off))
+}
+
+/// The factors of a `FromPlans` capacity as numbers.
+fn plan_factors(c: &CapacityRule) -> Option<(f64, f64)> {
+    match c {
+        CapacityRule::FromPlans {
+            down_factor,
+            up_factor,
+            ..
+        } => Some((down_factor.parse().ok()?, up_factor.parse().ok()?)),
+        CapacityRule::Fixed { .. } => None,
+    }
+}
+
+/// The PPP profile names of a profile policy filter: `account.profile` eq one name or in names.
+fn profile_names(f: &FilterExpr) -> Option<Vec<String>> {
+    match f {
+        FilterExpr::Match {
+            field: FieldKey::AccountProfile,
+            op: FilterOp::Eq,
+            value: FilterValue::Text { value },
+        } if !value.trim().is_empty() => Some(vec![value.clone()]),
+        FilterExpr::Match {
+            field: FieldKey::AccountProfile,
+            op: FilterOp::In,
+            value: FilterValue::Texts { values },
+        } if !values.is_empty() && values.iter().all(|v| !v.trim().is_empty()) => {
+            Some(values.clone())
+        }
+        _ => None,
+    }
+}
+
+/// True when the loaded router config has the PPP speed settings of `s` (the effective values).
+pub fn ppp_config_matches(
+    cfg: &Config,
+    router: &RouterCfg,
+    s: &web_contract::routers::PppSpeedSetting,
+) -> bool {
+    let p = &router.pppoe;
+    let names = |v: &[crate::config::PppSource]| -> Vec<String> {
+        v.iter().map(|x| x.name().to_string()).collect()
+    };
+    let order = names(p.order(&cfg.speed));
+    let want = s
+        .speed_sources
+        .clone()
+        .unwrap_or_else(|| names(&cfg.speed.pppoe_sources));
+    let mut off = names(&p.speed_sources_off);
+    let mut want_off = s.speed_sources_off.clone();
+    off.sort();
+    want_off.sort();
+    let agg = cfg.bandwidth_defaults.pppoe_aggregate_factor;
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let (d, u) = p.factors(&cfg.bandwidth_defaults, None);
+    order == want
+        && off == want_off
+        && same(d, s.download_factor.unwrap_or(agg))
+        && same(u, s.upload_factor.unwrap_or(agg))
+        && p.profiles.len() == s.profiles.len()
+        && s.profiles.iter().all(|x| {
+            p.profiles.iter().any(|y| {
+                y.name == x.name
+                    && same(y.download_factor, x.download_factor)
+                    && same(y.upload_factor, x.upload_factor)
+            })
+        })
+}
+
 fn rates_match(p: &SourcePolicyDraft, want: &[RateKind]) -> bool {
     let got: Option<Vec<RateKind>> = p.rates.iter().map(rate_kind).collect();
     got.as_deref() == Some(want)
@@ -229,6 +348,8 @@ pub fn translate(
     let mut intent = RouterIntent::default();
     let mut issues = Vec::new();
     let mut dhcp: Vec<(u16, DhcpIntent)> = Vec::new();
+    let mut ppp_profiles: Vec<(String, Vec<String>, &SourcePolicyDraft)> = Vec::new();
+    let mut ppp_base: Option<&SourcePolicyDraft> = None;
     for (i, p) in policies.iter().enumerate() {
         let id = policy_ref(p, i);
         let before = issues.len();
@@ -310,8 +431,12 @@ pub fn translate(
                 if p.members != MemberMode::Joined {
                     issues.push(blocker(&id, None, "A PPP policy uses joined members in version 1."));
                 }
-                if !matches!(&p.filter, FilterExpr::All { rules } if rules.is_empty()) {
-                    issues.push(blocker(&id, Some(FieldKey::AccountProfile), "A PPP policy has no filter in version 1."));
+                // A PPP policy without a filter is the base; a filter on PPP profiles makes a
+                // profile policy (Phase 2 gap 3). Other filters are not supported.
+                let base = matches!(&p.filter, FilterExpr::All { rules } if rules.is_empty());
+                let names = profile_names(&p.filter);
+                if !base && names.is_none() {
+                    issues.push(blocker(&id, Some(FieldKey::AccountProfile), "A PPP policy filter selects PPP profiles only: account.profile equals a name, or is in names."));
                 }
                 let per_plan = match &p.group {
                     GroupRule::ByField { field: FieldKey::AccountProfile } => Some(true),
@@ -321,20 +446,26 @@ pub fn translate(
                 if per_plan.is_none() {
                     issues.push(blocker(&id, None, "Group PPP members by profile, or in one fixed group."));
                 }
-                match LegacyPriority::ppp(&cfg.speed, &cfg.speed.pppoe_sources, &cfg.bandwidth_defaults.pppoe_default_rate) {
-                    Ok(priority) if rates_match(p, &expected(&priority)) => {}
-                    _ => issues.push(blocker(
-                        &id,
-                        None,
-                        "The rate order must be the configured PPP rate order of the service.",
-                    )),
+                let order = ppp_order(p);
+                if let Err(message) = order {
+                    issues.push(blocker(&id, None, message));
                 }
                 if p.enabled && issues.len() == before {
-                    if intent.ppp.is_some() {
-                        issues.push(blocker(&id, None, "A router has one enabled PPP policy in version 1."));
-                    } else {
+                    if !base {
+                        ppp_profiles.push((id.clone(), names.unwrap_or_default(), p));
+                    } else if intent.ppp.is_some() {
+                        issues.push(blocker(&id, None, "A router has one PPP policy without a filter."));
+                    } else if let (Ok((order, off)), Some((down, up))) = (order, plan_factors(&p.capacity)) {
+                        ppp_base = Some(p);
                         intent.ppp = Some(PppIntent {
                             policy_id: id.clone(),
+                            speed: web_contract::routers::PppSpeedSetting {
+                                speed_sources: Some(order),
+                                speed_sources_off: off,
+                                download_factor: Some(down),
+                                upload_factor: Some(up),
+                                profiles: vec![],
+                            },
                             per_plan: per_plan == Some(true),
                             parent: p.parent.clone(),
                             capacity: p.capacity.clone(),
@@ -440,6 +571,64 @@ pub fn translate(
             }
         }
     }
+    // The profile policies need the base: the same members, rates, switches, and parent, and
+    // one policy for each profile name.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for (id, names, p) in ppp_profiles {
+        let Some(base) = ppp_base else {
+            issues.push(blocker(
+                &id,
+                None,
+                "A PPP profile policy needs a PPP policy without a filter.",
+            ));
+            continue;
+        };
+        if !intent.ppp.as_ref().is_some_and(|b| b.per_plan) {
+            issues.push(blocker(
+                &id,
+                None,
+                "PPP profile policies need the base policy grouped by profile.",
+            ));
+            continue;
+        }
+        if p.members != base.members
+            || p.rates != base.rates
+            || p.rates_off != base.rates_off
+            || p.parent != base.parent
+        {
+            issues.push(blocker(&id, None, "A PPP profile policy uses the members, rates, and parent of the PPP policy without a filter."));
+            continue;
+        }
+        let Some((down, up)) = plan_factors(&p.capacity) else {
+            issues.push(blocker(
+                &id,
+                None,
+                "A PPP profile policy uses plan factors.",
+            ));
+            continue;
+        };
+        for name in names {
+            if !seen.insert(name.clone()) {
+                issues.push(issue(
+                    "profile_overlap",
+                    Severity::Blocker,
+                    &id,
+                    Some(FieldKey::AccountProfile),
+                    &format!("The PPP profile {name} is in two profile policies."),
+                ));
+                continue;
+            }
+            if let Some(ppp) = intent.ppp.as_mut() {
+                ppp.speed
+                    .profiles
+                    .push(web_contract::routers::PppProfileSetting {
+                        name,
+                        download_factor: down,
+                        upload_factor: up,
+                    });
+            }
+        }
+    }
     dhcp.sort_by_key(|(priority, _)| *priority);
     intent.dhcp = dhcp.into_iter().map(|(_, d)| d).collect();
     (intent, issues)
@@ -499,6 +688,35 @@ pub fn candidate(
     r.hotspot.enabled = false;
     r.pppoe.enabled = intent.ppp.is_some();
     r.pppoe.per_plan_node = intent.ppp.as_ref().is_some_and(|p| p.per_plan);
+    // The PPP speed settings of the draft, so the preview shows its order and factors.
+    if let Some(p) = &intent.ppp {
+        let source = |n: &String| -> Result<crate::config::PppSource, String> {
+            serde_json::from_value(serde_json::Value::String(n.clone()))
+                .map_err(|_| format!("unknown PPP rate source {n}"))
+        };
+        let s = &p.speed;
+        r.pppoe.speed_sources = s
+            .speed_sources
+            .as_ref()
+            .map(|v| v.iter().map(source).collect::<Result<_, _>>())
+            .transpose()?;
+        r.pppoe.speed_sources_off = s
+            .speed_sources_off
+            .iter()
+            .map(source)
+            .collect::<Result<_, _>>()?;
+        r.pppoe.download_factor = s.download_factor;
+        r.pppoe.upload_factor = s.upload_factor;
+        r.pppoe.profiles = s
+            .profiles
+            .iter()
+            .map(|x| crate::config::PppProfileCfg {
+                name: x.name.clone(),
+                download_factor: x.download_factor,
+                upload_factor: x.upload_factor,
+            })
+            .collect();
+    }
     r.dhcp.enabled = !intent.dhcp.is_empty();
     if r.dhcp.enabled && intent.dhcp.iter().all(|d| d.servers.is_some()) {
         let names: BTreeSet<String> = intent
@@ -564,8 +782,18 @@ pub fn candidate(
     };
     for s in draft.catalog.sources {
         let (_, _, capacity) = rule(&s).ok_or("a translated source has no policy")?;
+        // A PPP source takes the factors of the draft: the router or the profile factors.
+        let ppp_factors = match &s.origin {
+            SourceOrigin::Subscribers { scope, group, .. } if scope.kind == EngineKind::Ppp => {
+                Some(group.factors)
+            }
+            _ => None,
+        };
         let mut kept = old.remove(&s.id).unwrap_or(s);
-        if let (
+        if let (Some(f), SourceOrigin::Subscribers { group, .. }) = (ppp_factors, &mut kept.origin)
+        {
+            group.factors = f;
+        } else if let (
             SourceOrigin::Subscribers { group, .. },
             CapacityRule::FromPlans {
                 down_factor,

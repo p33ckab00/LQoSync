@@ -66,6 +66,7 @@ fn ppp() -> SourcePolicyDraft {
             minimum_up_bps: "0".into(),
         },
         writes: vec![],
+        rates_off: vec![],
     }
 }
 
@@ -150,9 +151,7 @@ fn unsupported_constructs_are_blockers_and_change_nothing() {
         },
     };
     cases.push(p);
-    let mut p = ppp();
-    p.rates.swap(1, 2);
-    cases.push(p);
+    // A swapped PPP order is a router order now (Phase 2 gap 2): not a blocker.
     let mut p = ppp();
     p.rates.remove(0);
     cases.push(p);
@@ -751,4 +750,147 @@ fn a_policy_needs_its_source_enabled_in_the_router_config() {
         );
         assert!(!issues.is_empty());
     }
+}
+
+// Phase 2 gaps 2 and 3: the PPP order, the switches, and the profile policies of one router.
+
+fn profile_policy(id: &str, names: &[&str], down: &str) -> SourcePolicyDraft {
+    SourcePolicyDraft {
+        id: Some(id.into()),
+        name: format!("PPPoE {}", names.join(", ")),
+        priority: 9,
+        filter: FilterExpr::Match {
+            field: FieldKey::AccountProfile,
+            op: if names.len() == 1 {
+                FilterOp::Eq
+            } else {
+                FilterOp::In
+            },
+            value: if names.len() == 1 {
+                FilterValue::Text {
+                    value: names[0].into(),
+                }
+            } else {
+                FilterValue::Texts {
+                    values: names.iter().map(|n| n.to_string()).collect(),
+                }
+            },
+        },
+        capacity: CapacityRule::FromPlans {
+            down_factor: down.into(),
+            up_factor: down.into(),
+            minimum_down_bps: "0".into(),
+            minimum_up_bps: "0".into(),
+        },
+        ..ppp()
+    }
+}
+
+fn speed(
+    issues_ok: bool,
+    policies: &[SourcePolicyDraft],
+) -> web_contract::routers::PppSpeedSetting {
+    let c = cfg("");
+    let (intent, issues) = translate(&c, &c.routers[0], policies);
+    if issues_ok {
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+    intent.ppp.unwrap().speed
+}
+
+#[test]
+fn a_router_order_previews_without_a_blocker() {
+    let mut base = ppp();
+    base.rates = vec![
+        RateSource::SubscriberOverride,
+        RateSource::ProfileName,
+        legacy(),
+        RateSource::Settings,
+    ];
+    let s = speed(true, &[base]);
+    assert_eq!(
+        s.speed_sources,
+        Some(vec![
+            "profile_name".to_string(),
+            "secret_comment".into(),
+            "default".into()
+        ])
+    );
+    assert_eq!((s.download_factor, s.upload_factor), (Some(1.0), Some(1.0)));
+}
+
+#[test]
+fn a_source_that_is_off_keeps_its_place() {
+    let mut base = ppp();
+    base.rates_off = vec!["profile_comment".into()];
+    let s = speed(true, &[base]);
+    assert_eq!(s.speed_sources_off, vec!["profile_comment".to_string()]);
+    assert!(
+        s.speed_sources
+            .as_ref()
+            .unwrap()
+            .contains(&"profile_comment".to_string())
+    );
+}
+
+#[test]
+fn every_source_off_is_a_blocker() {
+    let c = cfg("");
+    let mut base = ppp();
+    base.rates = vec![RateSource::SubscriberOverride, RateSource::Settings];
+    base.rates_off = vec!["settings".into()];
+    let (_, issues) = translate(&c, &c.routers[0], &[base]);
+    assert!(!issues.is_empty());
+}
+
+#[test]
+fn a_profile_policy_sets_its_factors() {
+    let s = speed(true, &[ppp(), profile_policy("p-gold", &["Gold"], "0.5")]);
+    assert_eq!(s.profiles.len(), 1);
+    assert_eq!(
+        (s.profiles[0].name.as_str(), s.profiles[0].download_factor),
+        ("Gold", 0.5)
+    );
+    let s = speed(true, &[ppp(), profile_policy("p-two", &["A", "B"], "0.7")]);
+    assert_eq!(s.profiles.len(), 2);
+}
+
+#[test]
+fn profile_policies_refuse_other_filters_and_overlaps() {
+    let c = cfg("");
+    let mut other = profile_policy("p-x", &["Gold"], "0.5");
+    other.filter = FilterExpr::Match {
+        field: FieldKey::AccountComment,
+        op: FilterOp::Eq,
+        value: FilterValue::Text { value: "x".into() },
+    };
+    let (_, issues) = translate(&c, &c.routers[0], &[ppp(), other]);
+    assert!(!issues.is_empty(), "a filter on the comment");
+    let (_, issues) = translate(
+        &c,
+        &c.routers[0],
+        &[
+            ppp(),
+            profile_policy("p-a", &["Gold"], "0.5"),
+            profile_policy("p-b", &["Gold", "Silver"], "0.6"),
+        ],
+    );
+    assert!(
+        issues.iter().any(|i| i.code == "profile_overlap"),
+        "{issues:?}"
+    );
+    let mut rates = profile_policy("p-r", &["Gold"], "0.5");
+    rates.rates = vec![RateSource::SubscriberOverride, RateSource::Settings];
+    let (_, issues) = translate(&c, &c.routers[0], &[ppp(), rates]);
+    assert!(!issues.is_empty(), "other rates than the base");
+}
+
+#[test]
+fn a_plan_binding_stays_a_blocker() {
+    let c = cfg("");
+    let mut base = ppp();
+    base.rates
+        .insert(1, RateSource::ProfileMap { bindings: vec![] });
+    let (_, issues) = translate(&c, &c.routers[0], &[base]);
+    assert!(!issues.is_empty());
 }

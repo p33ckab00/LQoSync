@@ -246,6 +246,7 @@ impl StudioDraft {
                 }
             },
             writes: vec![],
+            rates_off: vec![],
         };
         let local_token = self.next_policy;
         self.next_policy += 1;
