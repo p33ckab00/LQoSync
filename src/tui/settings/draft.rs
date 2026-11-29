@@ -391,6 +391,37 @@ impl Draft {
         Ok(s.len() - 1)
     }
 
+    /// Add a `[[routers.pppoe.profiles]]` entry with its factors. Returns its index.
+    pub fn add_ppp_profile(
+        &mut self,
+        router: usize,
+        name: &str,
+        down: f64,
+        up: f64,
+    ) -> anyhow::Result<usize> {
+        ensure!(!name.trim().is_empty(), "a PPP profile needs a name");
+        self.save();
+        let path = vec![
+            Seg::Key("routers".into()),
+            Seg::Index(router),
+            Seg::Key("pppoe".into()),
+        ];
+        let pppoe = self.table_mut(&path, true)?;
+        if pppoe.get("profiles").is_none() {
+            pppoe.insert("profiles", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        let list = pppoe
+            .get_mut("profiles")
+            .and_then(Item::as_array_of_tables_mut)
+            .ok_or_else(|| anyhow!("routers.{router}.pppoe.profiles is not a list of tables"))?;
+        let mut t = Table::new();
+        t.insert("name", toml_edit::value(name));
+        t.insert("download_factor", toml_edit::value(down));
+        t.insert("upload_factor", toml_edit::value(up));
+        list.push(t);
+        Ok(list.len() - 1)
+    }
+
     pub fn remove_server(&mut self, router: usize, i: usize) -> anyhow::Result<()> {
         self.save();
         let s = self.servers(router)?;

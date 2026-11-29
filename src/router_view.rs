@@ -138,6 +138,31 @@ fn summary(
                     upload_factor: s.upload_factor,
                 })
                 .collect(),
+            ppp_speed: web_contract::routers::PppSpeedSetting {
+                speed_sources: r
+                    .pppoe
+                    .speed_sources
+                    .as_ref()
+                    .map(|v| v.iter().map(|x| x.name().to_string()).collect()),
+                speed_sources_off: r
+                    .pppoe
+                    .speed_sources_off
+                    .iter()
+                    .map(|x| x.name().to_string())
+                    .collect(),
+                download_factor: r.pppoe.download_factor,
+                upload_factor: r.pppoe.upload_factor,
+                profiles: r
+                    .pppoe
+                    .profiles
+                    .iter()
+                    .map(|x| web_contract::routers::PppProfileSetting {
+                        name: x.name.clone(),
+                        download_factor: x.download_factor,
+                        upload_factor: x.upload_factor,
+                    })
+                    .collect(),
+            },
             truncated: false,
         }),
         circuits: state.map(|s| {

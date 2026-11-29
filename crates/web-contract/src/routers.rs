@@ -80,6 +80,9 @@ pub struct RouterLists {
     pub dhcp_server_mode: String,
     #[serde(default)]
     pub dhcp_servers: Vec<DhcpServerSetting>,
+    /// The saved PPP speed settings of the router.
+    #[serde(default)]
+    pub ppp_speed: PppSpeedSetting,
     /// The gateway dropped client overrides to keep the reply bounded. The page then refuses to
     /// edit the client list, because a save would remove the entries that it did not get.
     #[serde(default)]
@@ -101,6 +104,32 @@ pub struct DhcpServerSetting {
     pub default_plan_up_mbps: Option<f64>,
     pub download_factor: Option<f64>,
     pub upload_factor: Option<f64>,
+}
+
+/// The PPP speed settings of one router (Phase 2 gaps 2 and 3). An absent value uses the global
+/// setting.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PppSpeedSetting {
+    /// The PPP rate order, config names (`secret_comment`, `active_comment`, `profile_comment`,
+    /// `profile_rate_limit`, `profile_name`, `default`). Absent: the `[speed]` list.
+    pub speed_sources: Option<Vec<String>>,
+    /// The sources that are off; they keep their place in the order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_sources_off: Vec<String>,
+    pub download_factor: Option<f64>,
+    pub upload_factor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<PppProfileSetting>,
+}
+
+/// The group factors of one PPP profile node.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PppProfileSetting {
+    pub name: String,
+    pub download_factor: f64,
+    pub upload_factor: f64,
 }
 
 /// A speed override for one DHCP client, found by its MAC address.
@@ -211,6 +240,10 @@ pub struct RouterEdit {
     /// saved secret. Older forms omit the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_profiles: Option<Vec<crate::source_studio::AccessProfileEdit>>,
+    /// Present: replaces the PPP order, the switches, the factors, and the profile list. An
+    /// absent value inside it removes that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ppp_speed: Option<PppSpeedSetting>,
 }
 
 /// What the browser sends: the edit, and the operator password when the edit replaces a credential.

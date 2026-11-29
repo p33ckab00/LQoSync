@@ -745,6 +745,84 @@ pub fn edit(
         }
         changes.push("dhcp_servers".into());
     }
+    if let Some(p) = &e.ppp_speed {
+        if action == "create" {
+            return Err(invalid("Add PPP speed settings after the router is saved."));
+        }
+        let names = [
+            "secret_comment",
+            "active_comment",
+            "profile_comment",
+            "profile_rate_limit",
+            "profile_name",
+            "default",
+        ];
+        for list in p.speed_sources.iter().chain([&p.speed_sources_off]) {
+            if list.iter().any(|x| !names.contains(&x.as_str()))
+                || (1..list.len()).any(|j| list[..j].contains(&list[j]))
+            {
+                return Err(invalid("Each PPP speed source can be in the list once."));
+            }
+        }
+        let good = |v: f64| v.is_finite() && v > 0.0 && v <= 100_000.0;
+        if ![p.download_factor, p.upload_factor]
+            .into_iter()
+            .all(|v| v.is_none_or(good))
+            || p.profiles
+                .iter()
+                .any(|x| !good(x.download_factor) || !good(x.upload_factor))
+        {
+            return Err(invalid("PPP speed settings: check the numbers."));
+        }
+        if p.profiles.len() > MAX_SERVERS {
+            return Err(invalid(format!(
+                "Use at most {MAX_SERVERS} PPP profile settings."
+            )));
+        }
+        let at = |k: &str| {
+            vec![
+                Seg::Key("routers".into()),
+                Seg::Index(i),
+                Seg::Key("pppoe".into()),
+                Seg::Key(k.into()),
+            ]
+        };
+        let list = |v: &[String]| {
+            let mut a = toml_edit::Array::new();
+            for x in v {
+                a.push(x.as_str());
+            }
+            Value::Array(a)
+        };
+        let fail = |err: anyhow::Error| internal(format!("{err:#}"));
+        match &p.speed_sources {
+            Some(v) => draft.set(&at("speed_sources"), list(v)).map_err(fail)?,
+            None => draft.reset(&at("speed_sources")).map_err(fail)?,
+        }
+        if p.speed_sources_off.is_empty() {
+            draft.reset(&at("speed_sources_off")).map_err(fail)?;
+        } else {
+            draft
+                .set(&at("speed_sources_off"), list(&p.speed_sources_off))
+                .map_err(fail)?;
+        }
+        for (k, v) in [
+            ("download_factor", p.download_factor),
+            ("upload_factor", p.upload_factor),
+        ] {
+            match v {
+                Some(v) => draft.set(&at(k), Value::from(v)).map_err(fail)?,
+                None => draft.reset(&at(k)).map_err(fail)?,
+            }
+        }
+        draft.reset(&at("profiles")).map_err(fail)?;
+        for x in &p.profiles {
+            draft
+                .add_ppp_profile(i, x.name.trim(), x.download_factor, x.upload_factor)
+                .map_err(|err| invalid(format!("{err:#}")))?;
+        }
+        changes.push("ppp_speed".into());
+    }
     if changes.is_empty() {
         return Err(invalid("There is no change to save."));
     }
@@ -1446,6 +1524,130 @@ mod tests {
             assert_eq!(err.0, "invalid", "{}", err.1);
         }
         assert_eq!(std::fs::read_to_string(&e.config).unwrap(), before);
+    }
+
+    fn ppp(
+        order: Option<Vec<&str>>,
+        off: Vec<&str>,
+        down: Option<f64>,
+        profiles: Vec<(&str, f64, f64)>,
+    ) -> web_contract::routers::PppSpeedSetting {
+        web_contract::routers::PppSpeedSetting {
+            speed_sources: order.map(|v| v.into_iter().map(Into::into).collect()),
+            speed_sources_off: off.into_iter().map(Into::into).collect(),
+            download_factor: down,
+            upload_factor: down,
+            profiles: profiles
+                .into_iter()
+                .map(|(n, d, u)| web_contract::routers::PppProfileSetting {
+                    name: n.into(),
+                    download_factor: d,
+                    upload_factor: u,
+                })
+                .collect(),
+        }
+    }
+
+    fn ppp_edit(e: &Env, setting: web_contract::routers::PppSpeedSetting) -> RouterEdit {
+        RouterEdit {
+            expected_digest: digest(e),
+            ppp_per_plan_node: Some(true),
+            ppp_speed: Some(setting),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ppp_speed_edit_writes_router_keys() {
+        use crate::config::PppSource as P;
+        let e = env();
+        let id = router_id("R1");
+        let change = ppp_edit(
+            &e,
+            ppp(
+                Some(vec!["profile_name", "secret_comment", "default"]),
+                vec!["secret_comment"],
+                Some(0.6),
+                vec![("Gold", 0.5, 0.4)],
+            ),
+        );
+        edit_ok(&e, Some(&id), change);
+        let cfg = Config::from_toml_str(&std::fs::read_to_string(&e.config).unwrap()).unwrap();
+        let p = &cfg.routers[0].pppoe;
+        assert_eq!(p.sources(&cfg.speed), vec![P::ProfileName, P::Default]);
+        assert_eq!(p.speed_sources_off, vec![P::SecretComment]);
+        assert_eq!(p.factors(&cfg.bandwidth_defaults, None), (0.6, 0.6));
+        assert_eq!(p.factors(&cfg.bandwidth_defaults, Some("Gold")), (0.5, 0.4));
+    }
+
+    #[test]
+    fn ppp_speed_edit_clears_absent_keys() {
+        let e = env();
+        let id = router_id("R1");
+        let change = ppp_edit(
+            &e,
+            ppp(
+                Some(vec!["default"]),
+                vec![],
+                Some(0.6),
+                vec![("Gold", 0.5, 0.5)],
+            ),
+        );
+        edit_ok(&e, Some(&id), change);
+        let change = ppp_edit(&e, ppp(None, vec![], None, vec![]));
+        edit_ok(&e, Some(&id), change);
+        let cfg = Config::from_toml_str(&std::fs::read_to_string(&e.config).unwrap()).unwrap();
+        let p = &cfg.routers[0].pppoe;
+        assert_eq!(p.speed_sources, None);
+        assert_eq!((p.download_factor, p.upload_factor), (None, None));
+        assert!(p.profiles.is_empty() && p.speed_sources_off.is_empty());
+    }
+
+    #[test]
+    fn ppp_speed_edit_refuses_bad_values() {
+        let e = env();
+        let id = router_id("R1");
+        let before = std::fs::read_to_string(&e.config).unwrap();
+        for bad in [
+            ppp(Some(vec!["weekly"]), vec![], None, vec![]),
+            ppp(Some(vec!["default", "default"]), vec![], None, vec![]),
+            ppp(None, vec![], Some(0.0), vec![]),
+            ppp(None, vec![], Some(f64::NAN), vec![]),
+            ppp(Some(vec!["default"]), vec!["default"], None, vec![]),
+            ppp(
+                None,
+                vec![],
+                None,
+                vec![("Gold", 1.0, 1.0), ("Gold", 1.0, 1.0)],
+            ),
+        ] {
+            let err = edit(
+                &e.config,
+                &request(Some(&id), ppp_edit(&e, bad)),
+                1_000,
+                me(),
+                &no_reload,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, "invalid", "{}", err.1);
+        }
+        assert_eq!(std::fs::read_to_string(&e.config).unwrap(), before);
+    }
+
+    #[test]
+    fn ppp_speed_edit_on_create_is_refused() {
+        let e = env();
+        let change = RouterEdit {
+            expected_digest: digest(&e),
+            name: Some("R2".into()),
+            address: Some("192.0.2.9".into()),
+            username: Some("u".into()),
+            password: Some("p".into()),
+            ppp_speed: Some(ppp(None, vec![], None, vec![])),
+            ..Default::default()
+        };
+        let err = edit(&e.config, &request(None, change), 1_000, me(), &no_reload).unwrap_err();
+        assert_eq!(err.1, "Add PPP speed settings after the router is saved.");
     }
 
     #[test]
