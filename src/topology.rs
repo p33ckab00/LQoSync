@@ -120,11 +120,18 @@ fn group_rate(cfg: &Config, router: &str, group: &GroupKey, t: &GroupTotal) -> R
             })
     };
     let (raw, (fd, fu), cap): (Rate, (f64, f64), &BackstopCap) = match group {
-        GroupKey::Ppp | GroupKey::PppPlan(_) => (
-            t.sum,
-            (bd.pppoe_aggregate_factor, bd.pppoe_aggregate_factor),
-            &cfg.backstop_caps.pppoe,
-        ),
+        GroupKey::Ppp | GroupKey::PppPlan(_) => {
+            // The factors of the profile node, then of the router, then the global factor.
+            let profile = match group {
+                GroupKey::PppPlan(name) => Some(name.as_str()),
+                _ => None,
+            };
+            let f = rcfg.map_or(
+                (bd.pppoe_aggregate_factor, bd.pppoe_aggregate_factor),
+                |r| r.pppoe.factors(bd, profile),
+            );
+            (t.sum, f, &cfg.backstop_caps.pppoe)
+        }
         GroupKey::Hotspot => {
             let f = rcfg.map_or(
                 (bd.hotspot_download_factor, bd.hotspot_upload_factor),
@@ -544,6 +551,41 @@ upload_factor = 1.0
         );
         let v = net(&c, false, &groups());
         assert_eq!(v["Gold@R1"]["id"], json!(id("ppp_plan", "Gold")));
+    }
+
+    fn ppp_cfg(router_keys: &str) -> Config {
+        let text = format!(
+            "[bandwidth_defaults]\npppoe_aggregate_factor = 0.35\n[[routers]]\nname = \"R1\"\naddress = \"192.0.2.1\"\nusername = \"u\"\npassword_file = \"/x\"\n[routers.pppoe]\nenabled = true\nper_plan_node = true\n{router_keys}[routers.dhcp]\nenabled = true\n[[routers.dhcp.servers]]\nname = \"LAN\"\ndownload_factor = 1.0\nupload_factor = 1.0\n"
+        );
+        Config::from_toml_str(&text).unwrap()
+    }
+
+    #[test]
+    fn ppp_plan_node_uses_its_profile_factors() {
+        let v = net(
+            &ppp_cfg(
+                "[[routers.pppoe.profiles]]\nname = \"Gold\"\ndownload_factor = 0.5\nupload_factor = 0.5\n",
+            ),
+            false,
+            &groups(),
+        );
+        assert_eq!(v["Gold-R1"]["downloadBandwidthMbps"], 50.0);
+        assert_eq!(
+            v["Silver-R1"]["downloadBandwidthMbps"], 7.0,
+            "Silver keeps the default factor"
+        );
+    }
+
+    #[test]
+    fn unknown_profile_factor_changes_nothing() {
+        let v = net(
+            &ppp_cfg(
+                "[[routers.pppoe.profiles]]\nname = \"Bronze\"\ndownload_factor = 0.5\nupload_factor = 0.5\n",
+            ),
+            false,
+            &groups(),
+        );
+        assert_eq!(v, net(&ppp_cfg(""), false, &groups()));
     }
 
     #[test]

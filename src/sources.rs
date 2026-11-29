@@ -186,8 +186,10 @@ fn collect_ppp(
     }
     let default_rate = parse_default_rate(&bd.pppoe_default_rate)
         .expect("config validation parses pppoe_default_rate");
+    // The PPP rate order of this router; a source that is off is not read.
+    let ppp_sources = router.pppoe.sources(&cfg.speed);
     // One line for each profile, not for each user of the profile.
-    if cfg.speed.pppoe_sources.contains(&PppSource::ProfileComment) {
+    if ppp_sources.contains(&PppSource::ProfileComment) {
         for (name, p) in &profiles {
             let at = format!("router {}: PPP profile {name}", router.name);
             comment_rate(speed, f(p, "comment"), &at, report);
@@ -214,9 +216,7 @@ fn collect_ppp(
         }
         let prof = profiles.get(profile).copied();
         let at = format!("router {}: PPP user {user}", router.name);
-        let base = cfg
-            .speed
-            .pppoe_sources
+        let base = ppp_sources
             .iter()
             .find_map(|src| match src {
                 PppSource::SecretComment => {
@@ -733,6 +733,31 @@ mode = "per_plan"
         // PPPoE output is in name order.
         let names: Vec<_> = out.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["u1", "u2", "u3", "u4", "u5", "u6"]);
+    }
+
+    #[test]
+    fn router_ppp_order_overrides_the_global_order() {
+        let s = snap(
+            r#"{"ppp_secret":[{"name":"u","profile":"Q","comment":"|30M/6M"}],"ppp_active":[{"name":"u"}],
+                "ppp_profile":[{"name":"Q","rate-limit":"2M/8M"}]}"#,
+        );
+        let text = ROUTER.replace("REQUIRE_BOUND", "false");
+        // The router reads the profile rate limit first; the global order reads the comment.
+        let c = Config::from_toml_str(&text.replacen(
+            "[routers.pppoe]\n",
+            "[routers.pppoe]\nspeed_sources=['profile_rate_limit','default']\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(by_name(&run(&c, &s).0, "u").base, rate(8.0, 2.0));
+        // A source that is off is not read: the default rate.
+        let c = Config::from_toml_str(&text.replacen(
+            "[routers.pppoe]\n",
+            "[routers.pppoe]\nspeed_sources=['profile_rate_limit','default']\nspeed_sources_off=['profile_rate_limit']\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(by_name(&run(&c, &s).0, "u").base, rate(10.0, 10.0));
     }
 
     #[test]
