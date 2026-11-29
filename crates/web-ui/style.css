@@ -1367,3 +1367,15 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .studio-rebalance svg{inline-size:16px;block-size:16px}
 .studio-rebalance:disabled{opacity:.5;cursor:not-allowed}
 .studio-rebalance span:empty{display:none}
+/* UX Phase 5 overlay fix pass. The WAN card head keeps room for its cog; the kind is never cut. */
+.canvas-node[data-kind="wan"] .canvas-node-top{padding-inline-end:36px}
+.canvas-node[data-kind="wan"] .canvas-node-top .canvas-node-kind{flex:none}
+.canvas-node[data-kind="wan"] .canvas-node-auto{flex:0 2 auto;min-inline-size:0}
+.canvas-node[data-kind="wan"] .canvas-node-health{flex:0 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis}
+/* The status text sits left of the Add router button. */
+@media(min-width:641px){.topology-canvas-page:has(.canvas-add-fab) .canvas-bar{inset-inline-end:250px;max-inline-size:min(520px,calc(100% - 580px))}}
+.canvas-dialog-footer[hidden],.canvas-dialog-footer [hidden]{display:none!important}
+/* At 1280 px the chips wrap under the toolbar: the Revision pill goes below them. */
+@media(min-width:1025px) and (max-width:1400px){.canvas-evidence{inset-block-start:96px}}
+/* An open card editor hides the expanded setup steps, so they never cover it. */
+.topology-canvas-page:has(.canvas-inline-card) .canvas-setup-panel{display:none}

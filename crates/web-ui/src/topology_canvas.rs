@@ -1207,8 +1207,10 @@ pub(crate) fn Canvas(
                 (crate::sankey::Metric::Subscribers, _) => value_text(Some(r.value), input.metric),
             };
             return Some(view! {
+              // Below the source card, in its own column: it never covers the card at the end of
+              // the stream.
               <div class="sankey-popover" id="sankey-details" role="dialog" aria-label="Stream details"
-                style:left=format!("{}px",a.x+a.w+MARGIN+12.0) style:top=format!("{}px",a.y+SANKEY_TOP)>
+                style:left=format!("{}px",a.x+MARGIN) style:top=format!("{}px",a.y+a.h+SANKEY_TOP+8.0)>
                 <strong>{title}</strong><p>{rate}</p>
               </div>
             }.into_any());
@@ -2361,9 +2363,12 @@ pub(crate) fn Canvas(
               None=>().into_any(),
             }}
           </div>
-          <footer class="canvas-dialog-footer">
+          // A step panel has its Close button in its head; its foot shows only a status.
+          <footer class="canvas-dialog-footer"
+            hidden=move||matches!(panel.get(),Some(Panel::Step(_)))&&status.get().is_empty()>
             <p role="status">{move||status.get()}</p>
-            <button type="button" class="canvas-tool" aria-label="Close" title="Close" on:click=move|_|close()>{icon("M6 6l12 12M18 6 6 18")}</button>
+            <button type="button" class="canvas-tool" aria-label="Close" title="Close"
+              hidden=move||matches!(panel.get(),Some(Panel::Step(_))) on:click=move|_|close()>{icon("M6 6l12 12M18 6 6 18")}</button>
           </footer>
         </dialog>
         <dialog node_ref=help_dialog class="topology-dialog canvas-dialog" data-panel="help" aria-labelledby="studio-help-title" on:close=move|_|help_open.set(false)>
