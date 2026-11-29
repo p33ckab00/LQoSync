@@ -1381,3 +1381,9 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 .topology-canvas-page:has(.canvas-inline-card) .canvas-setup-panel{display:none}
 /* An open card editor hides the card cogs, so no cog covers a field of the editor. */
 .topology-canvas-page:has(.canvas-inline-card) .canvas-card-cog{visibility:hidden}
+/* Phase 2 gaps 2 and 3: the PPP order with an on/off switch for each source. */
+.studio-ppp-order .studio-rate{display:flex;align-items:center;gap:6px}
+.studio-ppp-order .studio-rate span{flex:1}
+.studio-ppp-order .studio-rate.off span{color:var(--muted);text-decoration:line-through}
+.studio-switch{min-inline-size:44px;min-block-size:28px;border-radius:999px;border:1px solid var(--border);background:var(--surface);font:inherit;font-size:12px}
+.studio-switch[aria-checked="true"]{background:color-mix(in srgb,var(--good) 18%,transparent)}

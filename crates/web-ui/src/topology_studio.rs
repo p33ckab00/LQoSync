@@ -412,7 +412,8 @@ pub(crate) fn Studio(
               }})}}.into_any(),
               StudioSection::Sources=>view!{<Show when=move||fields_visible.get()><p class="studio-draft-note" role="note">"Local draft. Preview is optional. Save configuration sends the complete source-policy set through the current service."</p>
                 {move||caps.get().filter(|_|source_ready.get()).map(|caps|match group{
-                  Some(kind)=>view!{<crate::topology_source_editor::GroupRules draft caps data kind servers=Signal::derive(move||config.with(|c|c.as_ref().map(|c|c.dhcp_servers.clone()).unwrap_or_default()))/>}.into_any(),
+                  Some(kind)=>view!{<crate::topology_source_editor::GroupRules draft caps data kind servers=Signal::derive(move||config.with(|c|c.as_ref().map(|c|c.dhcp_servers.clone()).unwrap_or_default()))
+                    profiles=Signal::derive(move||config.with(|c|c.as_ref().map(|c|c.ppp_profiles.clone()).unwrap_or_default()))/>}.into_any(),
                   None=>view!{<crate::topology_source_editor::SourceEditor draft caps data read_switches=inline/>}.into_any(),
                 })}
                 {(!inline).then(||view!{<crate::topology_studio_preview::EvidencePane state=preview/>})}</Show>

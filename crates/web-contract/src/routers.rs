@@ -123,6 +123,13 @@ pub struct PppSpeedSetting {
     pub profiles: Vec<PppProfileSetting>,
 }
 
+impl PppSpeedSetting {
+    /// True when no value is set.
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The group factors of one PPP profile node.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

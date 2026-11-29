@@ -85,6 +85,146 @@ pub(crate) fn split_for_server(
     Ok(d.policies.len() - 1)
 }
 
+/// A copy of the selected PPP policy for one PPP profile: filter `account.profile = profile`, a
+/// lower priority number, and its own capacity. Returns the new policy index.
+pub(crate) fn split_for_profile(
+    d: &mut StudioDraft,
+    profile: &str,
+    limit: usize,
+) -> Result<usize, &'static str> {
+    let profile = profile.trim();
+    if profile.is_empty() {
+        return Err("Enter the exact PPP profile name.");
+    }
+    let base = d.current().cloned().ok_or("Select a PPP policy first.")?;
+    if base.policy.source != SourceKind::Ppp {
+        return Err("Only a PPP policy can have rules for one profile.");
+    }
+    let own = FilterExpr::Match {
+        field: FieldKey::AccountProfile,
+        op: FilterOp::Eq,
+        value: FilterValue::Text {
+            value: profile.into(),
+        },
+    };
+    if d.policies.iter().any(|p| p.policy.filter == own) {
+        return Err("This profile already has its own rules.");
+    }
+    if d.policies.len() >= limit.min(MAX_POLICIES) {
+        return Err("The router has the maximum number of source policies.");
+    }
+    let priority = base
+        .policy
+        .priority
+        .checked_sub(1)
+        .ok_or("Raise the priority number of this policy first: 0 is the lowest number.")?;
+    let mut policy = base.policy;
+    policy.id = None;
+    policy.name = format!("{} · {profile}", policy.name);
+    policy.priority = priority;
+    policy.filter = own;
+    let local_token = d.next_policy;
+    d.next_policy += 1;
+    d.policies.push(PolicyDraft {
+        local_token,
+        priority: priority.to_string(),
+        policy,
+    });
+    d.selected = Some(d.policies.len() - 1);
+    d.epoch = d.epoch.wrapping_add(1);
+    Ok(d.policies.len() - 1)
+}
+
+/// The serde `kind` name of a rate source, as `rates_off` names it.
+pub(crate) fn kind_of(r: &RateSource) -> String {
+    serde_json::to_value(r)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Apply one PPP order edit to every PPP policy of the router: a profile policy uses the order
+/// of the base policy (the service refuses a difference).
+fn every_ppp(d: &mut StudioDraft, edit: impl Fn(&mut SourcePolicyDraft)) {
+    for p in d
+        .policies
+        .iter_mut()
+        .filter(|p| p.policy.source == SourceKind::Ppp)
+    {
+        edit(&mut p.policy);
+    }
+    d.epoch = d.epoch.wrapping_add(1);
+}
+
+/// Switch the PPP rate source at `index` on or off. It keeps its place. The subscriber override
+/// stays on, and one source after it stays on.
+pub(crate) fn toggle_rate(d: &mut StudioDraft, index: usize) -> Result<(), &'static str> {
+    let p = &d.current().ok_or("Select a PPP policy first.")?.policy;
+    if p.source != SourceKind::Ppp {
+        return Err("Only the PPP order has switches.");
+    }
+    let r = p
+        .rates
+        .get(index)
+        .ok_or("This rate source does not exist.")?;
+    if *r == RateSource::SubscriberOverride {
+        return Err("The subscriber override is always on.");
+    }
+    let kind = kind_of(r);
+    let off = p.rates_off.contains(&kind);
+    let on_after = p.rates[1..]
+        .iter()
+        .filter(|x| !p.rates_off.contains(&kind_of(x)))
+        .count();
+    if !off && on_after <= 1 {
+        return Err("Keep one rate source on.");
+    }
+    every_ppp(d, |p| {
+        if off {
+            p.rates_off.retain(|k| *k != kind);
+        } else if !p.rates_off.contains(&kind) {
+            p.rates_off.push(kind.clone());
+        }
+    });
+    Ok(())
+}
+
+/// Move the PPP rate source at `index` by `delta` places. The subscriber override stays first.
+pub(crate) fn move_ppp_rate(
+    d: &mut StudioDraft,
+    index: usize,
+    delta: isize,
+) -> Result<(), &'static str> {
+    let len = d
+        .current()
+        .ok_or("Select a PPP policy first.")?
+        .policy
+        .rates
+        .len();
+    let to = index
+        .checked_add_signed(delta)
+        .ok_or("This rate source cannot move there.")?;
+    if index == 0 || to == 0 || to >= len || index >= len {
+        return Err("The subscriber override stays first.");
+    }
+    every_ppp(d, |p| {
+        if index < p.rates.len() && to < p.rates.len() {
+            p.rates.swap(index, to);
+        }
+    });
+    Ok(())
+}
+
+/// Add a PPP rate source at the end of the order of every PPP policy.
+pub(crate) fn add_ppp_rate(d: &mut StudioDraft, r: RateSource) -> Result<(), &'static str> {
+    let p = &d.current().ok_or("Select a PPP policy first.")?.policy;
+    if p.rates.iter().any(|x| kind_of(x) == kind_of(&r)) {
+        return Err("This rate source is in the order already.");
+    }
+    every_ppp(d, |p| p.rates.push(r.clone()));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +273,109 @@ mod tests {
         assert_eq!(d.current().unwrap().policy.source, SourceKind::Dhcp);
         assert!(!select_group_policy(&mut d, SourceKind::Hotspot));
     }
+    /// The fixture with its PPP policy as a base: no filter, a short PPP order.
+    fn ppp_draft() -> StudioDraft {
+        let mut d = draft();
+        select_group_policy(&mut d, SourceKind::Ppp);
+        let i = d.selected.unwrap();
+        d.policies[i].policy.filter = FilterExpr::All { rules: vec![] };
+        d.policies[i].policy.rates = vec![
+            RateSource::SubscriberOverride,
+            RateSource::ProfileName,
+            RateSource::Settings,
+        ];
+        d
+    }
+
+    #[test]
+    fn own_profile_rules_copy_the_base_with_a_profile_filter() {
+        let mut d = ppp_draft();
+        let base = d.current().unwrap().clone();
+        let at = split_for_profile(&mut d, " Gold ", 32).unwrap();
+        let own = &d.policies[at].policy;
+        assert_eq!(
+            own.filter,
+            FilterExpr::Match {
+                field: FieldKey::AccountProfile,
+                op: FilterOp::Eq,
+                value: FilterValue::Text {
+                    value: "Gold".into()
+                },
+            }
+        );
+        assert_eq!(
+            (own.rates.clone(), own.parent.clone()),
+            (base.policy.rates, base.policy.parent)
+        );
+        assert_eq!(own.priority + 1, base.policy.priority);
+        assert!(
+            split_for_profile(&mut d, "Gold", 32).is_err(),
+            "one rule set per profile"
+        );
+        let full = d.policies.len();
+        assert!(split_for_profile(&mut d, "Silver", full).is_err(), "limit");
+        assert!(split_for_profile(&mut d, " ", 32).is_err());
+    }
+
+    #[test]
+    fn toggle_rate_keeps_the_place_and_refuses_the_last_source() {
+        let mut d = ppp_draft();
+        split_for_profile(&mut d, "Gold", 32).unwrap();
+        select_group_policy(&mut d, SourceKind::Ppp);
+        // index 1 is profile_name; the order keeps it.
+        toggle_rate(&mut d, 1).unwrap();
+        for p in d
+            .policies
+            .iter()
+            .filter(|p| p.policy.source == SourceKind::Ppp)
+        {
+            assert_eq!(p.policy.rates.len(), 3);
+            assert_eq!(
+                p.policy.rates_off,
+                vec!["profile_name".to_string()],
+                "every PPP policy"
+            );
+        }
+        assert!(toggle_rate(&mut d, 2).is_err(), "keep one rate source on");
+        assert!(
+            toggle_rate(&mut d, 0).is_err(),
+            "the subscriber override stays on"
+        );
+        toggle_rate(&mut d, 1).unwrap();
+        assert!(d.current().unwrap().policy.rates_off.is_empty());
+    }
+
+    #[test]
+    fn ppp_order_edits_apply_to_every_ppp_policy() {
+        let mut d = ppp_draft();
+        split_for_profile(&mut d, "Gold", 32).unwrap();
+        move_ppp_rate(&mut d, 2, -1).unwrap();
+        add_ppp_rate(&mut d, RateSource::ProfileRateLimit).unwrap();
+        assert!(
+            add_ppp_rate(&mut d, RateSource::ProfileRateLimit).is_err(),
+            "once"
+        );
+        for p in d
+            .policies
+            .iter()
+            .filter(|p| p.policy.source == SourceKind::Ppp)
+        {
+            assert_eq!(
+                p.policy.rates,
+                vec![
+                    RateSource::SubscriberOverride,
+                    RateSource::Settings,
+                    RateSource::ProfileName,
+                    RateSource::ProfileRateLimit,
+                ]
+            );
+        }
+        assert!(
+            move_ppp_rate(&mut d, 1, -1).is_err(),
+            "the subscriber override stays first"
+        );
+    }
+
     #[test]
     fn own_server_rules_copy_the_policy_with_a_server_filter_and_lower_priority() {
         let mut d = draft();

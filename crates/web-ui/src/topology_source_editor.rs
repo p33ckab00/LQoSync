@@ -276,7 +276,9 @@ pub(crate) fn SourceEditor(
     </div>}
 }
 
-/// Group card rules. Service v1 fixes the rate order and allows a split only per DHCP server.
+/// Group card rules (in the Distro card settings): the PPP order with an on/off switch for each
+/// source and own rules for one PPP profile (Phase 2 gaps 2 and 3); the DHCP order is read-only
+/// and a DHCP split is per server.
 #[component]
 pub(crate) fn GroupRules(
     draft: RwSignal<Option<StudioDraft>>,
@@ -285,7 +287,36 @@ pub(crate) fn GroupRules(
     kind: SourceKind,
     /// Observed DHCP server names: suggestions only, because a partial read can miss a name.
     servers: Signal<Vec<String>>,
+    /// Observed PPP profile names: suggestions only.
+    profiles: Signal<Vec<String>>,
 ) -> impl IntoView {
+    let profile = RwSignal::new(String::new());
+    let order_message = RwSignal::new(String::new());
+    use crate::topology_group_model::{add_ppp_rate, kind_of, move_ppp_rate, toggle_rate};
+    // One PPP order edit for every PPP policy; a refusal shows next to the order.
+    let ppp_edit = move |f: &dyn Fn(&mut StudioDraft) -> Result<(), &'static str>| {
+        let mut result = Ok(());
+        draft.update(|d| {
+            if let Some(d) = d {
+                result = f(d);
+            }
+        });
+        order_message.set(result.err().unwrap_or_default().to_string());
+    };
+    let addable = [
+        RateSource::AccountComment {
+            format: CommentRateFormat::LegacyConfigured,
+        },
+        RateSource::ActiveComment {
+            format: CommentRateFormat::LegacyConfigured,
+        },
+        RateSource::ProfileComment {
+            format: CommentRateFormat::LegacyConfigured,
+        },
+        RateSource::ProfileRateLimit,
+        RateSource::ProfileName,
+        RateSource::Settings,
+    ];
     let limit = caps.limits.policies_per_router as usize;
     let server = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
@@ -300,8 +331,42 @@ pub(crate) fn GroupRules(
         {move||draft.with(|d|d.as_ref().map(|d|d.policies.iter().enumerate().filter(|(_,p)|p.policy.source==kind).map(|(i,p)|view!{<option value=i.to_string()>{format!("{}{}",p.policy.name,if p.policy.enabled{""}else{" (disabled)"})}</option>}).collect_view()))}
       </select></label>
       <p class="field-help">{format!("These rules apply to {scope}.")}</p>
-      <h4>"Rate order"</h4><p class="field-help">"The first rate source that resolves wins. The service configuration sets this order in version 1."</p>
-      <ol class="studio-rates" aria-label="Rate order">{move||current(draft).map(|p|p.policy.rates.iter().map(|r|view!{<li>{rate_label(r)}</li>}).collect_view())}</ol>
+      <h4>"Rate order"</h4>
+      {(kind==SourceKind::Dhcp).then(||view!{
+        <p class="field-help">"The first rate source that resolves wins. Set the DHCP order in the router's DHCP server settings."</p>
+        <ol class="studio-rates" aria-label="Rate order">{move||current(draft).map(|p|p.policy.rates.iter().map(|r|view!{<li>{rate_label(r)}</li>}).collect_view())}</ol>
+      })}
+      {(kind==SourceKind::Ppp).then(||view!{
+        <p class="field-help">"The first rate source that is on and resolves wins. A source that is off keeps its place; the service does not read it. The order applies to every PPP rule of this router."</p>
+        <ol class="studio-rates studio-ppp-order" aria-label="Rate order">{move||current(draft).map(|p|{
+          let len=p.policy.rates.len();
+          p.policy.rates.iter().enumerate().map(|(i,r)|{
+            let label=rate_label(r);
+            let off=p.policy.rates_off.contains(&kind_of(r));
+            let last=i+1>=len;
+            view!{<li class="studio-rate" class:off=off>
+              <span>{label}</span>
+              {(i>0).then(||view!{
+                <button type="button" role="switch" class="studio-switch" aria-checked=(!off).to_string() aria-label=format!("Read {label}")
+                  on:click=move|_|ppp_edit(&|d|toggle_rate(d,i))>{if off{"Off"}else{"On"}}</button>
+                <button type="button" class="canvas-tool" aria-label=format!("Move {label} up") title="Move up" disabled=i<=1
+                  on:click=move|_|ppp_edit(&|d|move_ppp_rate(d,i,-1))>{glyph("M6 14l6-6 6 6")}</button>
+                <button type="button" class="canvas-tool" aria-label=format!("Move {label} down") title="Move down" disabled=last
+                  on:click=move|_|ppp_edit(&|d|move_ppp_rate(d,i,1))>{glyph("M6 10l6 6 6-6")}</button>
+              })}
+            </li>}
+          }).collect_view()
+        })}</ol>
+        <label>"Add rate source"<select aria-label="Add rate source" prop:value=""
+          on:change={let addable=addable.clone();move|ev|{if let Ok(i)=event_target_value(&ev).parse::<usize>()&&let Some(r)=addable.get(i).cloned(){ppp_edit(&|d|add_ppp_rate(d,r.clone()));}}}>
+          <option value="">"Choose a source"</option>
+          {let addable=addable.clone();move||{
+            let have:Vec<String>=current(draft).map(|p|p.policy.rates.iter().map(kind_of).collect()).unwrap_or_default();
+            addable.iter().enumerate().filter(|(_,r)|!have.contains(&kind_of(r))).map(|(i,r)|view!{<option value=i.to_string()>{rate_label(r)}</option>}).collect_view()
+          }}
+        </select></label>
+        <p role="status">{move||order_message.get()}</p>
+      })}
       <ParentField draft data/>
       <p class="field-help">"The parent applies to new groups only. Existing groups keep their place: move this group with its card settings."</p>
       <CapacityFields draft/>
@@ -317,6 +382,20 @@ pub(crate) fn GroupRules(
             match result{Ok(_)=>{message.set(format!("Own rules added for {}. Preview or save the configuration.",server.get_untracked().trim()));server.set(String::new());}Err(e)=>message.set(e.into())}
           }>"Add own rules"</button>
           <p class="field-help">{move||format!("{} of {} source policies on this router.",draft.with(|d|d.as_ref().map_or(0,|d|d.policies.len())),limit.min(MAX_POLICIES))}</p>
+          <p role="status">{move||message.get()}</p>
+        </fieldset>
+      })}
+      {(kind==SourceKind::Ppp).then(||view!{
+        <fieldset class="studio-own-rules"><legend>"Own rules for this profile"</legend>
+          <p class="field-help">"Copies this policy for one PPP profile, with a lower priority number. Then set its capacity factors."</p>
+          <datalist id="studio-ppp-profiles">{move||profiles.get().into_iter().map(|n|view!{<option value=n/>}).collect_view()}</datalist>
+          <Show when=move||!profiles.with(Vec::is_empty)><p class="field-help">{move||format!("Observed in the last discovery: {}.",profiles.get().join(", "))}</p></Show>
+          <label>"PPP profile name"<input aria-label="PPP profile name" list="studio-ppp-profiles" autocomplete="off" prop:value=move||profile.get() on:input=move|ev|{profile.set(event_target_value(&ev));message.set(String::new());}/></label>
+          <button type="button" class="quiet" on:click=move|_|{
+            let mut result=Err("Select a PPP policy first.");
+            draft.update(|d|if let Some(d)=d{result=crate::topology_group_model::split_for_profile(d,&profile.get_untracked(),limit);});
+            match result{Ok(_)=>{message.set(format!("Own rules added for {}. Preview or save the configuration.",profile.get_untracked().trim()));profile.set(String::new());}Err(e)=>message.set(e.into())}
+          }>"Add own rules"</button>
           <p role="status">{move||message.get()}</p>
         </fieldset>
       })}

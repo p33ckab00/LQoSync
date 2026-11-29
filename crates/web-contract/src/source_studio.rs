@@ -133,8 +133,12 @@ pub struct RouterSourceConfig {
     /// PPP profile names of the newest snapshot that read the profile table. A hint only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ppp_profiles: Vec<String>,
-    /// The saved PPP speed settings of the router config (Phase 2 gaps 2 and 3).
-    #[serde(default)]
+    /// The saved PPP speed settings of the router config (Phase 2 gaps 2 and 3). Omitted when
+    /// unset (an older service).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::routers::PppSpeedSetting::is_unset"
+    )]
     pub ppp_speed: crate::routers::PppSpeedSetting,
 }
 
