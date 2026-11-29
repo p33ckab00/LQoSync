@@ -1379,3 +1379,5 @@ dialog.canvas-dialog[data-panel=inventory]{inline-size:min(820px,calc(100vw - 32
 @media(min-width:1025px) and (max-width:1400px){.canvas-evidence{inset-block-start:96px}}
 /* An open card editor hides the expanded setup steps, so they never cover it. */
 .topology-canvas-page:has(.canvas-inline-card) .canvas-setup-panel{display:none}
+/* An open card editor hides the card cogs, so no cog covers a field of the editor. */
+.topology-canvas-page:has(.canvas-inline-card) .canvas-card-cog{visibility:hidden}

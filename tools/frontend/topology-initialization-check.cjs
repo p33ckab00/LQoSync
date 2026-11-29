@@ -47,7 +47,7 @@ const out=process.env.TOPOLOGY_EVIDENCE_DIR||'/tmp/lqosync-topology-initializati
   await page.keyboard.press('Escape');
   empty=false;await page.getByRole('button',{name:'Reload view',exact:true}).click();
   const ppp=canvas.getByRole('button',{name:/^PPPoE access,/});
-  await ppp.click();await ppp.press('Enter');
+  await ppp.locator('xpath=following-sibling::button[contains(@class,"canvas-card-cog")][1]').click();
   const dialog=page.getByRole('group',{name:'PPPoE access',exact:true});await dialog.waitFor();
   assert.equal(await dialog.getByText('Add another',{exact:false}).count(),0,'no Add another parent field');
   const select=dialog.getByLabel('Add link from');assert.equal(await select.inputValue(),'');

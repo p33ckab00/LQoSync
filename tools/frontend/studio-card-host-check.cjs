@@ -18,7 +18,8 @@ const fs=require('node:fs');
     const host=page.locator('.canvas-inline-card');
     const layer=page.locator('.canvas-layer');
     const transform=()=>layer.evaluate(e=>e.style.transform);
-    const open=async()=>{await north.click();await north.press('Enter');await host.waitFor({timeout:5000});};
+    // The cog opens the card editor (owner, 2026-11-29); by keyboard: the card, Tab, Enter.
+    const open=async()=>{await north.focus();await page.keyboard.press('Tab');await page.keyboard.press('Enter');await host.waitFor({timeout:5000});};
     await north.waitFor();await page.waitForTimeout(100);
     const originalCamera=await transform();
     await open();
@@ -52,8 +53,8 @@ const fs=require('node:fs');
     await host.getByRole('button',{name:'Zoom to edit',exact:true}).click();
     assert.equal(await field.inputValue(),draftValue,'zoom preserves the form draft');
     await page.keyboard.press('Escape');await host.waitFor({state:'hidden'});
-    await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
-    assert.equal(await north.evaluate(e=>e===document.activeElement),true,'Escape returns focus to the opening card');
+    // The cog opened the editor: Escape returns the focus to that cog (owner, 2026-11-29).
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Configure WAN North');
     assert.equal(await transform(),originalCamera,'closing restores the original camera');
     for(const width of [1440,768,390]){
       await page.setViewportSize({width,height:1000});await open();

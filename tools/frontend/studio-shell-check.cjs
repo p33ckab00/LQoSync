@@ -77,12 +77,12 @@ const fs=require('node:fs');
     }
     // Opening a card, using zoom, or switching themes must retain backend card data.
     await page.setViewportSize({width:1440,height:1000});
-    const north=canvas.getByRole('button',{name:/^WAN North,/});await north.click();await page.keyboard.press('Enter');
+    const north=canvas.getByRole('button',{name:/^WAN North,/});await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     let node=await modal_stays_inside_canvas('WAN North','group');
     const name=node.getByLabel('Name',{exact:true});await name.fill('');await name.blur();
     await page.keyboard.press('Escape');
     await help.click();await modal_stays_inside_canvas('Configuration workflow');await page.keyboard.press('Escape');
-    await north.focus();await page.keyboard.press('Enter');
+    await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     node=await modal_stays_inside_canvas('WAN North','group');assert.equal(await node.getByLabel('Name',{exact:true}).inputValue(),'','invalid card draft survives help');
     await page.keyboard.press('Escape');
     const appearance=page.getByRole('button',{name:'Canvas appearance',exact:true});

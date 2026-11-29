@@ -870,7 +870,7 @@ pub(crate) fn Canvas(
             .with_untracked(|ns| routing_warning(ns, &n.id, writer_off()))
             .then_some(ROUTING_WARNING);
         let label = format!(
-            "{}, {kind}, {meta}{}{}{}{}{}. Enter shows details. Enter again opens settings.",
+            "{}, {kind}, {meta}{}{}{}{}{}. Enter shows details.",
             n.name,
             if located { ", located" } else { "" },
             routed
@@ -909,6 +909,8 @@ pub(crate) fn Canvas(
             _ => n.calculated_mbps.or(n.exported_mbps).map(|m| m[0]),
         };
         let is_wan = n.kind == "wan";
+        // Only a visible WAN or group card has a cog; a router node shows as its Distro card.
+        let has_cog = matches!(n.kind.as_str(), "wan" | "group");
         let wan_lines = move || wan_card_lines(configured, value().unwrap_or(0.0), card_live());
         let headline = move || {
             if is_wan && metric() == crate::sankey::Metric::Capacity {
@@ -930,47 +932,45 @@ pub(crate) fn Canvas(
             }
         };
         view! {
-          <button type="button" class="canvas-node sankey-card" class:wan-down=wan_down data-kind=n.kind.clone() data-node-id=c.id.clone()
-            data-column=move||column().to_string() data-tone=move||wan_id.is_some().then(&tone)
-            aria-pressed=move||is_selected().to_string()
-            aria-describedby=move||(is_selected()&&popover.get()).then_some("sankey-details")
-            aria-label=move||format!("{}, {}, {}",card_name,headline(),label_rest)
-            style:left=move||format!("{}px",pos()[0]) style:top=move||format!("{}px",pos()[1])
-            style:height=move||format!("{}px",height())
-            on:click=move|_|{
-              selected.set(Some(id.get_value()));
-              selected_link.set(None);
-              popover.set(true);
-            }
-            on:dblclick=move|_|{ selected.set(Some(id.get_value())); open(Panel::Node); }
-            on:keydown=move|ev: web_sys::KeyboardEvent|{
-              if ev.key()=="Enter" && is_selected() { ev.prevent_default(); popover.set(false); open(Panel::Node); }
-            }>
-            <span class="canvas-node-top">
-              <span class="canvas-node-kind">{kind}</span>
-              {router.map(|r|view!{<span class="canvas-node-router">{format!("Router {r}")}</span>})}
-              {auto.map(|a|view!{<span class="canvas-node-auto">{a}</span>})}
-              {health.map(|(state,h)|view!{<span class="canvas-node-health" data-state=state>{h}</span>})}
-              {excluded.map(|t|view!{<span class="canvas-node-router">{t}</span>})}
-            </span>
-            <strong>{n.name.clone()}</strong>
-            <span class="sankey-value">{headline}</span>
-            {moved.map(|m|view!{<span class="canvas-flow-line wan-moved">{m}</span>})}
-            {move||(is_wan && metric()==crate::sankey::Metric::Capacity).then(||{
-              let (_,allocated,percent,_)=wan_lines();
-              let line=percent.map_or(allocated.clone(),|p|format!("{allocated} · {p}"));
-              view!{<span class="sankey-allocation">{line}</span>}
-            })}
-            {move||live_text(card_live(),Some(id.with_value(|i|live_source(i)))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
-            <span class="canvas-node-meta"><span>{rate}</span>{members.map(|m|view!{<span>{m}</span>})}</span>
-            {warning.map(|t|view!{<span class="canvas-node-warning">{t}</span>})}
-          </button>
-          // A WAN card's cog: a sibling of the card button, on its corner, as buttons cannot nest.
-          {is_wan.then(||view!{<button type="button" class="canvas-tool canvas-card-cog" aria-label=cog_label.clone() title="Settings"
-            aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)
-            style:left=move||format!("{}px",pos()[0]+CARD_W-48.0) style:top=move||format!("{}px",pos()[1]+2.0)
-            on:click=move|_|{ selected.set(Some(id.get_value())); popover.set(false); open(Panel::Node); }>{icon(ICON_SETTINGS)}</button>})}
-        }
+                  <button type="button" class="canvas-node sankey-card" class:wan-down=wan_down data-kind=n.kind.clone() data-node-id=c.id.clone()
+                    data-column=move||column().to_string() data-tone=move||wan_id.is_some().then(&tone)
+                    aria-pressed=move||is_selected().to_string()
+                    aria-describedby=move||(is_selected()&&popover.get()).then_some("sankey-details")
+                    aria-label=move||format!("{}, {}, {}",card_name,headline(),label_rest)
+                    style:left=move||format!("{}px",pos()[0]) style:top=move||format!("{}px",pos()[1])
+                    style:height=move||format!("{}px",height())
+                    on:click=move|_|{
+                      selected.set(Some(id.get_value()));
+                      selected_link.set(None);
+                      popover.set(true);
+                    }
+        >
+                    <span class="canvas-node-top">
+                      <span class="canvas-node-kind">{kind}</span>
+                      {router.map(|r|view!{<span class="canvas-node-router">{format!("Router {r}")}</span>})}
+                      {auto.map(|a|view!{<span class="canvas-node-auto">{a}</span>})}
+                      {health.map(|(state,h)|view!{<span class="canvas-node-health" data-state=state>{h}</span>})}
+                      {excluded.map(|t|view!{<span class="canvas-node-router">{t}</span>})}
+                    </span>
+                    <strong>{n.name.clone()}</strong>
+                    <span class="sankey-value">{headline}</span>
+                    {moved.map(|m|view!{<span class="canvas-flow-line wan-moved">{m}</span>})}
+                    {move||(is_wan && metric()==crate::sankey::Metric::Capacity).then(||{
+                      let (_,allocated,percent,_)=wan_lines();
+                      let line=percent.map_or(allocated.clone(),|p|format!("{allocated} · {p}"));
+                      view!{<span class="sankey-allocation">{line}</span>}
+                    })}
+                    {move||live_text(card_live(),Some(id.with_value(|i|live_source(i)))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
+                    <span class="canvas-node-meta"><span>{rate}</span>{members.map(|m|view!{<span>{m}</span>})}</span>
+                    {warning.map(|t|view!{<span class="canvas-node-warning">{t}</span>})}
+                  </button>
+                  // The cog of every card: a sibling of the card button, on its corner, as buttons cannot
+                  // nest. Only the cog opens the settings (owner, 2026-11-29).
+                  {has_cog.then(||view!{<button type="button" class="canvas-tool canvas-card-cog" aria-label=cog_label.clone() title="Settings"
+                    aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)
+                    style:left=move||format!("{}px",pos()[0]+CARD_W-48.0) style:top=move||format!("{}px",pos()[1]+2.0)
+                    on:click=move|_|{ selected.set(Some(id.get_value())); popover.set(false); open(Panel::Node); }>{icon(ICON_SETTINGS)}</button>})}
+                }
     };
     // Inventory actions from the router reads.
     let read_action = RwSignal::new(None::<Change>);
@@ -1254,7 +1254,6 @@ pub(crate) fn Canvas(
             }
         }
         let name = name_of(&id);
-        let tier = tier_name(&id).is_some();
         Some(view! {
           <div class="sankey-popover" id="sankey-details" role="dialog" aria-label=format!("{name} details")
             style:left=format!("{}px",c.x+c.w+MARGIN+12.0) style:top=format!("{}px",c.y+SANKEY_TOP)>
@@ -1265,7 +1264,6 @@ pub(crate) fn Canvas(
               let live=live_text(l,None).map(|t|format!(" · {t}")).unwrap_or_default();
               view!{<li><span class="sankey-swatch" data-tone=tone></span>{format!("{}: {}{live}",wan_name(w.as_deref()),value_text(Some(v),input.metric))}</li>}
             }).collect_view()}</ul>
-            {(!tier).then(||view!{<button type="button" class="quiet" on:click=move|_|{popover.set(false);open(Panel::Node);}>"Open full settings"</button>})}
             {id.strip_prefix("tier:").map(str::to_string).map(|kind|view!{<button type="button" class="quiet" on:click=move|_|{
               popover.set(false);
               table_query.set(Some(crate::subscriber_table_model::TableQuery{kind:Some(kind.clone()),..Default::default()}));
@@ -1400,20 +1398,40 @@ pub(crate) fn Canvas(
                     .chain(live_text(live_of(&id), Some(live_source(&id))))
                     .collect::<Vec<_>>()
                     .join(", ");
+                // A click shows details; the cog opens the settings (owner, 2026-11-29).
                 if lqos {
-                    format!("LibreQoS settings, {shows}")
+                    format!("LibreQoS, {shows}. Enter shows details.")
                 } else if missing() {
                     format!(
-                        "{}, router not found, {shows}. Opens the {kind} step",
+                        "{}, router not found, {shows}. Enter shows details.",
                         name()
                     )
                 } else {
-                    format!("Configure {}, {shows}", name())
+                    format!("{}, {kind}, {shows}. Enter shows details.", name())
                 }
             }
         };
         let at = [c.x + MARGIN, c.y + SANKEY_TOP];
         let live_id = id.clone();
+        let select_id = id.clone();
+        // A router with a Core and a Distro card: the Core cog says so, so two cogs never share
+        // one name.
+        let both = kind == "Core"
+            && router.as_ref().is_some_and(|r| {
+                let distro = crate::sankey::distro_id(r);
+                sk.with_untracked(|k| {
+                    k.as_ref()
+                        .is_some_and(|(_, o)| o.cards.iter().any(|c| c.id == distro))
+                })
+            });
+        let cog_label = if lqos {
+            "Configure LibreQoS".to_string()
+        } else if both {
+            format!("Configure {} (core)", name())
+        } else {
+            format!("Configure {}", name())
+        };
+        let cog_missing = missing.clone();
         view! {
           <button type="button" class="sankey-card sankey-flow-card" data-kind=kind.to_lowercase() data-node-id=id.clone()
             data-missing={let missing=missing.clone();move||missing().then_some("true")}
@@ -1421,12 +1439,9 @@ pub(crate) fn Canvas(
             data-column=c.column.to_string() aria-label=label
             style:left=format!("{}px",at[0]) style:top=format!("{}px",at[1]) style:height=format!("{}px",c.h)
             on:click=move|_|{
-              // A missing router has no editor: its setup step lists the routers there are.
-              match &router {
-                Some(_) if missing()=>{measure();open(Panel::Step(if kind=="Core"{Step::Core}else{Step::Distro}));}
-                Some(r)=>open_editor(CanvasEditor::Router(r.clone()),at),
-                None=>{measure();open(Panel::Step(Step::Libreqos));}
-              }
+              selected.set(Some(select_id.clone()));
+              selected_link.set(None);
+              popover.set(true);
             }>
             <span class="canvas-node-top"><span class="canvas-node-kind">{kind}</span></span>
             <strong>{name}</strong>
@@ -1434,6 +1449,18 @@ pub(crate) fn Canvas(
             <span class="canvas-flow-line">{line}</span>
             {move||live_text(live_of(&live_id),Some(live_source(&live_id))).map(|t|view!{<span class="sankey-live-text">{t}</span>})}
           </button>
+          // The settings open only from the cog, a sibling of the card button.
+          <button type="button" class="canvas-tool canvas-card-cog" aria-label=cog_label title="Settings"
+            aria-haspopup="dialog" disabled=move||projection.with(Option::is_some)
+            style:left=format!("{}px",at[0]+CARD_W-48.0) style:top=format!("{}px",at[1]+2.0)
+            on:click=move|_|{
+              // A missing router has no editor: its setup step lists the routers there are.
+              match &router {
+                Some(_) if cog_missing()=>{measure();open(Panel::Step(if kind=="Core"{Step::Core}else{Step::Distro}));}
+                Some(r)=>open_editor(CanvasEditor::Router(r.clone()),at),
+                None=>{measure();open(Panel::Step(Step::Libreqos));}
+              }
+            }>{icon(ICON_SETTINGS)}</button>
         }
     };
     let tier_card = move |c: crate::sankey::CardBox| {

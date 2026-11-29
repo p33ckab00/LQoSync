@@ -48,12 +48,12 @@ const fs=require('node:fs');
     assert.match(await canvas.getByRole('button',{name:/^PPPoE access,/}).getAttribute('aria-label'),/5 subscribers/);
     // Phase 3: six columns, Core → WAN → LibreQoS → Distro → Profile → Service, routers in the flow.
     const colOf=async id=>Number(await canvas.locator(`[data-node-id="${id}"]`).first().getAttribute('data-column'));
-    const coreFlow=canvas.getByRole('button',{name:/^Configure Core-01, /});
+    const coreFlow=canvas.getByRole('button',{name:/^Core-01, Core, /});
     assert.equal(Number(await coreFlow.getAttribute('data-column')),0,'Core in column 0');
     assert.equal(await colOf('tm-node-wan-north'),1,'WAN in column 1');
-    const lqosCard=canvas.getByRole('button',{name:/^LibreQoS settings, /});
+    const lqosCard=canvas.getByRole('button',{name:/^LibreQoS, /});
     assert.equal(Number(await lqosCard.getAttribute('data-column')),2,'LibreQoS in column 2');
-    assert.equal(Number(await canvas.getByRole('button',{name:/^Configure Access-01, /}).getAttribute('data-column')),3,'Distro in column 3');
+    assert.equal(Number(await canvas.getByRole('button',{name:/^Access-01, Distro, /}).getAttribute('data-column')),3,'Distro in column 3');
     assert.equal(await colOf('tier:ppp'),5,'Service in column 5');
     assert.equal(await canvas.locator('.sankey-column-head').count(),0,'no column headers');
     // No router shelf: a router outside the flow is a dashed Distro card; Add router is a FAB.
@@ -75,8 +75,11 @@ const fs=require('node:fs');
     await corePanel.getByRole('button',{name:'Configure Spare-01',exact:true}).waitFor();
     await page.keyboard.press('Escape');await corePanel.waitFor({state:'hidden'});
     await page.locator('.canvas-setup-toggle').click();
-    // The LibreQoS card opens its setup step.
-    await lqosCard.focus();await page.keyboard.press('Enter');
+    // A click on a card shows details only; its cog opens the setup step (owner, 2026-11-29).
+    await lqosCard.click();await page.getByRole('dialog',{name:'LibreQoS details'}).waitFor();
+    assert.equal(await page.getByRole('dialog',{name:'LibreQoS',exact:true}).count(),0,'a card click opens no settings');
+    await page.keyboard.press('Escape');
+    await canvas.getByRole('button',{name:'Configure LibreQoS',exact:true}).click();
     const lqosPanel=page.getByRole('dialog',{name:'LibreQoS'});await lqosPanel.waitFor();
     await page.keyboard.press('Escape');await lqosPanel.waitFor({state:'hidden'});
     // A live poll (every 5 s) keeps the flow cards: keyboard focus stays on the card.
@@ -96,9 +99,9 @@ const fs=require('node:fs');
       await route.fulfill({response,json:d});
     });
     await page.getByRole('button',{name:'Reload view',exact:true}).click();
-    const goneCard=canvas.getByRole('button',{name:/^rtr-gone, router not found, .*\. Opens the Core step$/});await goneCard.waitFor();
+    const goneCard=canvas.getByRole('button',{name:/^rtr-gone, router not found, /});await goneCard.waitFor();
     assert.match(await goneCard.innerText(),/Router not found/,'the Core card says the router is not found');
-    await goneCard.focus();await page.keyboard.press('Enter');
+    await canvas.getByRole('button',{name:'Configure rtr-gone',exact:true}).click();
     await corePanel.waitFor();
     assert.equal(await page.locator('.canvas-inline-card').count(),0,'no router editor for a missing router');
     await page.keyboard.press('Escape');await corePanel.waitFor({state:'hidden'});
@@ -219,7 +222,7 @@ const fs=require('node:fs');
     }
     // A cog opens a card's settings. A router card is itself the configure button; its card has
     // the discovery actions of that router only.
-    await canvas.getByRole('button',{name:/^Configure Core-01, /}).click();
+    await canvas.getByRole('button',{name:'Configure Core-01',exact:true}).click();
     const coreCard=page.getByRole('group',{name:'Core-01',exact:true});await coreCard.waitFor();
     const discover=coreCard.getByRole('region',{name:'Discover'});
     await discover.getByRole('button',{name:'Find WAN interfaces'}).waitFor();
@@ -295,7 +298,9 @@ const fs=require('node:fs');
     const pop=page.getByRole('dialog',{name:'WAN North details'});await pop.waitFor();
     await pop.getByText(/Mbps/).first().waitFor();
     await page.screenshot({path:`${out}/canvas-light.png`});
-    await pop.getByRole('button',{name:'Open full settings',exact:true}).click();
+    assert.equal(await pop.getByRole('button',{name:'Open full settings',exact:true}).count(),0,'details only');
+    await page.keyboard.press('Escape');
+    await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     await page.getByRole('group',{name:'WAN North',exact:true}).waitFor();
     await page.keyboard.press('Escape');await page.getByRole('group',{name:'WAN North',exact:true}).waitFor({state:'hidden'});
     // Escape closes the popover and keeps the focus on the card.
@@ -306,11 +311,10 @@ const fs=require('node:fs');
     await north.click();await pop.waitFor();
     assert.equal(await north.getAttribute('aria-describedby'),await pop.getAttribute('id'),'the card names its popover');
     assert.match(await north.getAttribute('aria-label'),/^WAN North, [\d.]+ Mbps,/,'the label reads the live value');
-    await pop.getByRole('button',{name:'Open full settings',exact:true}).focus();
     await page.keyboard.press('Escape');await pop.waitFor({state:'hidden'});
     assert.equal(await north.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the card');
-    // Enter on the selected card opens its inline editor; a Google Maps paste saves the full text.
-    await north.focus();await page.keyboard.press('Enter');
+    // The cog opens the inline editor; a Google Maps paste saves the full text.
+    await canvas.getByRole('button',{name:'Configure WAN North',exact:true}).click();
     const dialog=page.getByRole('group',{name:'WAN North',exact:true});await dialog.waitFor();
     await dialog.getByLabel('Map type').selectOption('site');
     await page.waitForFunction(()=>true);
@@ -339,10 +343,9 @@ const fs=require('node:fs');
     assert.ok(await dialog.isVisible(),'the editor stays open');
     assert.equal(edits.length,editsBefore,'Escape on the status details sends no edit');
     assert.ok(await statusChip.evaluate(b=>document.activeElement===b),'focus stays on the status chip');
-    // Escape closes the editor and returns focus to the card.
+    // Escape closes the editor and returns focus to the cog that opened it.
     await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
-    await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
-    assert.equal(await north.evaluate(el=>el===document.activeElement),true,'focus returns to the card');
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Configure WAN North');
     // An invalid coordinate stays a draft with an inline error and sends nothing.
     const sent=edits.length;
     await page.keyboard.press('Enter');await dialog.waitFor();
@@ -352,9 +355,9 @@ const fs=require('node:fs');
     await dialog.getByRole('alert').filter({hasText:'latitude must be from -90 to 90'}).waitFor();
     assert.equal(edits.length,sent,'an invalid location is not sent');
     await dialog.getByRole('button',{name:'Close card',exact:true}).click();await dialog.waitFor({state:'hidden'});
-    await page.waitForFunction(()=>document.activeElement?.getAttribute('data-node-id')==='tm-node-wan-north');
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Configure WAN North');
     const focused=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName);
-    assert.match(focused,/^WAN North,/,`Close returns focus to the card, not ${focused}`);
+    assert.equal(focused,'Configure WAN North',`Close returns focus to the cog, not ${focused}`);
     await page.keyboard.press('Enter');await dialog.waitFor();
     assert.equal(await dialog.getByLabel('Latitude',{exact:true}).inputValue(),'95','the invalid draft stays');
     await dialog.getByRole('alert').waitFor();
@@ -406,7 +409,7 @@ const fs=require('node:fs');
     assert.match(await north.getAttribute('aria-label'),/, 24 routed[,.]/,'the routed count is in the card name');
     // The WAN modal names its routing list. A change saves one node.address_list edit.
     const southCard=canvas.getByRole('button',{name:/^WAN South,/});
-    await southCard.click();await page.keyboard.press('Enter');
+    await canvas.getByRole('button',{name:'Configure WAN South',exact:true}).click();
     const southDialog=page.getByRole('group',{name:'WAN South',exact:true});await southDialog.waitFor();
     const list=southDialog.getByLabel('Address list');
     assert.equal(await list.inputValue(),'via-WAN-South');
@@ -446,7 +449,7 @@ const fs=require('node:fs');
     const dhcp=canvas.getByRole('button',{name:/^DHCP access,/});
     await dhcp.locator('.canvas-node-router').filter({hasText:'Router Access-01'}).waitFor();
     await north.locator('.canvas-node-auto').filter({hasText:'+2 auto'}).waitFor();
-    await dhcp.click();await page.keyboard.press('Enter');
+    await canvas.getByRole('button',{name:'Configure DHCP access',exact:true}).click();
     const dhcpDialog=page.getByRole('group',{name:'DHCP access',exact:true});await dhcpDialog.waitFor();
     const routerOf=d=>d.getByLabel('Access router');
     await routerOf(dhcpDialog).locator('option').nth(2).waitFor({state:'attached'});
@@ -459,7 +462,7 @@ const fs=require('node:fs');
     assert.deepEqual(routerEdits.map(e=>e.edit),[{kind:'node.router',node_id:'tm-node-dhcp-south',router_id:null}],'one router edit');
     await page.keyboard.press('Escape');await dhcpDialog.waitFor({state:'hidden'});
     // A refused family edit keeps the draft and shows the service sentence at the select.
-    await ppp.click();await page.keyboard.press('Enter');
+    await canvas.getByRole('button',{name:'Configure PPPoE access',exact:true}).click();
     const pppDialog=page.getByRole('group',{name:'PPPoE access',exact:true});await pppDialog.waitFor();
     await routerOf(pppDialog).locator('option').nth(1).waitFor({state:'attached'});
     assert.deepEqual(await routerOf(pppDialog).locator('option').allTextContents(),['None','Core-01'],
@@ -475,8 +478,8 @@ const fs=require('node:fs');
     const refusedSent=edits.length;
     await page.keyboard.press('Escape');await pppDialog.waitFor({state:'hidden'});
     // The canvas returns focus in the next frame: wait for it, then assert it.
-    await page.waitForFunction(el=>el===document.activeElement,await ppp.elementHandle(),{timeout:2000}).catch(()=>{});
-    assert.equal(await ppp.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the card');
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Configure PPPoE access',null,{timeout:2000}).catch(()=>{});
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')),'Configure PPPoE access','Escape returns focus to the cog');
     await page.waitForTimeout(600);
     assert.equal(edits.length,refusedSent,'closing does not send the refused draft again');
     const inv=await step('Services read');
@@ -509,18 +512,18 @@ const fs=require('node:fs');
     assert.equal(await page.locator('dialog[open]').count(),0,'the WAN card opens inline');
     await page.keyboard.press('Escape');await wanCard.waitFor({state:'detached'});
     // Add link from: the card settings add a second WAN parent (the old connector drag).
-    await dhcp.click();await page.keyboard.press('Enter');await dhcpDialog.waitFor();
+    await canvas.getByRole('button',{name:'Configure DHCP access',exact:true}).click();await dhcpDialog.waitFor();
     await dhcpDialog.getByLabel('Add link from').selectOption({label:'WAN North'});
     assert.deepEqual(await edit('node.instance_add'),{kind:'node.instance_add',node_id:'tm-node-dhcp-south',parent:'tm-node-wan-north'});
     await page.keyboard.press('Escape');await dhcpDialog.waitFor({state:'hidden'});
     // Router card settings: exclusion from the network tree, and a link to the Routers screen.
-    await dhcp.click();await page.keyboard.press('Enter');await dhcpDialog.waitFor();
+    await canvas.getByRole('button',{name:'Configure DHCP access',exact:true}).click();await dhcpDialog.waitFor();
     await dhcpDialog.getByRole('link',{name:'Router connection settings'}).waitFor();
     await dhcpDialog.getByLabel(/^Exclude from network tree/).check();
     assert.deepEqual(await edit('node.tree_exclude'),{kind:'node.tree_exclude',node_id:'tm-node-dhcp-south',excluded:true});
     await page.keyboard.press('Escape');await dhcpDialog.waitFor({state:'hidden'});
     // Do not read: a two-step action in the group modal.
-    await ppp.click();await page.keyboard.press('Enter');await pppDialog.waitFor();
+    await canvas.getByRole('button',{name:'Configure PPPoE access',exact:true}).click();await pppDialog.waitFor();
     await pppDialog.getByRole('button',{name:'Do not read',exact:true}).click();
     await pppDialog.getByRole('button',{name:'Confirm do not read',exact:true}).click();
     assert.deepEqual(await edit('source.exclude'),{kind:'source.exclude',source_id:'access-ppp',excluded:true});
@@ -540,7 +543,7 @@ const fs=require('node:fs');
     assert.equal(await page.getByRole('button',{name:'Remove link',exact:true}).count(),0,'no link removal on the canvas');
     await page.keyboard.press('Escape');await stream.waitFor({state:'hidden'});
     // By keyboard: the card settings list the lines as text, each with Remove link.
-    await ppp.click();await page.keyboard.press('Enter');await pppDialog.waitFor();
+    await canvas.getByRole('button',{name:'Configure PPPoE access',exact:true}).click();await pppDialog.waitFor();
     const links=pppDialog.getByRole('group',{name:'Links'});
     await links.getByText('WAN North · 3 subscribers').waitFor();
     await links.getByText('WAN South · 2 subscribers').waitFor();
@@ -631,14 +634,14 @@ const fs=require('node:fs');
     await page.emulateMedia({colorScheme:'dark'});await page.screenshot({path:`${out}/canvas-dark.png`});
     await page.setViewportSize({width:375,height:760});
     assert.ok(await page.evaluate(()=>document.scrollingElement.scrollWidth<=375),'no sideways scroll at 375 px');
-    // The view is not fitted again after the resize: open the card by keyboard.
-    await north.focus();await page.keyboard.press("Enter");await dialog.waitFor();
+    // The view is not fitted again after the resize: open the card by keyboard (card, Tab to its cog, Enter).
+    await north.focus();await page.keyboard.press('Tab');await page.keyboard.press('Enter');await dialog.waitFor();
     const box=await dialog.boundingBox();assert.ok(box.width<=375&&box.x>=0,'the modal fits a phone');
     await page.keyboard.press('Escape');
     await page.setViewportSize({width:768,height:900});
     assert.ok(await page.evaluate(()=>document.scrollingElement.scrollWidth<=768),'no sideways scroll at 768 px');
     await page.emulateMedia({colorScheme:'light'});
-    await page.setViewportSize({width:375,height:760});await north.focus();await page.keyboard.press('Enter');await dialog.waitFor();
+    await page.setViewportSize({width:375,height:760});await north.focus();await page.keyboard.press('Tab');await page.keyboard.press('Enter');await dialog.waitFor();
     await page.screenshot({path:`${out}/node-modal-375.png`});
     assert.deepEqual(errors,[]);
     console.log('topology canvas check passed');

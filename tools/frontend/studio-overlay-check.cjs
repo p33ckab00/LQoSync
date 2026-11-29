@@ -38,12 +38,12 @@ const overlap=(a,b)=>a&&b&&a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b
     await page.keyboard.press('Escape');
     // 3. The LibreQoS step panel has one Close button.
     await page.getByRole('button',{name:/^Setup /}).first().click();
-    await page.getByRole('button',{name:/^LibreQoS, /}).click();
+    await page.locator('.canvas-setup-step').filter({hasText:'LibreQoS'}).click();
     const lqos=page.getByRole('dialog',{name:'LibreQoS'});await lqos.waitFor();
     assert.equal(await lqos.getByRole('button',{name:'Close',exact:true}).count(),1,'one Close button');
     await page.keyboard.press('Escape');await lqos.waitFor({state:'hidden'});
     // 5. The Core editor keeps the Core card in view.
-    await canvas.locator('.sankey-flow-card[data-kind="core"]').first().click();
+    await page.getByRole('button',{name:'Configure Core-01',exact:true}).click();
     await page.waitForTimeout(600);
     await page.screenshot({path:`${out}/overlay-core-editor.png`});
     assert.equal(await page.locator('.canvas-setup-panel').isVisible(),false,'the setup steps do not cover the editor');
