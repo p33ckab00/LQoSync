@@ -108,7 +108,7 @@ impl Default for StudioLimits {
 }
 
 /// `GET /api/v1/routers/{id}/source-config`. A GET starts no router read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RouterSourceConfig {
     pub version: u32,
     pub router_id: String,
@@ -130,13 +130,19 @@ pub struct RouterSourceConfig {
     /// a partial read lists the observed names. Older services and empty lists omit it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dhcp_servers: Vec<String>,
+    /// PPP profile names of the newest snapshot that read the profile table. A hint only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ppp_profiles: Vec<String>,
+    /// The saved PPP speed settings of the router config (Phase 2 gaps 2 and 3).
+    #[serde(default)]
+    pub ppp_speed: crate::routers::PppSpeedSetting,
 }
 
 /// The service cache `source-studio.json`: one `RouterSourceConfig` for each configured router.
 /// The service writes it after each cycle and each collection. A GET reads it without router I/O.
 pub const CACHE: &str = "source-studio.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioCache {
     pub version: u32,
     pub updated: u64,

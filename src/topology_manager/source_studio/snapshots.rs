@@ -344,6 +344,11 @@ impl Studio {
 
     /// DHCP server names of the newest unexpired snapshot that holds the server table.
     fn dhcp_servers(&self, id: &str, now: u64) -> Vec<String> {
+        self.names(id, now, Table::DhcpServers)
+    }
+
+    /// The `name` values of `table` in the newest unexpired snapshot that holds it.
+    fn names(&self, id: &str, now: u64, table: Table) -> Vec<String> {
         let mut names: Vec<String> = self
             .snapshots
             .get(id)
@@ -351,7 +356,7 @@ impl Studio {
             .flatten()
             .rev()
             .filter(|c| c.reference.expires_at > now)
-            .find_map(|c| c.rows(Table::DhcpServers))
+            .find_map(|c| c.rows(table))
             .into_iter()
             .flatten()
             .filter_map(|r| r.get("name").filter(|n| !n.is_empty()).cloned())
@@ -396,6 +401,8 @@ impl Studio {
                 .and_then(|c| c.source_policies.clone())
                 .unwrap_or_default(),
             dhcp_servers: self.dhcp_servers(&id, now),
+            ppp_profiles: self.names(&id, now, Table::PppProfiles),
+            ppp_speed: crate::router_view::ppp_setting(&r.pppoe),
             snapshots: self
                 .snapshots
                 .get(&id)
@@ -436,7 +443,12 @@ impl Studio {
                 .map(|r| {
                     let id = router_id(&r.name);
                     let saved = catalog.and_then(|c| c.routers.iter().find(|x| x.id == id));
-                    self.router_config(r, saved, file_digest, loaded_digest, revision, now)
+                    let mut view =
+                        self.router_config(r, saved, file_digest, loaded_digest, revision, now);
+                    // The effective PPP settings: the router keys, else the global settings. The
+                    // Studio saves the router keys only when a draft needs other values.
+                    view.ppp_speed = effective_ppp(cfg, r);
+                    view
                 })
                 .collect(),
         }
@@ -500,3 +512,20 @@ async fn read<S: RouterSession>(
 #[cfg(test)]
 #[path = "snapshots_tests.rs"]
 mod tests;
+
+/// The PPP speed settings that the router uses: its keys, else the global order and factor.
+pub(crate) fn effective_ppp(cfg: &Config, r: &RouterCfg) -> web_contract::routers::PppSpeedSetting {
+    let (down, up) = r.pppoe.factors(&cfg.bandwidth_defaults, None);
+    web_contract::routers::PppSpeedSetting {
+        speed_sources: Some(
+            r.pppoe
+                .order(&cfg.speed)
+                .iter()
+                .map(|x| x.name().to_string())
+                .collect(),
+        ),
+        download_factor: Some(down),
+        upload_factor: Some(up),
+        ..crate::router_view::ppp_setting(&r.pppoe)
+    }
+}

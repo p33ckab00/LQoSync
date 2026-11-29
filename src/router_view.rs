@@ -138,31 +138,7 @@ fn summary(
                     upload_factor: s.upload_factor,
                 })
                 .collect(),
-            ppp_speed: web_contract::routers::PppSpeedSetting {
-                speed_sources: r
-                    .pppoe
-                    .speed_sources
-                    .as_ref()
-                    .map(|v| v.iter().map(|x| x.name().to_string()).collect()),
-                speed_sources_off: r
-                    .pppoe
-                    .speed_sources_off
-                    .iter()
-                    .map(|x| x.name().to_string())
-                    .collect(),
-                download_factor: r.pppoe.download_factor,
-                upload_factor: r.pppoe.upload_factor,
-                profiles: r
-                    .pppoe
-                    .profiles
-                    .iter()
-                    .map(|x| web_contract::routers::PppProfileSetting {
-                        name: x.name.clone(),
-                        download_factor: x.download_factor,
-                        upload_factor: x.upload_factor,
-                    })
-                    .collect(),
-            },
+            ppp_speed: ppp_setting(&r.pppoe),
             truncated: false,
         }),
         circuits: state.map(|s| {
@@ -376,5 +352,31 @@ mod tests {
         assert_eq!(mode, 0o600);
         let back: RouterInventory = serde_json::from_str(&text).unwrap();
         assert_eq!(back.routers.len(), 2);
+    }
+}
+
+/// The saved PPP speed settings of a router, with config names.
+pub(crate) fn ppp_setting(p: &crate::config::PppoeCfg) -> web_contract::routers::PppSpeedSetting {
+    web_contract::routers::PppSpeedSetting {
+        speed_sources: p
+            .speed_sources
+            .as_ref()
+            .map(|v| v.iter().map(|x| x.name().to_string()).collect()),
+        speed_sources_off: p
+            .speed_sources_off
+            .iter()
+            .map(|x| x.name().to_string())
+            .collect(),
+        download_factor: p.download_factor,
+        upload_factor: p.upload_factor,
+        profiles: p
+            .profiles
+            .iter()
+            .map(|x| web_contract::routers::PppProfileSetting {
+                name: x.name.clone(),
+                download_factor: x.download_factor,
+                upload_factor: x.upload_factor,
+            })
+            .collect(),
     }
 }

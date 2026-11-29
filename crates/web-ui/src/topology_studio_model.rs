@@ -105,6 +105,104 @@ pub(crate) struct StudioDraft {
     pub selected: Option<usize>,
     pub epoch: u64,
 }
+/// The config name of a PPP rate source kind (the same table as the service evaluator).
+fn ppp_source_name(r: &RateSource) -> Option<&'static str> {
+    Some(match r {
+        RateSource::AccountComment { .. } => "secret_comment",
+        RateSource::ActiveComment { .. } => "active_comment",
+        RateSource::ProfileComment { .. } => "profile_comment",
+        RateSource::ProfileRateLimit => "profile_rate_limit",
+        RateSource::ProfileName => "profile_name",
+        RateSource::Settings => "default",
+        _ => return None,
+    })
+}
+
+/// The PPP speed settings of the router that the PPP policies of the draft need (Phase 2
+/// gaps 2 and 3): the order, the switches, and the router factors from the enabled PPP policy
+/// without a filter; the profile factors from the enabled PPP policies filtered on profiles.
+pub(crate) fn ppp_speed(d: &StudioDraft) -> Option<web_contract::routers::PppSpeedSetting> {
+    let ppp = |p: &&PolicyDraft| p.policy.source == SourceKind::Ppp && p.policy.enabled;
+    let factors = |c: &CapacityRule| match c {
+        CapacityRule::FromPlans {
+            down_factor,
+            up_factor,
+            ..
+        } => Some((
+            down_factor.parse::<f64>().ok()?,
+            up_factor.parse::<f64>().ok()?,
+        )),
+        CapacityRule::Fixed { .. } => None,
+    };
+    let base = d
+        .policies
+        .iter()
+        .filter(ppp)
+        .find(|p| matches!(&p.policy.filter, FilterExpr::All { rules } if rules.is_empty()))?;
+    let kind = |r: &RateSource| {
+        serde_json::to_value(r)
+            .ok()
+            .and_then(|v| v["kind"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let rates = base.policy.rates.iter().skip(1);
+    let order: Vec<String> = rates
+        .clone()
+        .filter_map(ppp_source_name)
+        .map(Into::into)
+        .collect();
+    let off: Vec<String> = rates
+        .filter(|r| base.policy.rates_off.contains(&kind(r)))
+        .filter_map(ppp_source_name)
+        .map(Into::into)
+        .collect();
+    let (down, up) = factors(&base.policy.capacity)?;
+    let mut profiles = Vec::new();
+    for p in d.policies.iter().filter(ppp) {
+        let names = match &p.policy.filter {
+            FilterExpr::Match {
+                field: FieldKey::AccountProfile,
+                op: FilterOp::Eq,
+                value: FilterValue::Text { value },
+            } => vec![value.clone()],
+            FilterExpr::Match {
+                field: FieldKey::AccountProfile,
+                op: FilterOp::In,
+                value: FilterValue::Texts { values },
+            } => values.clone(),
+            _ => continue,
+        };
+        let Some((d, u)) = factors(&p.policy.capacity) else {
+            continue;
+        };
+        profiles.extend(
+            names
+                .into_iter()
+                .map(|name| web_contract::routers::PppProfileSetting {
+                    name,
+                    download_factor: d,
+                    upload_factor: u,
+                }),
+        );
+    }
+    Some(web_contract::routers::PppSpeedSetting {
+        speed_sources: Some(order),
+        speed_sources_off: off,
+        download_factor: Some(down),
+        upload_factor: Some(up),
+        profiles,
+    })
+}
+
+/// The PPP speed settings to save in the router config before the policies, or `None` when
+/// the saved config already holds them.
+pub(crate) fn ppp_pending(
+    d: &StudioDraft,
+    c: &RouterSourceConfig,
+) -> Option<web_contract::routers::PppSpeedSetting> {
+    ppp_speed(d).filter(|want| *want != c.ppp_speed)
+}
+
 /// Contract v1 reads with the router credential only; the service refuses other profiles.
 pub const READ_PROFILE: &str = "default";
 pub fn read_profile_supported(id: &str) -> bool {
@@ -898,6 +996,67 @@ mod tests {
             serde_json::from_value(v["capabilities"].clone()).unwrap(),
             serde_json::from_value(v["source_configs"]["lq3-00000000000000a1"].clone()).unwrap(),
         )
+    }
+
+    #[test]
+    fn ppp_speed_follows_the_policy_draft() {
+        let (_, mut config) = fixture();
+        let mut d = StudioDraft::from(config.clone());
+        let at = d
+            .policies
+            .iter()
+            .position(|p| p.policy.source == SourceKind::Ppp && p.policy.enabled)
+            .expect("an enabled PPP policy");
+        let base = &mut d.policies[at].policy;
+        // The base PPP policy has no filter (the service refuses other filters).
+        base.filter = FilterExpr::All { rules: vec![] };
+        base.rates = vec![
+            RateSource::SubscriberOverride,
+            RateSource::ProfileName,
+            RateSource::Settings,
+        ];
+        base.rates_off = vec!["profile_name".into()];
+        base.capacity = CapacityRule::FromPlans {
+            down_factor: "0.6".into(),
+            up_factor: "0.6".into(),
+            minimum_down_bps: "0".into(),
+            minimum_up_bps: "0".into(),
+        };
+        let mut gold = d.policies[at].clone();
+        gold.policy.id = None;
+        gold.policy.filter = FilterExpr::Match {
+            field: FieldKey::AccountProfile,
+            op: FilterOp::Eq,
+            value: FilterValue::Text {
+                value: "Gold".into(),
+            },
+        };
+        gold.policy.capacity = CapacityRule::FromPlans {
+            down_factor: "0.5".into(),
+            up_factor: "0.5".into(),
+            minimum_down_bps: "0".into(),
+            minimum_up_bps: "0".into(),
+        };
+        d.policies.push(gold);
+        let s = ppp_speed(&d).unwrap();
+        assert_eq!(
+            s.speed_sources,
+            Some(vec!["profile_name".to_string(), "default".into()])
+        );
+        assert_eq!(s.speed_sources_off, vec!["profile_name".to_string()]);
+        assert_eq!((s.download_factor, s.upload_factor), (Some(0.6), Some(0.6)));
+        assert_eq!(s.profiles.len(), 1);
+        assert_eq!(
+            (s.profiles[0].name.as_str(), s.profiles[0].download_factor),
+            ("Gold", 0.5)
+        );
+        assert_eq!(ppp_pending(&d, &config), Some(s.clone()));
+        config.ppp_speed = s;
+        assert_eq!(
+            ppp_pending(&d, &config),
+            None,
+            "the config holds the settings"
+        );
     }
 
     #[test]

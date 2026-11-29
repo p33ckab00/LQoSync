@@ -322,3 +322,45 @@ async fn the_config_view_lists_observed_dhcp_server_names() {
         .unwrap();
     assert!(view(&studio).dhcp_servers.is_empty());
 }
+
+#[tokio::test]
+async fn the_config_view_lists_observed_ppp_profiles_and_the_saved_ppp_speed() {
+    let (mut c, fake, mut studio) = (cfg(), Fake::default(), Studio::default());
+    c.routers[0].pppoe.download_factor = Some(0.6);
+    let id = router_id("Core");
+    let view =
+        |c: &Config, s: &Studio| s.router_config(&c.routers[0], None, D, D, None, now_secs());
+    assert!(
+        view(&c, &studio).ppp_profiles.is_empty(),
+        "no read, no names"
+    );
+    fake.answer(
+        "/ppp/profile",
+        Ok(vec![
+            row(&[(".id", "*2"), ("name", "Silver")]),
+            row(&[(".id", "*1"), ("name", "Gold")]),
+        ]),
+    );
+    studio
+        .collect(&fake, &c, D, &id, D, &[SourceKind::Ppp])
+        .await
+        .unwrap();
+    assert_eq!(view(&c, &studio).ppp_profiles, ["Gold", "Silver"]);
+    assert_eq!(view(&c, &studio).ppp_speed.download_factor, Some(0.6));
+}
+
+#[test]
+fn the_effective_ppp_settings_fill_the_global_values() {
+    let c = cfg();
+    let s = super::effective_ppp(&c, &c.routers[0]);
+    let global: Vec<String> = c
+        .speed
+        .pppoe_sources
+        .iter()
+        .map(|x| x.name().to_string())
+        .collect();
+    assert_eq!(s.speed_sources, Some(global));
+    let agg = c.bandwidth_defaults.pppoe_aggregate_factor;
+    assert_eq!((s.download_factor, s.upload_factor), (Some(agg), Some(agg)));
+    assert!(s.profiles.is_empty() && s.speed_sources_off.is_empty());
+}

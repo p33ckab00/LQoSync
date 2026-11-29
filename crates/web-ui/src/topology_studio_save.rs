@@ -239,6 +239,15 @@ impl Save {
             let (Some(d), Some(c)) = (self.draft.get_untracked(), self.caps.get_untracked()) else {
                 return;
             };
+            // The router config holds the PPP speed settings: save them first (Phase 2 gap 2).
+            if let Some(want) = self
+                .config
+                .get_untracked()
+                .and_then(|config| crate::topology_studio_model::ppp_pending(&d, &config))
+            {
+                self.ppp_save(d, want);
+                return;
+            }
             if let Ok(r) = policy_edit(&d, &c, crate::topology_forms::new_key()) {
                 let p = PendingPolicy::new(&d, r);
                 self.memory.update(|m| {
@@ -247,6 +256,52 @@ impl Save {
                 self.policy(p, false);
             }
         }
+    }
+    /// Save the PPP speed settings of the draft in the router config. The policies follow with
+    /// the next Save, when the config holds the settings.
+    fn ppp_save(
+        self,
+        d: crate::topology_studio_model::StudioDraft,
+        want: web_contract::routers::PppSpeedSetting,
+    ) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.start(
+            &d.router_id,
+            "Saving the PPP speed settings in the router configuration…",
+        );
+        let alive = self.alive.get_value();
+        let per_plan = !want.profiles.is_empty();
+        leptos::task::spawn_local(async move {
+            let form = web_contract::routers::RouterEditForm {
+                edit: web_contract::routers::RouterEdit {
+                    expected_digest: d.config_digest.clone(),
+                    ppp_per_plan_node: per_plan.then_some(true),
+                    ppp_speed: Some(want),
+                    ..Default::default()
+                },
+                current_password: None,
+            };
+            let answer = api::profiles(self.session, &d.router_id, &form).await;
+            if !alive.load(Ordering::Relaxed) {
+                return;
+            }
+            self.busy.set(false);
+            match answer {
+                Ok(_) => {
+                    self.message(
+                        &d.router_id,
+                        "PPP speed settings are saved in the router configuration. Save again to save the source policies.",
+                    );
+                    self.refresh(true, false);
+                }
+                Err(e) => self.message(
+                    &d.router_id,
+                    format!("PPP speed settings were not saved: {}", e.message),
+                ),
+            }
+        });
     }
     fn profiles(self, password: Option<String>) {
         if self.busy.get_untracked() {
