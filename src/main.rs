@@ -178,6 +178,7 @@ async fn run(path: &Path, mut cfg: Config, mut digest: String) -> anyhow::Result
         lqosync3::worker_util::Monitor::start_with_health(&cfg, runner.health.clone());
     // WAN probes run in their own task with their own router sessions.
     let wan_monitor = lqosync3::wan_monitor::Handle::new(&cfg);
+    wan_monitor.load_state();
     let _wan_task = lqosync3::wan_monitor::start(
         Arc::new(MikrotikConnector {
             owner_uid: SECRET_OWNER_UID,

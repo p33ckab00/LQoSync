@@ -1089,6 +1089,7 @@ fn wan_of(states: &[WanRow<'_>]) -> WanSnapshot {
                     WanStatus {
                         state: *state,
                         quality,
+                        down_since: None,
                     },
                 )
             })

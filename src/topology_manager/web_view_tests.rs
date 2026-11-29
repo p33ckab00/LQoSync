@@ -849,6 +849,7 @@ fn view_shows_wan_health_and_modes() {
             state: WanState::WaitingForRebalance,
             quality_percent: Some(87),
             error: None,
+            down_since: None,
         },
     )]);
     let mut i = input(Some(&d), None, None);

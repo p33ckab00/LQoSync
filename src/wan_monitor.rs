@@ -56,7 +56,12 @@ pub struct WanView {
     pub quality_percent: Option<u64>,
     /// The last probe error, for the operator (for example a missing `test` policy).
     pub error: Option<String>,
+    /// Unix seconds when the WAN became not available.
+    pub down_since: Option<u64>,
 }
+
+/// The saved state of the WANs that are not available, so that a restart does not use them.
+pub const STATE_FILE: &str = "wan-state.json";
 
 struct Shared {
     cfg: Config,
@@ -71,6 +76,8 @@ struct Shared {
     counters: HashMap<String, (u64, u64, u64, String)>,
     rates: std::collections::BTreeMap<String, WanRate>,
     rates_warned: bool,
+    /// Saved states for WANs that `set_wans` has not added yet.
+    restored: HashMap<String, crate::topology_manager::wan_health::SavedWan>,
 }
 
 /// The WAN interface rates for the web gateway, written after each probe.
@@ -176,7 +183,46 @@ impl Handle {
             counters: HashMap::new(),
             rates: std::collections::BTreeMap::new(),
             rates_warned: false,
+            restored: HashMap::new(),
         })))
+    }
+
+    /// Load the saved WAN states. A missing or damaged file gives none.
+    pub fn load_state(&self) {
+        self.with(|s| {
+            let path = Path::new(&s.cfg.runtime.state_dir).join(STATE_FILE);
+            let saved: HashMap<String, crate::topology_manager::wan_health::SavedWan> =
+                std::fs::read(path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+            for (id, state) in saved {
+                match s.health.get_mut(&id) {
+                    Some(h) => h.restore(state),
+                    None => {
+                        s.restored.insert(id, state);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Save the states of the WANs that are not available.
+    pub fn save_state(&self) {
+        self.with(|s| {
+            let saved: std::collections::BTreeMap<_, _> = s
+                .health
+                .iter()
+                .filter_map(|(id, h)| Some((id.clone(), h.saved()?)))
+                .collect();
+            let path = Path::new(&s.cfg.runtime.state_dir).join(STATE_FILE);
+            if let Err(e) = serde_json::to_vec(&saved)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| crate::files::write_private(&path, &b))
+            {
+                eprintln!("WAN state: {e:#}");
+            }
+        });
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Shared) -> T) -> T {
@@ -196,10 +242,15 @@ impl Handle {
             s.rates
                 .retain(|id, _| wans.iter().any(|w| &w.node_id == id));
             for wan in &wans {
-                s.health
-                    .entry(wan.node_id.clone())
-                    .or_insert_with(|| WanHealth::new(&s.cfg.wan_monitor, auto_failback))
-                    .set_auto_failback(auto_failback);
+                let restored = s.restored.remove(&wan.node_id);
+                let h = s.health.entry(wan.node_id.clone()).or_insert_with(|| {
+                    let mut h = WanHealth::new(&s.cfg.wan_monitor, auto_failback);
+                    if let Some(saved) = restored {
+                        h.restore(saved);
+                    }
+                    h
+                });
+                h.set_auto_failback(auto_failback);
             }
             s.wans = wans;
         });
@@ -301,6 +352,7 @@ impl Handle {
                             .quality
                             .map(|q| q.numerator * 100 / q.denominator.max(1)),
                         error: s.errors.get(&id).cloned(),
+                        down_since: status.down_since,
                     };
                     (id, view)
                 })
@@ -326,7 +378,7 @@ impl Handle {
 
     /// A saved Rebalance: each WAN that waits for it is available again.
     pub fn release_waiting(&self) {
-        self.with(|s| s.health.values_mut().for_each(WanHealth::release));
+        self.with(|s| s.health.values_mut().for_each(WanHealth::release_manual));
     }
 }
 
@@ -389,6 +441,7 @@ where
             }
         }
         handle.write_rates();
+        handle.save_state();
     }
 
     async fn read_legacy(
@@ -799,6 +852,30 @@ mod tests {
 
     fn rates(dir: &std::path::Path) -> WanRates {
         serde_json::from_slice(&std::fs::read(dir.join(RATES_CACHE)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_state_file_survives_a_new_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = Handle::new(&cfg_in(dir.path()));
+        handle.set_wans(wans(), true);
+        for t in (0..140).step_by(10) {
+            handle.observe("wan1", t, Sample::InterfaceDown, None);
+        }
+        handle.save_state();
+        let next = Handle::new(&cfg_in(dir.path()));
+        next.load_state();
+        next.set_wans(wans(), true);
+        let st = next.snapshot(150).0["wan1"];
+        assert_eq!(
+            (st.state, st.down_since),
+            (
+                crate::topology_manager::wan_health::WanState::Unavailable,
+                Some(130)
+            )
+        );
+        assert_eq!(next.view(150)["wan1"].down_since, Some(130));
+        assert_eq!(next.snapshot(150).0["wan2"].state, Default::default());
     }
 
     #[tokio::test]

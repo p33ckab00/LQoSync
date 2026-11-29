@@ -23,6 +23,15 @@ pub struct WanStatus {
     pub state: WanState,
     /// 0 to 1. `None` when the data is stale: quality mode uses capacity.
     pub quality: Option<Fraction>,
+    /// Unix seconds when the WAN became not available. `None` while it is available.
+    pub down_since: Option<u64>,
+}
+
+/// The saved state of a WAN that is not available, so that a restart does not use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedWan {
+    pub down_since: u64,
+    pub waiting: bool,
 }
 
 impl WanStatus {
@@ -70,6 +79,9 @@ pub struct WanHealth {
     unavailable: bool,
     good_since: Option<u64>,
     waiting: bool,
+    down_since: Option<u64>,
+    /// Restored from the state file and no sample since: stay not available.
+    restored: bool,
 }
 
 const NORMAL_SECS: u64 = 600;
@@ -96,7 +108,29 @@ impl WanHealth {
             unavailable: false,
             good_since: None,
             waiting: false,
+            down_since: None,
+            restored: false,
         }
+    }
+
+    /// The state to save: only a WAN that is not available has one.
+    pub fn saved(&self) -> Option<SavedWan> {
+        self.down_since
+            .filter(|_| self.unavailable)
+            .map(|down_since| SavedWan {
+                down_since,
+                waiting: self.waiting,
+            })
+    }
+
+    /// Use a saved state after a restart. The WAN stays not available until the probes say it
+    /// is up for the failback time.
+    pub fn restore(&mut self, s: SavedWan) {
+        self.unavailable = true;
+        self.waiting = s.waiting;
+        self.down_since = Some(s.down_since);
+        self.good_since = None;
+        self.restored = true;
     }
 
     pub fn set_auto_failback(&mut self, on: bool) {
@@ -147,6 +181,7 @@ impl WanHealth {
         if sample == Sample::ProbeError {
             return;
         }
+        self.restored = false;
         self.samples.push_back((now, sample));
         while self
             .samples
@@ -159,8 +194,9 @@ impl WanHealth {
             self.good_since = None;
             self.waiting = false;
             let since = *self.bad_since.get_or_insert(now);
-            if now - since > self.move_after {
+            if now - since > self.move_after && !self.unavailable {
                 self.unavailable = true;
+                self.down_since = Some(now);
             }
             return;
         }
@@ -169,7 +205,7 @@ impl WanHealth {
             let since = *self.good_since.get_or_insert(now);
             if now - since >= self.failback {
                 if self.auto_failback {
-                    self.release();
+                    self.free();
                 } else {
                     self.waiting = true;
                 }
@@ -186,12 +222,19 @@ impl WanHealth {
         }
     }
 
-    /// A Rebalance, or automatic failback: the WAN is available again.
-    pub fn release(&mut self) {
-        if self.waiting || (self.unavailable && self.auto_failback) {
-            self.unavailable = false;
-            self.waiting = false;
-            self.good_since = None;
+    /// The WAN is available again.
+    fn free(&mut self) {
+        self.unavailable = false;
+        self.waiting = false;
+        self.good_since = None;
+        self.down_since = None;
+    }
+
+    /// A Rebalance: only a WAN that waits for it is available again. A WAN that is still down
+    /// stays down.
+    pub fn release_manual(&mut self) {
+        if self.waiting {
+            self.free();
         }
     }
 
@@ -201,6 +244,17 @@ impl WanHealth {
             .back()
             .is_some_and(|(t, _)| *t + 3 * self.interval > now);
         if !fresh {
+            if self.restored {
+                return WanStatus {
+                    state: if self.waiting {
+                        WanState::WaitingForRebalance
+                    } else {
+                        WanState::Unavailable
+                    },
+                    quality: None,
+                    down_since: self.down_since,
+                };
+            }
             return WanStatus::default();
         }
         let state = if self.unavailable {
@@ -219,6 +273,7 @@ impl WanHealth {
         WanStatus {
             state,
             quality: Some(self.quality()),
+            down_since: self.down_since.filter(|_| self.unavailable),
         }
     }
 
@@ -371,7 +426,7 @@ mod tests {
         let mut h = unavailable(false);
         feed(&mut h, 740, 1400, OK);
         assert_eq!(h.status(1390).state, WanState::WaitingForRebalance);
-        h.release();
+        h.release_manual();
         assert_eq!(h.status(1390).state, WanState::Up);
     }
 
@@ -393,5 +448,75 @@ mod tests {
         // 1 lost of 6 in the window and twice the normal latency: 833/1000 x 500/1000.
         let q = h.status(690).quality.unwrap();
         assert_eq!((q.numerator, q.denominator), (416, 1000));
+    }
+
+    #[test]
+    fn down_since_is_the_time_the_wan_became_unavailable() {
+        let mut h = health(true);
+        feed(&mut h, 0, 140, Sample::InterfaceDown);
+        let st = h.status(140);
+        assert_eq!(
+            (st.state, st.down_since),
+            (WanState::Unavailable, Some(130))
+        );
+        feed(&mut h, 140, 200, OK);
+        let st = h.status(200);
+        assert_eq!((st.state, st.down_since), (WanState::Recovering, Some(130)));
+        feed(&mut h, 200, 760, OK);
+        let st = h.status(760);
+        assert_eq!((st.state, st.down_since), (WanState::Up, None));
+    }
+
+    #[test]
+    fn a_manual_release_keeps_a_wan_that_is_still_down() {
+        let mut h = health(true);
+        feed(&mut h, 0, 140, Sample::InterfaceDown);
+        h.release_manual();
+        assert_eq!(h.status(140).state, WanState::Unavailable);
+    }
+
+    #[test]
+    fn a_manual_release_frees_a_waiting_wan() {
+        let mut h = health(false);
+        feed(&mut h, 0, 140, Sample::InterfaceDown);
+        feed(&mut h, 140, 760, OK);
+        assert_eq!(h.status(760).state, WanState::WaitingForRebalance);
+        h.release_manual();
+        assert_eq!(h.status(760).state, WanState::Up);
+    }
+
+    #[test]
+    fn a_restored_down_wan_stays_unavailable_before_the_first_sample() {
+        let mut h = health(true);
+        h.restore(SavedWan {
+            down_since: 5,
+            waiting: false,
+        });
+        let st = h.status(10);
+        assert_eq!(
+            (st.state, st.down_since, st.quality),
+            (WanState::Unavailable, Some(5), None)
+        );
+        assert_eq!(
+            h.saved(),
+            Some(SavedWan {
+                down_since: 5,
+                waiting: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_restored_down_wan_needs_the_hold_time() {
+        let mut h = health(true);
+        h.restore(SavedWan {
+            down_since: 5,
+            waiting: false,
+        });
+        feed(&mut h, 10, 400, OK);
+        assert_eq!(h.status(400).state, WanState::Recovering);
+        feed(&mut h, 400, 620, OK);
+        assert_eq!(h.status(620).state, WanState::Up);
+        assert_eq!(h.saved(), None);
     }
 }

@@ -151,6 +151,7 @@ mod tests {
             WanStatus {
                 state: WanState::Unavailable,
                 quality: None,
+                down_since: None,
             },
         )]));
         assert!(lists(down).values().all(|e| e.list == "via-wan2"));
