@@ -112,6 +112,10 @@ The card body is not a button. This prevents nested controls, because `PortTile`
 5. The `Esc` key closes the view. The focus then goes back to the "Open dashboard" button of the card.
 6. The browser Back button closes the view.
 
+The view also shows the logs of the LibreQoS units only: `lqosd.service` and `lqos_scheduler.service`.
+The logs of the LQoSync units (`lqosync3.service`, `lqosync3-web.service`, `lqosync3-web-broker.service`) are not part of the LibreQoS view.
+The `UNITS` list in `crates/web-contract/src/journal.rs` contains all five units.
+
 ### 7.6 SVG definitions
 
 `NicPorts` puts the `nic_art.svg` `<defs>` into the page each time it renders.
@@ -124,6 +128,17 @@ Do not change the art in `nic_art.svg`.
 In this step, the Dashboard page does not change.
 The Dashboard and the canvas use the same components. Thus, they always look the same.
 The owner decides later if the Dashboard page keeps these parts.
+
+### 7.8 Phone layout
+
+The NOC uses the phone mostly to monitor. Settings changes on the phone are rare (owner, 2026-11-29).
+
+1. On a phone, the canvas shows only the LibreQoS card.
+2. The card shows the full NIC port SVG. Do not fold the faceplate into one "x / y UP" line.
+3. A tap on the card opens the full-screen view. The view shows all the information of the LibreQoS card.
+4. The phone layout has no subscriber search.
+
+The current CSS already supports the faceplate on a phone. At `max-width: 480px`, `.nic-faceplate` wraps the ports into more rows (`style.css:326`). The art does not become smaller.
 
 ## 8. Preparation for more than one LibreQoS server
 
@@ -151,6 +166,8 @@ A second server needs more work later:
 7. The page has no duplicate SVG `<defs>` IDs.
 8. The Sankey layout tests pass with the new LibreQoS column width.
 9. A browser check at desktop width and at a narrow width shows a readable canvas.
+10. At 390 px width, the canvas shows only the LibreQoS card, with the full NIC port SVG. A tap opens the full-screen view.
+11. The full-screen view shows the logs of `lqosd.service` and `lqos_scheduler.service` only.
 
 ## 10. Calls made by Claude (owner can change them)
 
