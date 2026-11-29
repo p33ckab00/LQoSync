@@ -738,3 +738,56 @@ fn an_explicit_parent_guarantee_must_cover_child_guarantees() {
             AggregateConflictReason::MinimumBelowDescendants { .. }
         )));
 }
+
+/// UX Phase 5: `group1` below `wan1` only, both WANs at 310 Mbps, 40 Mbps minimums.
+fn tight() -> RegistryDocument {
+    let mut r = registry();
+    let c = r.catalog.as_mut().unwrap();
+    c.nodes.retain(|n| n.id != "group2");
+    c.nodes[1].capacity = fixed(rate(310_000_000, 100_000_000));
+    c.profiles[0].speed.down_min = RuleValue::Override(RateRule::FixedBps(40_000_000));
+    r
+}
+
+#[test]
+fn the_same_minimums_without_a_failover_are_a_conflict() {
+    let result = run(&tight(), 10);
+    assert!(result.candidate.is_none());
+}
+
+#[test]
+fn failover_scales_minimums_to_fit_the_up_wan() {
+    use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+    let r = tight();
+    let scopes = r.catalog.as_ref().unwrap().required_scopes().unwrap();
+    let snapshot = ObservationGate::default()
+        .accept(
+            1,
+            &scopes,
+            vec![SourceRead::Complete {
+                scope: scopes[0].clone(),
+                accounts: (0..10).map(observed).collect(),
+            }],
+        )
+        .unwrap();
+    let mut c = reconcile(&r, snapshot).unwrap();
+    c.wan = WanSnapshot(HashMap::from([(
+        "wan1".to_string(),
+        WanStatus {
+            state: WanState::Unavailable,
+            quality: None,
+            down_since: Some(1),
+        },
+    )]));
+    let result = evaluate(resolve(c).unwrap()).unwrap();
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.candidate.is_some());
+    let wan2 = node(&result, "wan2");
+    assert!(wan2.minimum_commitment.down <= wan2.rates.ceiling.down);
+    let copy = node(
+        &result,
+        &crate::topology_manager::failover::temp_id("group1", "wan2"),
+    );
+    assert!(copy.minimum_commitment.down <= copy.rates.ceiling.down);
+    assert_eq!(copy.active_circuits, 10);
+}

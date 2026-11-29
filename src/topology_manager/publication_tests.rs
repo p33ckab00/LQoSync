@@ -892,3 +892,67 @@ async fn an_excluded_source_is_not_read_and_not_added_again() {
     let pair = prepare(observed).unwrap();
     assert!(pair.rows().is_empty());
 }
+
+/// UX Phase 5: `group1` below `wan1` only; `down`: `wan1` is not available.
+fn one_link(count: u32, down: bool) -> AuthorizedReconciliation {
+    use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+    let mut i = input(count);
+    let c = i.reconciliation.registry.catalog.as_mut().unwrap();
+    c.nodes.retain(|n| n.id != "group2");
+    c.sources[2].targets = vec!["group1".into()];
+    if down {
+        i.reconciliation.wan = WanSnapshot(HashMap::from([(
+            "wan1".to_string(),
+            WanStatus {
+                state: WanState::Unavailable,
+                quality: None,
+                down_since: Some(1),
+            },
+        )]));
+    }
+    i
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_temporary_branch_is_exported_below_the_up_wan() {
+    let pair = prepare(one_link(3, true)).unwrap();
+    let net = pair.network().as_object().unwrap();
+    let wan2 = net.iter().find(|(k, _)| k.contains("wan2")).unwrap().1;
+    let kids = wan2["children"].as_object().unwrap();
+    let (label, _) = kids.iter().find(|(k, _)| k.contains(" via ")).unwrap();
+    assert!(
+        label.starts_with("Shared label") && label.contains("wan2"),
+        "{label}"
+    );
+    assert_eq!(pair.rows().len(), 3);
+    for row in pair.rows() {
+        assert_eq!(&row.parent_node, label);
+    }
+    let catalog = pair.catalog().unwrap();
+    assert!(
+        catalog
+            .nodes
+            .iter()
+            .any(|n| super::super::failover::is_temp(&n.id))
+    );
+    assert!(
+        pair.candidate()
+            .catalog
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|n| !super::super::failover::is_temp(&n.id))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_temporary_node_after_the_failback() {
+    let pair = prepare(one_link(3, false)).unwrap();
+    assert!(!pair.network_text().contains(" via "));
+    assert!(
+        !pair
+            .network_text()
+            .contains(super::super::failover::TEMP_MARK)
+    );
+}

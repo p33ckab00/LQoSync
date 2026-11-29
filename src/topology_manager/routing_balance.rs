@@ -535,6 +535,25 @@ mod tests {
     }
 
     #[test]
+    fn a_temporary_copy_links_to_the_wan_above_it() {
+        use crate::topology_manager::failover::{evaluation_catalog, temp_id};
+        use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+        let mut c = crate::topology_manager::catalog::tests::catalog();
+        c.nodes.retain(|n| n.id != "group2");
+        let down = WanSnapshot(std::collections::HashMap::from([(
+            "wan1".to_string(),
+            WanStatus {
+                state: WanState::Unavailable,
+                quality: None,
+                down_since: None,
+            },
+        )]));
+        let eval = evaluation_catalog(&c, &down, None).catalog;
+        let d = demands(&[("s0".into(), temp_id("group1", "wan2"), 50.0)], &eval);
+        assert_eq!(d[0].linked, vec!["wan2".to_string()]);
+    }
+
+    #[test]
     fn pins_list_only_pinned_subscribers() {
         use crate::topology_manager::model::{SubscriberPolicy, SubscriberRecord};
         let record = |id: &str, pin: Option<&str>| SubscriberRecord {

@@ -90,12 +90,9 @@ pub(super) fn build(
     resolved: &[Placement],
     active_subscribers: &[ActiveSubscriber],
     candidate: &RegistryDocument,
+    catalog: &super::catalog::TopologyCatalog,
     labels: &[String],
 ) -> anyhow::Result<PreviewView> {
-    let catalog = candidate
-        .catalog
-        .as_ref()
-        .context("preview requires a catalog")?;
     let definitions: HashMap<_, _> = catalog.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let source_names: HashMap<_, _> = catalog
         .sources

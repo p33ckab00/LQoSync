@@ -17,6 +17,8 @@ pub struct NodeExportAdjustment {
 }
 pub struct PreparedPair {
     pub(super) candidate: RegistryDocument,
+    /// The catalog of the placements, with the temporary branches of a WAN failover.
+    catalog: super::catalog::TopologyCatalog,
     pub(super) device_identities: HashMap<String, super::model::IdentityRef>,
     generation: u64,
     pub(super) compiler: Option<super::compiler::CompilerBinding>,
@@ -150,9 +152,10 @@ impl PreparedPair {
     pub(crate) fn device_identities(&self) -> &HashMap<String, super::model::IdentityRef> {
         &self.device_identities
     }
-    /// The catalog of the candidate policy.
+    /// The catalog of the placements: the candidate catalog with the temporary branches of a
+    /// WAN failover (UX Phase 5).
     pub(crate) fn catalog(&self) -> Option<&super::catalog::TopologyCatalog> {
-        self.candidate.catalog.as_ref()
+        self.candidate.catalog.as_ref().map(|_| &self.catalog)
     }
     /// The candidate registry: the saved policy plus current records and placements.
     pub(crate) fn candidate(&self) -> &RegistryDocument {
@@ -232,10 +235,12 @@ pub fn prepare_with_static(
     let candidate = evaluation
         .candidate
         .context("publication requires a valid candidate")?;
-    let catalog = candidate
-        .catalog
-        .as_ref()
-        .context("publication requires a catalog")?;
+    ensure!(
+        candidate.catalog.is_some(),
+        "publication requires a catalog"
+    );
+    let evaluation_catalog = std::mem::take(&mut evaluation.catalog);
+    let catalog = &evaluation_catalog;
     let aliases = super::ownership::AliasIndex::new(&candidate)?;
     let definitions: HashMap<_, _> = catalog.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     // A tree-excluded router node is not exported. Its children take its nearest exported ancestor.
@@ -268,10 +273,26 @@ pub fn prepare_with_static(
         let definition = definitions
             .get(node.node_id.as_str())
             .context("export node definition missing")?;
-        let label = aliases.nodes.get(node.node_id.as_str()).map_or_else(
-            || format!("{} [{}]", definition.name, definition.id),
-            |a| a.name.clone(),
-        );
+        let label = if super::failover::is_temp(&definition.id) {
+            // A temporary copy: the label of its original and the WAN that it is below now.
+            let origin = super::failover::origin_of(&definition.id);
+            let wan = definition
+                .id
+                .rsplit(super::failover::TEMP_MARK)
+                .next()
+                .unwrap_or("");
+            let wan = definitions.get(wan).map_or(wan, |d| d.name.as_str());
+            let base = aliases.nodes.get(origin).map_or_else(
+                || format!("{} [{}]", definition.name, origin),
+                |a| a.name.clone(),
+            );
+            format!("{base} via {wan}")
+        } else {
+            aliases.nodes.get(node.node_id.as_str()).map_or_else(
+                || format!("{} [{}]", definition.name, definition.id),
+                |a| a.name.clone(),
+            )
+        };
         ensure!(
             labels.insert(label.clone()),
             "export node labels are ambiguous"
@@ -521,6 +542,7 @@ pub fn prepare_with_static(
         &evaluation.placements,
         &evaluation.active,
         &candidate,
+        catalog,
         &keys,
     )?;
     Ok(PreparedPair {
@@ -531,6 +553,7 @@ pub fn prepare_with_static(
         static_source: None,
         device_identities,
         candidate,
+        catalog: evaluation_catalog,
         generation: evaluation.generation,
         expires: input.expires,
         rows,

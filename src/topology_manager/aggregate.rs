@@ -71,6 +71,8 @@ pub struct AggregateResolution {
     pub conflicts: Vec<AggregateConflict>,
     /// Export validation and native verification remain required after this stage.
     pub candidate: Option<RegistryDocument>,
+    /// The catalog of the placements, with the temporary branches of a WAN failover.
+    pub catalog: super::catalog::TopologyCatalog,
 }
 
 const ZERO: RateBps = RateBps { down: 0, up: 0 };
@@ -137,7 +139,7 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         placements,
         conflicts,
         candidate,
-        catalog: _,
+        catalog: evaluation_catalog,
     } = input;
     if !conflicts.is_empty() {
         anyhow::bail!(super::conflicts::PreparationConflicts(
@@ -153,10 +155,11 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
     }
     let candidate = candidate.context("aggregate evaluation requires a placement candidate")?;
     let registry_index = candidate.index()?;
-    let catalog = candidate
-        .catalog
-        .as_ref()
-        .context("aggregate evaluation requires a catalog")?;
+    ensure!(
+        candidate.catalog.is_some(),
+        "aggregate evaluation requires a catalog"
+    );
+    let catalog = &evaluation_catalog;
     let mut layout = catalog.layout()?;
     let node_index: HashMap<_, _> = layout
         .iter()
@@ -177,6 +180,8 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         "aggregate input requires current account and endpoint evidence"
     );
     let mut placed_ids = HashSet::with_capacity(placements.len());
+    // The targets of the subscribers that a WAN failover moved.
+    let mut moved_targets = Vec::new();
     for placement in &placements {
         ensure!(
             placed_ids.insert(placement.subscriber_id.as_str()),
@@ -190,9 +195,14 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
             .by_id
             .get(placement.subscriber_id.as_str())
             .context("aggregate circuit is absent from the registry")?;
+        // A temporary copy is never saved: the assignment is the home (UX Phase 5).
+        let saved = if placement.temporary {
+            placement.home.as_deref()
+        } else {
+            placement.home.as_deref().or(placement.target_id.as_deref())
+        };
         ensure!(
-            candidate.subscribers[*record].policy.assignment.as_deref()
-                == placement.home.as_deref().or(placement.target_id.as_deref()),
+            candidate.subscribers[*record].policy.assignment.as_deref() == saved,
             "aggregate placement differs from candidate assignment"
         );
         placement.base.validate()?;
@@ -210,6 +220,9 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         let &target = node_index
             .get(target_id)
             .context("aggregate target is absent from the catalog")?;
+        if placement.temporary || placement.home.is_some() {
+            moved_targets.push(target);
+        }
         direct[target] = direct[target]
             .add(Demand {
                 circuits: 1,
@@ -258,6 +271,21 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         order.len() == layout.len(),
         "aggregate graph traversal is incomplete"
     );
+    // UX Phase 5: below a WAN that receives failover subscribers, the minimums are scaled to fit
+    // (the owner accepts all subscribers on one WAN; LibreQoS keeps each one at its cap).
+    let mut wan_root: Vec<Option<usize>> = vec![None; layout.len()];
+    for &i in &order {
+        wan_root[i] = if layout[i].kind == super::layout::NodeKind::Wan {
+            Some(i)
+        } else {
+            parents[i].and_then(|p| wan_root[p])
+        };
+    }
+    let receiving: HashSet<usize> = moved_targets.iter().filter_map(|&t| wan_root[t]).collect();
+    let relaxed: Vec<bool> = wan_root
+        .iter()
+        .map(|r| r.is_some_and(|r| receiving.contains(&r)))
+        .collect();
     let mut totals = direct.clone();
     for &i in order.iter().rev() {
         if let Some(parent) = parents[i] {
@@ -389,8 +417,9 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
             continue;
         };
         let declared = catalog.nodes[i].minimum;
-        if declared.down.is_some_and(|n| n < required[i].down)
-            || declared.up.is_some_and(|n| n < required[i].up)
+        if !relaxed[i]
+            && (declared.down.is_some_and(|n| n < required[i].down)
+                || declared.up.is_some_and(|n| n < required[i].up))
         {
             conflicts.push(AggregateConflict {
                 node_id: layout[i].id.clone(),
@@ -405,6 +434,12 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
             up: declared.up.unwrap_or(0).max(required[i].up),
         };
         let ceiling = nodes[output].rates.ceiling;
+        if relaxed[i] {
+            required[i] = RateBps {
+                down: required[i].down.min(ceiling.down),
+                up: required[i].up.min(ceiling.up),
+            };
+        }
         if Directions::over(required[i], ceiling).any() {
             conflicts.push(AggregateConflict {
                 node_id: layout[i].id.clone(),
@@ -442,6 +477,7 @@ pub fn evaluate(input: PlacementResolution) -> anyhow::Result<AggregateResolutio
         warnings,
         conflicts,
         candidate,
+        catalog: evaluation_catalog,
     })
 }
 
