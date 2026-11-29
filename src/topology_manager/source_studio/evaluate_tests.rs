@@ -894,3 +894,54 @@ fn a_plan_binding_stays_a_blocker() {
     let (_, issues) = translate(&c, &c.routers[0], &[base]);
     assert!(!issues.is_empty());
 }
+
+// Final review fixes (Phase 2 gaps 2 and 3).
+
+#[test]
+fn a_profile_name_with_spaces_is_a_blocker() {
+    let c = cfg("");
+    let (_, issues) = translate(
+        &c,
+        &c.routers[0],
+        &[ppp(), profile_policy("p", &[" Gold"], "0.5")],
+    );
+    assert!(!issues.is_empty());
+}
+
+#[test]
+fn ppp_factors_above_the_limit_are_a_blocker() {
+    let c = cfg("");
+    let (_, issues) = translate(
+        &c,
+        &c.routers[0],
+        &[ppp(), profile_policy("p", &["Gold"], "1000000")],
+    );
+    assert!(!issues.is_empty(), "profile factor");
+    let mut base = ppp();
+    base.capacity = CapacityRule::FromPlans {
+        down_factor: "1000000".into(),
+        up_factor: "1".into(),
+        minimum_down_bps: "0".into(),
+        minimum_up_bps: "0".into(),
+    };
+    let (_, issues) = translate(&c, &c.routers[0], &[base]);
+    assert!(!issues.is_empty(), "base factor");
+}
+
+#[test]
+fn rates_off_on_a_dhcp_policy_is_a_blocker() {
+    let c = cfg("");
+    let mut p = dhcp("d", 20, &["LAN"]);
+    p.rates_off = vec!["server_comment".into()];
+    let (_, issues) = translate(&c, &c.routers[0], &[p]);
+    assert!(!issues.is_empty());
+}
+
+#[test]
+fn the_default_source_cannot_be_off() {
+    let c = cfg("");
+    let mut base = ppp();
+    base.rates_off = vec!["settings".into()];
+    let (_, issues) = translate(&c, &c.routers[0], &[base]);
+    assert!(!issues.is_empty());
+}

@@ -774,6 +774,15 @@ pub fn edit(
         {
             return Err(invalid("PPP speed settings: check the numbers."));
         }
+        // A profile name must match the router exactly: no trim, which would hide a mismatch.
+        if p.profiles
+            .iter()
+            .any(|x| x.name.trim().is_empty() || x.name.trim() != x.name)
+        {
+            return Err(invalid(
+                "Use a PPP profile name without spaces at its start or end.",
+            ));
+        }
         if p.profiles.len() > MAX_SERVERS {
             return Err(invalid(format!(
                 "Use at most {MAX_SERVERS} PPP profile settings."
@@ -818,7 +827,7 @@ pub fn edit(
         draft.reset(&at("profiles")).map_err(fail)?;
         for x in &p.profiles {
             draft
-                .add_ppp_profile(i, x.name.trim(), x.download_factor, x.upload_factor)
+                .add_ppp_profile(i, &x.name, x.download_factor, x.upload_factor)
                 .map_err(|err| invalid(format!("{err:#}")))?;
         }
         changes.push("ppp_speed".into());
@@ -1620,6 +1629,7 @@ mod tests {
                 None,
                 vec![("Gold", 1.0, 1.0), ("Gold", 1.0, 1.0)],
             ),
+            ppp(None, vec![], None, vec![(" Gold", 1.0, 1.0)]),
         ] {
             let err = edit(
                 &e.config,

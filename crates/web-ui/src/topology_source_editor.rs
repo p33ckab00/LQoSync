@@ -346,9 +346,12 @@ pub(crate) fn GroupRules(
             let last=i+1>=len;
             view!{<li class="studio-rate" class:off=off>
               <span>{label}</span>
-              {(i>0).then(||view!{
+              // The default rate is the PPP fallback: it has no switch.
+              {(i>0&&*r!=RateSource::Settings).then(||view!{
                 <button type="button" role="switch" class="studio-switch" aria-checked=(!off).to_string() aria-label=format!("Read {label}")
                   on:click=move|_|ppp_edit(&|d|toggle_rate(d,i))>{if off{"Off"}else{"On"}}</button>
+              })}
+              {(i>0).then(||view!{
                 <button type="button" class="canvas-tool" aria-label=format!("Move {label} up") title="Move up" disabled=i<=1
                   on:click=move|_|ppp_edit(&|d|move_ppp_rate(d,i,-1))>{glyph("M6 14l6-6 6 6")}</button>
                 <button type="button" class="canvas-tool" aria-label=format!("Move {label} down") title="Move down" disabled=last

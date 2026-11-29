@@ -699,6 +699,22 @@ mod operations {
     }
 
     #[tokio::test]
+    async fn a_config_reload_republishes_the_studio_cache() {
+        let e = env();
+        let mut r = runner(&e, setup(&e, None));
+        r.lock().unwrap();
+        let mut cfg = r.cfg.clone();
+        cfg.routers[0].pppoe.download_factor = Some(0.9);
+        r.set_config(cfg);
+        r.republish_studio(1_000);
+        let cache: web_contract::source_studio::StudioCache = serde_json::from_slice(
+            &std::fs::read(e.state.join(web_contract::source_studio::CACHE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cache.routers[0].ppp_speed.download_factor, Some(0.9));
+    }
+
+    #[tokio::test]
     async fn sources_set_waits_for_the_ppp_config() {
         let e = env();
         let mut r = runner(&e, setup(&e, None));

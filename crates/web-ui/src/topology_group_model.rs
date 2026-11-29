@@ -100,6 +100,14 @@ pub(crate) fn split_for_profile(
     if base.policy.source != SourceKind::Ppp {
         return Err("Only a PPP policy can have rules for one profile.");
     }
+    if !matches!(
+        base.policy.group,
+        GroupRule::ByField {
+            field: FieldKey::AccountProfile
+        }
+    ) {
+        return Err("Group the PPP policy by profile first.");
+    }
     let own = FilterExpr::Match {
         field: FieldKey::AccountProfile,
         op: FilterOp::Eq,
@@ -143,15 +151,25 @@ pub(crate) fn kind_of(r: &RateSource) -> String {
         .unwrap_or_default()
 }
 
-/// Apply one PPP order edit to every PPP policy of the router: a profile policy uses the order
-/// of the base policy (the service refuses a difference).
+/// Apply one PPP order edit to the selected policy, then copy its order and switches to every
+/// PPP policy of the router: a profile policy uses the order of the base policy (the service
+/// refuses a difference), also when the policies differed before.
 fn every_ppp(d: &mut StudioDraft, edit: impl Fn(&mut SourcePolicyDraft)) {
+    let Some(i) = d.selected.filter(|&i| i < d.policies.len()) else {
+        return;
+    };
+    edit(&mut d.policies[i].policy);
+    let (rates, off) = (
+        d.policies[i].policy.rates.clone(),
+        d.policies[i].policy.rates_off.clone(),
+    );
     for p in d
         .policies
         .iter_mut()
         .filter(|p| p.policy.source == SourceKind::Ppp)
     {
-        edit(&mut p.policy);
+        p.policy.rates = rates.clone();
+        p.policy.rates_off = off.clone();
     }
     d.epoch = d.epoch.wrapping_add(1);
 }
@@ -169,6 +187,9 @@ pub(crate) fn toggle_rate(d: &mut StudioDraft, index: usize) -> Result<(), &'sta
         .ok_or("This rate source does not exist.")?;
     if *r == RateSource::SubscriberOverride {
         return Err("The subscriber override is always on.");
+    }
+    if *r == RateSource::Settings {
+        return Err("The default rate is the PPP fallback: it stays on.");
     }
     let kind = kind_of(r);
     let off = p.rates_off.contains(&kind);
@@ -315,6 +336,13 @@ mod tests {
         let full = d.policies.len();
         assert!(split_for_profile(&mut d, "Silver", full).is_err(), "limit");
         assert!(split_for_profile(&mut d, " ", 32).is_err());
+        let mut fixed = ppp_draft();
+        let i = fixed.selected.unwrap();
+        fixed.policies[i].policy.group = GroupRule::Fixed { name: "PPP".into() };
+        assert!(
+            split_for_profile(&mut fixed, "Gold", 32).is_err(),
+            "base grouped by profile"
+        );
     }
 
     #[test]
@@ -336,7 +364,7 @@ mod tests {
                 "every PPP policy"
             );
         }
-        assert!(toggle_rate(&mut d, 2).is_err(), "keep one rate source on");
+        assert!(toggle_rate(&mut d, 2).is_err(), "the default rate stays on");
         assert!(
             toggle_rate(&mut d, 0).is_err(),
             "the subscriber override stays on"
@@ -374,6 +402,16 @@ mod tests {
             move_ppp_rate(&mut d, 1, -1).is_err(),
             "the subscriber override stays first"
         );
+        // A profile policy that differs gets the order of the selected policy back.
+        let gold = d.policies.len() - 1;
+        d.policies[gold].policy.rates.pop();
+        d.selected = d.policies.iter().position(|p| {
+            p.policy.source == SourceKind::Ppp
+                && matches!(&p.policy.filter, FilterExpr::All { rules } if rules.is_empty())
+        });
+        move_ppp_rate(&mut d, 2, 1).unwrap();
+        let base = d.current().unwrap().policy.rates.clone();
+        assert_eq!(d.policies[gold].policy.rates, base);
     }
 
     #[test]

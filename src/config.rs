@@ -1044,6 +1044,12 @@ impl Config {
                     s.name()
                 );
             }
+            // PPP always falls back to the default rate, so `default` cannot be off.
+            ensure!(
+                !p.speed_sources_off.contains(&PppSource::Default),
+                "config: router \"{}\": pppoe.speed_sources_off cannot name default: default is the fallback",
+                r.name
+            );
             ensure!(
                 !p.sources(&self.speed).is_empty(),
                 "config: router \"{}\": every speed source is off; keep one source on",
@@ -1063,7 +1069,7 @@ impl Config {
             }
             ensure!(
                 p.profiles.is_empty() || p.per_plan_node,
-                "config: router \"{}\": pppoe.profiles need per_plan_node = true",
+                "config: router \"{}\": pppoe.profiles need per_plan_node = true; remove the profile rules in the Topology Studio first",
                 r.name
             );
             for (i, pr) in p.profiles.iter().enumerate() {
@@ -1071,6 +1077,12 @@ impl Config {
                     !pr.name.trim().is_empty(),
                     "config: router \"{}\": a pppoe profile name is empty",
                     r.name
+                );
+                ensure!(
+                    pr.name.trim() == pr.name,
+                    "config: router \"{}\": pppoe profile \"{}\" has spaces at its start or end",
+                    r.name,
+                    pr.name
                 );
                 ensure!(
                     !p.profiles[..i].iter().any(|x| x.name == pr.name),
@@ -2147,13 +2159,14 @@ mod ppp_speed_tests {
             vec![PppSource::SecretComment, PppSource::Default]
         );
         // Without its own order, the switch applies to the global order.
-        let c = cfg("speed_sources_off=['default']\n").unwrap();
+        let c = cfg("speed_sources_off=['secret_comment']\n").unwrap();
+        assert!(c.speed.pppoe_sources.contains(&PppSource::SecretComment));
         let global: Vec<_> = c
             .speed
             .pppoe_sources
             .iter()
             .copied()
-            .filter(|s| *s != PppSource::Default)
+            .filter(|s| *s != PppSource::SecretComment)
             .collect();
         assert_eq!(c.routers[0].pppoe.sources(&c.speed), global);
     }
@@ -2172,7 +2185,11 @@ mod ppp_speed_tests {
             ("download_factor=1e9\n", "download_factor"),
             (
                 "speed_sources=['default']\nspeed_sources_off=['default']\n",
-                "every speed source is off",
+                "default is the fallback",
+            ),
+            (
+                "speed_sources=['profile_name','default']\nspeed_sources_off=['default']\n",
+                "default is the fallback",
             ),
             (
                 "speed_sources=['default']\nspeed_sources_off=['profile_name']\n",

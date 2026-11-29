@@ -952,6 +952,15 @@ where
     }
 
     /// Write `source-studio.json`: the Studio view of each configured router. No router I/O.
+    /// Write the Studio cache again after a config reload (no router I/O), so a source-config
+    /// read sees the new settings and digest at once, not after the next cycle.
+    pub fn republish_studio(&mut self, now: u64) {
+        let doc = self.api_document().ok().flatten();
+        let revision = doc.as_ref().map(|d| d.revision);
+        let catalog = doc.and_then(|d| d.catalog);
+        self.publish_studio(revision, catalog.as_ref(), now);
+    }
+
     fn publish_studio(
         &self,
         revision: Option<u64>,

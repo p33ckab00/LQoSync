@@ -208,6 +208,9 @@ fn ppp_order(p: &SourcePolicyDraft) -> Result<(Vec<String>, Vec<String>), &'stat
             return Err("Each rate source can be in the PPP order once.");
         }
         if p.rates_off.contains(&rate_kind_name(r)) {
+            if name == "default" {
+                return Err("The default rate is the PPP fallback: it stays on.");
+            }
             off.push(name.to_string());
         }
         order.push(name.to_string());
@@ -221,14 +224,17 @@ fn ppp_order(p: &SourcePolicyDraft) -> Result<(Vec<String>, Vec<String>), &'stat
     Ok((order, off))
 }
 
-/// The factors of a `FromPlans` capacity as numbers.
+/// The factors of a `FromPlans` capacity as numbers, at most 100000 (the router config limit).
 fn plan_factors(c: &CapacityRule) -> Option<(f64, f64)> {
     match c {
         CapacityRule::FromPlans {
             down_factor,
             up_factor,
             ..
-        } => Some((down_factor.parse().ok()?, up_factor.parse().ok()?)),
+        } => {
+            let (d, u): (f64, f64) = (down_factor.parse().ok()?, up_factor.parse().ok()?);
+            (d <= 100_000.0 && u <= 100_000.0).then_some((d, u))
+        }
         CapacityRule::Fixed { .. } => None,
     }
 }
@@ -240,12 +246,12 @@ fn profile_names(f: &FilterExpr) -> Option<Vec<String>> {
             field: FieldKey::AccountProfile,
             op: FilterOp::Eq,
             value: FilterValue::Text { value },
-        } if !value.trim().is_empty() => Some(vec![value.clone()]),
+        } if !value.trim().is_empty() && value.trim() == value => Some(vec![value.clone()]),
         FilterExpr::Match {
             field: FieldKey::AccountProfile,
             op: FilterOp::In,
             value: FilterValue::Texts { values },
-        } if !values.is_empty() && values.iter().all(|v| !v.trim().is_empty()) => {
+        } if !values.is_empty() && values.iter().all(|v| !v.trim().is_empty() && v.trim() == v) => {
             Some(values.clone())
         }
         _ => None,
@@ -408,6 +414,13 @@ pub fn translate(
                 "Use positive decimal factors and whole bps rates.",
             ));
         }
+        if p.source != SourceKind::Ppp && !p.rates_off.is_empty() {
+            issues.push(blocker(
+                &id,
+                None,
+                "Only the PPP order has on/off switches.",
+            ));
+        }
         match p.source {
             SourceKind::Hotspot => issues.push(blocker(
                 &id,
@@ -449,6 +462,12 @@ pub fn translate(
                 let order = ppp_order(p);
                 if let Err(message) = order {
                     issues.push(blocker(&id, None, message));
+                }
+                if capacity_ok(&p.capacity)
+                    && matches!(p.capacity, CapacityRule::FromPlans { .. })
+                    && plan_factors(&p.capacity).is_none()
+                {
+                    issues.push(blocker(&id, None, "Use PPP factors of at most 100000."));
                 }
                 if p.enabled && issues.len() == before {
                     if !base {

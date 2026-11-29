@@ -121,44 +121,69 @@ fn ppp_source_name(r: &RateSource) -> Option<&'static str> {
 /// The PPP speed settings of the router that the PPP policies of the draft need (Phase 2
 /// gaps 2 and 3): the order, the switches, and the router factors from the enabled PPP policy
 /// without a filter; the profile factors from the enabled PPP policies filtered on profiles.
-pub(crate) fn ppp_speed(d: &StudioDraft) -> Option<web_contract::routers::PppSpeedSetting> {
+/// `Err`: the service would refuse the draft, so nothing is written to the router config (the
+/// same PPP rules as the service evaluator).
+pub(crate) fn ppp_speed(
+    d: &StudioDraft,
+) -> Result<Option<web_contract::routers::PppSpeedSetting>, String> {
     let ppp = |p: &&PolicyDraft| p.policy.source == SourceKind::Ppp && p.policy.enabled;
-    let factors = |c: &CapacityRule| match c {
-        CapacityRule::FromPlans {
-            down_factor,
-            up_factor,
-            ..
-        } => Some((
-            down_factor.parse::<f64>().ok()?,
-            up_factor.parse::<f64>().ok()?,
-        )),
-        CapacityRule::Fixed { .. } => None,
+    let factors = |c: &CapacityRule| -> Result<(f64, f64), String> {
+        let bad = || "Use PPP factors from 0 to 100000.".to_string();
+        match c {
+            CapacityRule::FromPlans {
+                down_factor,
+                up_factor,
+                ..
+            } => {
+                let d: f64 = down_factor.parse().map_err(|_| bad())?;
+                let u: f64 = up_factor.parse().map_err(|_| bad())?;
+                (d > 0.0 && u > 0.0 && d <= 100_000.0 && u <= 100_000.0)
+                    .then_some((d, u))
+                    .ok_or_else(bad)
+            }
+            CapacityRule::Fixed { .. } => Err("A PPP policy uses plan factors.".into()),
+        }
     };
-    let base = d
+    let Some(base) = d
         .policies
         .iter()
         .filter(ppp)
-        .find(|p| matches!(&p.policy.filter, FilterExpr::All { rules } if rules.is_empty()))?;
-    let kind = |r: &RateSource| {
-        serde_json::to_value(r)
-            .ok()
-            .and_then(|v| v["kind"].as_str().map(str::to_owned))
-            .unwrap_or_default()
+        .find(|p| matches!(&p.policy.filter, FilterExpr::All { rules } if rules.is_empty()))
+    else {
+        return Ok(None);
     };
-    let rates = base.policy.rates.iter().skip(1);
-    let order: Vec<String> = rates
-        .clone()
-        .filter_map(ppp_source_name)
-        .map(Into::into)
-        .collect();
-    let off: Vec<String> = rates
-        .filter(|r| base.policy.rates_off.contains(&kind(r)))
-        .filter_map(ppp_source_name)
-        .map(Into::into)
-        .collect();
-    let (down, up) = factors(&base.policy.capacity)?;
-    let mut profiles = Vec::new();
-    for p in d.policies.iter().filter(ppp) {
+    let b = &base.policy;
+    if b.rates.first() != Some(&RateSource::SubscriberOverride) {
+        return Err("The subscriber override comes first in the PPP order.".into());
+    }
+    let mut order = Vec::new();
+    let mut off = Vec::new();
+    for r in &b.rates[1..] {
+        let name = ppp_source_name(r).ok_or("This rate source cannot be in the PPP order yet.")?;
+        if order.iter().any(|x| x == name) {
+            return Err("Each rate source can be in the PPP order once.".into());
+        }
+        if b.rates_off
+            .contains(&crate::topology_group_model::kind_of(r))
+        {
+            if name == "default" {
+                return Err("The default rate is the PPP fallback: it stays on.".into());
+            }
+            off.push(name.to_string());
+        }
+        order.push(name.to_string());
+    }
+    if off.len() == order.len() {
+        return Err("Keep one rate source on.".into());
+    }
+    let (down, up) = factors(&b.capacity)?;
+    let mut profiles: Vec<web_contract::routers::PppProfileSetting> = Vec::new();
+    for p in d
+        .policies
+        .iter()
+        .filter(ppp)
+        .filter(|p| !std::ptr::eq(*p, base))
+    {
         let names = match &p.policy.filter {
             FilterExpr::Match {
                 field: FieldKey::AccountProfile,
@@ -170,37 +195,137 @@ pub(crate) fn ppp_speed(d: &StudioDraft) -> Option<web_contract::routers::PppSpe
                 op: FilterOp::In,
                 value: FilterValue::Texts { values },
             } => values.clone(),
-            _ => continue,
+            _ => return Err("A PPP policy filter selects PPP profiles only.".into()),
         };
-        let Some((d, u)) = factors(&p.policy.capacity) else {
-            continue;
-        };
-        profiles.extend(
-            names
-                .into_iter()
-                .map(|name| web_contract::routers::PppProfileSetting {
-                    name,
-                    download_factor: d,
-                    upload_factor: u,
-                }),
-        );
+        if !matches!(
+            b.group,
+            GroupRule::ByField {
+                field: FieldKey::AccountProfile
+            }
+        ) {
+            return Err("PPP profile rules need the PPP policy grouped by profile.".into());
+        }
+        if p.policy.rates != b.rates
+            || p.policy.rates_off != b.rates_off
+            || p.policy.parent != b.parent
+            || p.policy.members != b.members
+        {
+            return Err(
+                "A PPP profile rule uses the order, members, and parent of the PPP policy.".into(),
+            );
+        }
+        let (pd, pu) = factors(&p.policy.capacity)?;
+        for name in names {
+            if name.trim().is_empty() || name.trim() != name {
+                return Err("Use a PPP profile name without spaces at its start or end.".into());
+            }
+            if profiles.iter().any(|x| x.name == name) {
+                return Err(format!("The PPP profile {name} is in two profile rules."));
+            }
+            profiles.push(web_contract::routers::PppProfileSetting {
+                name,
+                download_factor: pd,
+                upload_factor: pu,
+            });
+        }
     }
-    Some(web_contract::routers::PppSpeedSetting {
+    Ok(Some(web_contract::routers::PppSpeedSetting {
         speed_sources: Some(order),
         speed_sources_off: off,
         download_factor: Some(down),
         upload_factor: Some(up),
         profiles,
-    })
+    }))
 }
 
-/// The PPP speed settings to save in the router config before the policies, or `None` when
-/// the saved config already holds them.
+/// The settings in one order (switches and profiles sorted), for a comparison.
+fn ppp_sorted(
+    s: &web_contract::routers::PppSpeedSetting,
+) -> web_contract::routers::PppSpeedSetting {
+    let mut s = s.clone();
+    s.speed_sources_off.sort();
+    s.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    s
+}
+
+/// The PPP speed settings to save in the router config before the policies: `Ok(None)` when
+/// the saved config already holds them; `Err` when the service would refuse the draft.
 pub(crate) fn ppp_pending(
     d: &StudioDraft,
     c: &RouterSourceConfig,
-) -> Option<web_contract::routers::PppSpeedSetting> {
-    ppp_speed(d).filter(|want| *want != c.ppp_speed)
+) -> Result<Option<web_contract::routers::PppSpeedSetting>, String> {
+    Ok(ppp_speed(d)?.filter(|want| ppp_sorted(want) != ppp_sorted(&c.ppp_speed)))
+}
+
+/// One line for each PPP setting that changes from `saved` to `want`, for the confirmation.
+pub(crate) fn ppp_changes(
+    want: &web_contract::routers::PppSpeedSetting,
+    saved: &web_contract::routers::PppSpeedSetting,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let list = |v: &Option<Vec<String>>| {
+        v.as_ref()
+            .map_or("the global order".into(), |v| v.join(", "))
+    };
+    if want.speed_sources != saved.speed_sources {
+        out.push(format!(
+            "Order: {} → {}",
+            list(&saved.speed_sources),
+            list(&want.speed_sources)
+        ));
+    }
+    let (mut a, mut b) = (
+        saved.speed_sources_off.clone(),
+        want.speed_sources_off.clone(),
+    );
+    a.sort();
+    b.sort();
+    if a != b {
+        let words = |v: &[String]| {
+            if v.is_empty() {
+                "none".to_string()
+            } else {
+                v.join(", ")
+            }
+        };
+        out.push(format!("Off: {} → {}", words(&a), words(&b)));
+    }
+    let num = |v: Option<f64>| v.map_or("the global factor".into(), |v| v.to_string());
+    for (name, x, y) in [
+        (
+            "Download factor",
+            saved.download_factor,
+            want.download_factor,
+        ),
+        ("Upload factor", saved.upload_factor, want.upload_factor),
+    ] {
+        if x != y {
+            out.push(format!("{name}: {} → {}", num(x), num(y)));
+        }
+    }
+    for p in &want.profiles {
+        let old = saved.profiles.iter().find(|x| x.name == p.name);
+        if old != Some(p) {
+            out.push(format!(
+                "Profile {}: {} → {}/{}",
+                p.name,
+                old.map_or("none".to_string(), |o| format!(
+                    "{}/{}",
+                    o.download_factor, o.upload_factor
+                )),
+                p.download_factor,
+                p.upload_factor
+            ));
+        }
+    }
+    for p in saved
+        .profiles
+        .iter()
+        .filter(|p| !want.profiles.iter().any(|x| x.name == p.name))
+    {
+        out.push(format!("Profile {}: removed", p.name));
+    }
+    out
 }
 
 /// Contract v1 reads with the router credential only; the service refuses other profiles.
@@ -1038,7 +1163,7 @@ mod tests {
             minimum_up_bps: "0".into(),
         };
         d.policies.push(gold);
-        let s = ppp_speed(&d).unwrap();
+        let s = ppp_speed(&d).unwrap().unwrap();
         assert_eq!(
             s.speed_sources,
             Some(vec!["profile_name".to_string(), "default".into()])
@@ -1050,12 +1175,30 @@ mod tests {
             (s.profiles[0].name.as_str(), s.profiles[0].download_factor),
             ("Gold", 0.5)
         );
-        assert_eq!(ppp_pending(&d, &config), Some(s.clone()));
-        config.ppp_speed = s;
+        assert_eq!(ppp_pending(&d, &config), Ok(Some(s.clone())));
+        let lines = ppp_changes(&s, &config.ppp_speed);
+        assert!(
+            lines.iter().any(|l| l.starts_with("Download factor")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("Profile Gold")),
+            "{lines:?}"
+        );
+        // The order of profiles and switches does not matter.
+        let mut saved = s.clone();
+        saved.profiles.reverse();
+        config.ppp_speed = saved;
         assert_eq!(
             ppp_pending(&d, &config),
-            None,
+            Ok(None),
             "the config holds the settings"
+        );
+        // A draft that the service refuses is never written to the router config.
+        d.policies[at].policy.group = GroupRule::Fixed { name: "PPP".into() };
+        assert!(
+            ppp_pending(&d, &config).is_err(),
+            "profile rules need a base grouped by profile"
         );
     }
 

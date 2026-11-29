@@ -247,6 +247,8 @@ async fn run(path: &Path, mut cfg: Config, mut digest: String) -> anyhow::Result
                         if let Some(monitor)=&apply_monitor {monitor.reconfigure(&cfg,&digest);}
                         runner.set_config(cfg.clone());
                         runner.set_source(path, digest.clone());
+                        // A Studio save reads the new PPP settings and digest at once.
+                        runner.republish_studio(now());
                     }
                     Err(e) => {
                         eprintln!("error: config reload failed, the old config stays: {e:#}");

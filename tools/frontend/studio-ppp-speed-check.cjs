@@ -9,10 +9,10 @@ try{
  let collectedSnapshot=null,saved=null,patch=null;
  await p.route('**/api/v1/topology/source-jobs',async r=>{const resp=await r.fetch(),op=await resp.json();if(op.source_result?.kind==='snapshot')collectedSnapshot=op.source_result;await r.fulfill({response:resp,json:op});});
  await p.route('**/api/v1/topology/operations/**',async r=>{const resp=await r.fetch(),op=await resp.json();if(op.source_result?.kind==='snapshot')collectedSnapshot=op.source_result;await r.fulfill({response:resp,json:op});});
- // The base PPP policy has no filter; the service lists the observed PPP profiles and, after the
+ // The base PPP policy has no filter and only rate sources of the PPP order; the service lists the observed PPP profiles and, after the
  // first Save, the saved router PPP settings.
  await p.route('**/api/v1/routers/*/source-config',async r=>{const resp=await r.fetch();if(!resp.ok()){await r.fulfill({response:resp});return;}const c=await resp.json();
-   c.ppp_profiles=['Gold','Silver'];for(const x of c.policies)if(x.source==='ppp')x.filter={kind:'all',rules:[]};
+   c.ppp_profiles=['Gold','Silver'];for(const x of c.policies)if(x.source==='ppp'){x.filter={kind:'all',rules:[]};x.rates=x.rates.filter(r=>!['profile_map','server_map','fallback'].includes(r.kind));}
    if(saved)c.ppp_speed=saved;
    if(collectedSnapshot&&c.router_id===collectedSnapshot.router_id){const {kind,...ref}=collectedSnapshot;c.snapshots=[...c.snapshots.filter(x=>x.id!==ref.id),ref];}
    await r.fulfill({response:resp,json:c});});
@@ -36,7 +36,11 @@ try{
  await card.getByText('Own rules added for Gold. Preview or save the configuration.',{exact:true}).waitFor();
  await card.getByLabel('Download factor',{exact:true}).fill('0.5');await card.getByLabel('Upload factor',{exact:true}).fill('0.5');
  await p.screenshot({path:`${out}/ppp-order.png`});
- // Save: the router PPP settings first.
+ // Save: the changes first, for a confirmation; nothing is written yet.
+ await card.getByRole('button',{name:'Save configuration',exact:true}).click();
+ await card.getByText(/^These PPP speed settings change in the router configuration, and the live shaping uses them: .*Profile Gold: none → 0\.5\/0\.5.*Select Save configuration again to write them\.$/).first().waitFor();
+ assert.equal(patch,null,'no router write before the confirmation');
+ // The second Save writes the router PPP settings.
  await card.getByRole('button',{name:'Save configuration',exact:true}).click();
  for(let i=0;i<50&&!patch;i++)await p.waitForTimeout(100);
  assert.ok(patch,'Save writes the router PPP settings first');

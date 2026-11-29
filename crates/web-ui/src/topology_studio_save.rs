@@ -40,6 +40,8 @@ pub(crate) struct Save {
     busy_router: RwSignal<String>,
     reauth: RwSignal<bool>,
     reauth_error: RwSignal<String>,
+    /// The PPP speed settings that the operator saw and must confirm with the next Save.
+    ppp_confirm: RwSignal<Option<web_contract::routers::PppSpeedSetting>>,
     conflicts: RwSignal<Vec<MergeConflict>>,
     conflict_router: RwSignal<String>,
     choices: RwSignal<std::collections::HashMap<String, bool>>,
@@ -64,6 +66,7 @@ pub(crate) fn controller(i: Inputs) -> Save {
         busy_router: RwSignal::new(String::new()),
         reauth: RwSignal::new(false),
         reauth_error: RwSignal::new(String::new()),
+        ppp_confirm: RwSignal::new(None),
         conflicts: RwSignal::new(Vec::new()),
         conflict_router: RwSignal::new(String::new()),
         choices: RwSignal::new(Default::default()),
@@ -239,14 +242,35 @@ impl Save {
             let (Some(d), Some(c)) = (self.draft.get_untracked(), self.caps.get_untracked()) else {
                 return;
             };
-            // The router config holds the PPP speed settings: save them first (Phase 2 gap 2).
-            if let Some(want) = self
-                .config
-                .get_untracked()
-                .and_then(|config| crate::topology_studio_model::ppp_pending(&d, &config))
-            {
-                self.ppp_save(d, want);
-                return;
+            // The router config holds the PPP speed settings: save them first (Phase 2 gap 2),
+            // after the operator saw the changes. A draft that the service would refuse is
+            // never written to the router config.
+            if let Some(config) = self.config.get_untracked() {
+                match crate::topology_studio_model::ppp_pending(&d, &config) {
+                    Err(e) => {
+                        self.message(&d.router_id, format!("Not saved: {e}"));
+                        return;
+                    }
+                    Ok(Some(want)) => {
+                        if self.ppp_confirm.get_untracked().as_ref() == Some(&want) {
+                            self.ppp_confirm.set(None);
+                            self.ppp_save(d, want);
+                        } else {
+                            let lines =
+                                crate::topology_studio_model::ppp_changes(&want, &config.ppp_speed);
+                            self.message(
+                                &d.router_id,
+                                format!(
+                                    "These PPP speed settings change in the router configuration, and the live shaping uses them: {}. Select Save configuration again to write them.",
+                                    lines.join("; ")
+                                ),
+                            );
+                            self.ppp_confirm.set(Some(want));
+                        }
+                        return;
+                    }
+                    Ok(None) => self.ppp_confirm.set(None),
+                }
             }
             if let Ok(r) = policy_edit(&d, &c, crate::topology_forms::new_key()) {
                 let p = PendingPolicy::new(&d, r);
