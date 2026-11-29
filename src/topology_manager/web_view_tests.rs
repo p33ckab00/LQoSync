@@ -1236,12 +1236,11 @@ fn a_down_wan_shows_its_time_and_moved_count() {
             down_since: Some(42),
         },
     )]);
-    let saved = failover_from_w0(routed(&[("sub-1", "wan2")]));
-    let mut saved = saved;
-    saved.reasons.get_mut("sub-1").unwrap().from = Some("wan1".into());
-    let mut i = input(Some(&d), None, None);
+    // The shaping says who moved (also without the WAN writer, which keeps no routing reason).
+    let mut p = preview(d.revision);
+    p["subscribers"][0]["moved"] = json!(["wan1", "wan2"]);
+    let mut i = input(Some(&d), Some(&p), None);
     i.wan = Some(&wan);
-    i.saved = Some(&saved);
     let v = project(&i);
     let health = v
         .nodes

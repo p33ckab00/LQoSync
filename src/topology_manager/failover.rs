@@ -67,6 +67,11 @@ pub fn evaluation_catalog(
     }
     for w in &down {
         for u in &up {
+            // A subscriber placed on the WAN node itself (a router's own WAN) moves to an up WAN.
+            out.alternatives
+                .entry(w.to_string())
+                .or_default()
+                .push(u.to_string());
             let mut stack: Vec<(usize, String)> = children
                 .get(w)
                 .into_iter()

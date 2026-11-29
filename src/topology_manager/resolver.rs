@@ -246,12 +246,13 @@ impl<'a> Index<'a> {
             extra.remove(i);
         }
         leaves.extend(extra);
+        // The alternatives of the targets: copies, and up WAN nodes for a WAN target.
         let copies: BTreeSet<usize> = leaves
             .iter()
             .filter_map(|&i| alternatives.get(catalog.nodes[i].id.as_str()))
             .flatten()
-            .filter(|id| is_temp(id))
             .filter_map(|id| nodes.get(id.as_str()).copied())
+            .filter(|&i| is_temp(&catalog.nodes[i].id) || catalog.nodes[i].kind == NodeKind::Wan)
             .collect();
         leaves.extend(copies);
         for i in leaves {
@@ -342,7 +343,6 @@ impl<'a> Index<'a> {
                     .get(catalog.nodes[t.node].id.as_str())
                     .into_iter()
                     .flatten()
-                    .filter(|id| is_temp(id))
                     .filter_map(|id| target_ids.get(id.as_str()).copied())
                     .collect()
             })

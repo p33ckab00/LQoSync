@@ -502,6 +502,21 @@ where
         self.collection_config_digest = self.config_digest.clone();
         self.collection = Some(collection);
         let view = pair.view();
+        // UX Phase 5: without the WAN writer the routing keeps no reason, so the shaping moves
+        // give the failover and failback events.
+        if !self.cfg.wan_writer.enabled {
+            use crate::topology_manager::wan_events::{Moves, from_moves, names, record};
+            let next: Moves = view
+                .subscribers
+                .iter()
+                .filter_map(|s| Some((s.id.clone(), s.moved.clone()?)))
+                .collect();
+            let events = from_moves(&self.shaping_moves, &next, &names(pair.catalog()), now);
+            if let Err(e) = record(&state_dir.join("topology-manager"), &events) {
+                eprintln!("warning: cannot write the WAN events: {e:#}");
+            }
+            self.shaping_moves = next;
+        }
         let rounded: Vec<_> = pair.node_export_adjustments().iter().map(|a| serde_json::json!({
             "node_id": a.node_id,
             "calculated_mbps": [a.calculated_ceiling.down as f64 / 1_000_000.0, a.calculated_ceiling.up as f64 / 1_000_000.0],

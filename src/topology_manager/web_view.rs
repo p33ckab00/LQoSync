@@ -104,6 +104,7 @@ pub fn project(input: &Input<'_>) -> TopologyView {
         .into_iter()
         .filter_map(|n| Some((n["id"].as_str()?.to_owned(), n)))
         .collect();
+    let preview_subscribers = list("subscribers");
     let mut nodes: Vec<Node> = serde_json::from_value(field("nodes")).unwrap_or_default();
     // UX Phase 5: a failover copy of the preview joins the card of its original, below the WAN
     // that is up, so its subscribers stay on the canvas. The registry never has it.
@@ -150,15 +151,11 @@ pub fn project(input: &Input<'_>) -> TopologyView {
                 quality_percent: w.quality_percent,
                 error: w.error.clone(),
                 down_since: w.down_since,
-                moved: input.saved.map_or(0, |s| {
-                    s.reasons
-                        .values()
-                        .filter(|r| {
-                            r.kind == crate::topology_manager::routing_balance::ReasonKind::Failover
-                                && r.from.as_deref() == Some(node.id.as_str())
-                        })
-                        .count() as u64
-                }),
+                // From the shaping of the preview: right also without the WAN writer.
+                moved: preview_subscribers
+                    .iter()
+                    .filter(|s| s["moved"][0].as_str() == Some(node.id.as_str()))
+                    .count() as u64,
             }
         });
         // Only a node with a subscriber source can become inactive.

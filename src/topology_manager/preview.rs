@@ -49,6 +49,9 @@ pub struct SubscriberView {
     /// How the service found the rate (UX Phase 4B). Absent: no step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<super::speed_explain::SpeedView>,
+    /// A WAN failover moved the shaping (UX Phase 5): the WAN it left and the WAN it uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -77,6 +80,42 @@ fn explaining<'a>(
         .clone()
         .find(|p| p.plan.is_some())
         .or_else(|| policies.next())
+}
+
+/// The WAN node at or above `node` in `catalog`.
+fn wan_root(catalog: &super::catalog::TopologyCatalog, node: &str) -> Option<String> {
+    let mut cursor = catalog.nodes.iter().find(|n| n.id == node);
+    for _ in 0..=catalog.nodes.len() {
+        let n = cursor?;
+        if n.kind == super::layout::NodeKind::Wan {
+            return Some(n.id.clone());
+        }
+        cursor = n
+            .parent
+            .as_deref()
+            .and_then(|p| catalog.nodes.iter().find(|x| x.id == p));
+    }
+    None
+}
+
+/// The WAN that a failover placement left and the WAN that it uses. `home`: the saved
+/// assignment; a new subscriber on a copy left the WAN of the original of the copy.
+fn moved_of(
+    catalog: &super::catalog::TopologyCatalog,
+    home: Option<&str>,
+    target: &str,
+    temporary: bool,
+) -> Option<(String, String)> {
+    let left = match home {
+        Some(home) => home,
+        None if super::failover::is_temp(target) => super::failover::origin_of(target),
+        None => return None,
+    };
+    if !temporary && home.is_none() {
+        return None;
+    }
+    let (from, to) = (wan_root(catalog, left)?, wan_root(catalog, target)?);
+    (from != to).then_some((from, to))
 }
 
 fn mbps(rate: RateBps) -> anyhow::Result<(f64, f64)> {
@@ -215,6 +254,10 @@ pub(super) fn build(
             max_mbps: mbps(placement.rates.max)?,
             fallback: in_fallback,
             speed,
+            moved: placement
+                .target_id
+                .as_deref()
+                .and_then(|t| moved_of(catalog, placement.home.as_deref(), t, placement.temporary)),
         });
     }
     subscribers.sort_by(|a, b| a.account_ref.cmp(&b.account_ref));
@@ -254,6 +297,34 @@ mod tests {
     use crate::topology_manager::policy_draft::tests::{candidate, scenario};
 
     const GOLD: &str = "lq3-3fac2a02b0faebac";
+
+    #[test]
+    fn a_failover_names_the_wan_it_left_and_the_wan_it_uses() {
+        use crate::topology_manager::catalog::tests::catalog;
+        use crate::topology_manager::failover::{evaluation_catalog, temp_id};
+        use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+        let mut c = catalog();
+        c.nodes.retain(|n| n.id != "group2");
+        let down = WanSnapshot(std::collections::HashMap::from([(
+            "wan1".to_string(),
+            WanStatus {
+                state: WanState::Unavailable,
+                quality: None,
+                down_since: None,
+            },
+        )]));
+        let eval = evaluation_catalog(&c, &down, None).catalog;
+        assert_eq!(
+            super::moved_of(&eval, Some("group1"), &temp_id("group1", "wan2"), true),
+            Some(("wan1".to_string(), "wan2".to_string()))
+        );
+        assert_eq!(
+            super::moved_of(&eval, None, &temp_id("group1", "wan2"), true),
+            Some(("wan1".to_string(), "wan2".to_string())),
+            "a new subscriber on a copy left the WAN of the original"
+        );
+        assert_eq!(super::moved_of(&eval, None, "group1", false), None);
+    }
 
     #[test]
     fn the_steps_come_from_the_first_account_with_a_plan() {

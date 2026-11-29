@@ -46,6 +46,51 @@ pub fn names(catalog: Option<&super::catalog::TopologyCatalog>) -> impl Fn(&str)
     }
 }
 
+/// Subscriber ID to the WAN its shaping left and the WAN it uses (from the preview).
+pub type Moves = BTreeMap<String, (String, String)>;
+
+/// Events from the shaping moves of two cycles, for a service without the WAN writer (the
+/// routing keeps no reason then): a new move is a failover, a move that ended a failback.
+pub fn from_moves(
+    previous: &Moves,
+    next: &Moves,
+    name: &dyn Fn(&str) -> String,
+    now: u64,
+) -> Vec<WanEvent> {
+    let mut down: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut back: BTreeMap<String, u64> = BTreeMap::new();
+    for (id, pair) in next {
+        if previous.get(id) != Some(pair) {
+            *down.entry(pair.clone()).or_default() += 1;
+        }
+    }
+    for (id, (from, _)) in previous {
+        if !next.contains_key(id) {
+            *back.entry(from.clone()).or_default() += 1;
+        }
+    }
+    let plural = |n: u64| if n == 1 { "" } else { "s" };
+    down.into_iter()
+        .map(|((from, to), n)| WanEvent {
+            at: now,
+            text: format!(
+                "{} down · {n} subscriber{} to {}",
+                name(&from),
+                plural(n),
+                name(&to)
+            ),
+        })
+        .chain(back.into_iter().map(|(from, n)| WanEvent {
+            at: now,
+            text: format!(
+                "{} back · {n} subscriber{} returned",
+                name(&from),
+                plural(n)
+            ),
+        }))
+        .collect()
+}
+
 /// One event for each kind and WAN pair of the subscribers whose reason changed from
 /// `previous` to `next`. `name`: the WAN name of a node ID.
 pub fn from_reasons(
@@ -143,6 +188,25 @@ mod tests {
         assert_eq!(
             from_reasons(&RoutingState::default(), &moved, &upper, 12)[0].text,
             "Rebalanced · 1 subscriber WAN1 → WAN2"
+        );
+    }
+
+    #[test]
+    fn shaping_moves_give_failover_and_failback_events() {
+        let moves = |n: usize| -> BTreeMap<String, (String, String)> {
+            (0..n)
+                .map(|i| (format!("s{i}"), ("wan1".to_string(), "wan2".to_string())))
+                .collect()
+        };
+        let none = BTreeMap::new();
+        assert_eq!(
+            from_moves(&none, &moves(3), &upper, 5)[0].text,
+            "WAN1 down · 3 subscribers to WAN2"
+        );
+        assert!(from_moves(&moves(3), &moves(3), &upper, 6).is_empty());
+        assert_eq!(
+            from_moves(&moves(3), &none, &upper, 7)[0].text,
+            "WAN1 back · 3 subscribers returned"
         );
     }
 

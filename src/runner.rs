@@ -149,6 +149,8 @@ pub struct Runner<C: Connector + 'static> {
     wan_discovery: Option<serde_json::Value>,
     /// The last count or run of the one Rebalance, for the view (UX Phase 5).
     rebalance_check: Option<web_contract::topology::RebalanceCheck>,
+    /// The shaping moves of the last cycle, for the events without the WAN writer.
+    shaping_moves: crate::topology_manager::wan_events::Moves,
     /// The cycle of the last WAN discovery read by the cycle. `None`: no read since the start.
     wan_read_at: Option<u64>,
     /// The one kept Builder edit proposal.
@@ -327,6 +329,7 @@ where
             last_good_loaded: false,
             wan_discovery: None,
             rebalance_check: None,
+            shaping_moves: Default::default(),
             wan_read_at: None,
             edit_proposal: None,
             edit_sequence: 0,
@@ -3123,51 +3126,55 @@ where
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        // The routing first: it reads the cached preview, which a group commit clears.
+        // The group part first, as a proposal only: a refusal leaves nothing applied.
+        let group = crate::topology_manager::edits::Edit::Rebalance { source_id: None };
+        // An open edit proposal of the operator stays open after the count.
+        let open = self.edit_proposal.take();
+        let proposal = match self.api_edit_propose(expected_revision, group).await {
+            Ok(proposal) => Some(proposal),
+            // Only groups with one instance: the routing is the whole Rebalance.
+            Err(e) if format!("{e:#}").contains("no group has two or more instances") => None,
+            Err(e) => {
+                self.edit_proposal = open;
+                return Err(e);
+            }
+        };
+        for m in proposal
+            .as_ref()
+            .and_then(|p| p["moves"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            let from = m["from"].as_str().and_then(wan_of);
+            let to = m["to"].as_str().and_then(wan_of);
+            if let (Some(from), Some(to)) = (from, to)
+                && from != to
+            {
+                *pairs.entry((from, to)).or_default() += 1;
+            }
+        }
+        // Then the routing: it reads the cached preview, which the group commit clears.
         if let Some((current, _, next)) = self.rebalanced(now) {
             for (id, to) in &next.assigned {
                 if let Some(from) = current.assigned.get(id).filter(|f| *f != to) {
                     *pairs.entry((from.clone(), to.clone())).or_default() += 1;
                 }
             }
-            if apply {
-                self.routing_rebalance(expected_revision, true)?;
-            }
-        }
-        let group = crate::topology_manager::edits::Edit::Rebalance { source_id: None };
-        // An open edit proposal of the operator stays open after the count.
-        let open = self.edit_proposal.take();
-        let proposed = self.api_edit_propose(expected_revision, group).await;
-        match proposed {
-            Ok(proposal) => {
-                for m in proposal["moves"].as_array().into_iter().flatten() {
-                    let from = m["from"].as_str().and_then(wan_of);
-                    let to = m["to"].as_str().and_then(wan_of);
-                    if let (Some(from), Some(to)) = (from, to)
-                        && from != to
-                    {
-                        *pairs.entry((from, to)).or_default() += 1;
-                    }
-                }
-                let confirmed = match proposal["proposal_id"].as_str() {
-                    Some(id) if apply => {
-                        let id = id.to_owned();
-                        self.api_edit_confirm(&id).map(|_| ())
-                    }
-                    _ => Ok(()),
-                };
-                self.edit_proposal = open;
-                confirmed?;
-            }
-            // Only groups with one instance: the routing is the whole Rebalance.
-            Err(e) if format!("{e:#}").contains("no group has two or more instances") => {
-                self.edit_proposal = open;
-            }
-            Err(e) => {
+            if apply && let Err(e) = self.routing_rebalance(expected_revision, true) {
                 self.edit_proposal = open;
                 return Err(e);
             }
         }
+        // Last, the commit of the checked group proposal.
+        let confirmed = match proposal.as_ref().and_then(|p| p["proposal_id"].as_str()) {
+            Some(id) if apply => {
+                let id = id.to_owned();
+                self.api_edit_confirm(&id).map(|_| ())
+            }
+            _ => Ok(()),
+        };
+        self.edit_proposal = open;
+        confirmed?;
         if apply {
             if let Some(monitor) = &self.wan_monitor {
                 monitor.release_waiting();

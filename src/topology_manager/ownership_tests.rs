@@ -320,3 +320,34 @@ async fn adopted_static_ownership_and_aliases_survive_store_restart_and_fresh_pr
     let (canonical, shaping) = super::super::admission::tests::artifacts(&pair);
     super::super::admission::check_compiled(pair, &canonical, &shaping).unwrap();
 }
+
+// UX Phase 5: the legacy adoption waits until no WAN failover copy is in the pair.
+#[tokio::test(start_paused = true)]
+async fn legacy_adoption_waits_for_the_end_of_a_failover() {
+    use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+    let mut i = input(3);
+    let c = i.reconciliation.registry.catalog.as_mut().unwrap();
+    c.nodes.retain(|n| n.id != "group2");
+    c.sources[2].targets = vec!["group1".into()];
+    i.reconciliation.wan = WanSnapshot(std::collections::HashMap::from([(
+        "wan1".to_string(),
+        WanStatus {
+            state: WanState::Unavailable,
+            quality: None,
+            down_since: Some(1),
+        },
+    )]));
+    let pair = prepare(i).unwrap();
+    let manifest = super::super::migration::MigrationManifest {
+        dropped_rows: vec![],
+        expected_revision: pair.expected_revision(),
+        generation: pair.generation(),
+        baseline_digest: String::new(),
+        candidate_digest: String::new(),
+        rows: vec![],
+        nodes: vec![],
+        protected_rows: vec![],
+    };
+    let error = adopt_legacy(&pair, pair.rows(), pair.network(), &manifest, &[]).unwrap_err();
+    assert!(format!("{error:#}").contains("WAN failover"), "{error:#}");
+}

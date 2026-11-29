@@ -1537,3 +1537,27 @@ fn a_pinned_subscriber_stays_when_no_wan_is_up() {
         Some(group.as_str())
     );
 }
+
+#[test]
+fn a_router_with_one_own_wan_moves_to_an_up_wan() {
+    let mut r = registry();
+    {
+        let c = r.catalog.as_mut().unwrap();
+        c.sources[0].origin = catalog::SourceOrigin::Wan {
+            router_id: "distro".into(),
+            endpoint_ref: "endpoint-1".into(),
+        };
+        let distro = c.routers.iter_mut().find(|x| x.id == "distro").unwrap();
+        distro.roles.push(catalog::RouterRole::Wan);
+    }
+    assert_eq!(targets(&auto_run(&r, 1)), set(&["wan1"]));
+    let result = auto_with(&r, 1, &[("wan1", WanState::Unavailable, None)]);
+    assert_eq!(targets(&result), set(&["wan2"]));
+    assert!(result.placements[0].temporary);
+    let candidate = result.candidate.unwrap();
+    assert_ne!(
+        candidate.subscribers[0].policy.assignment.as_deref(),
+        Some("wan2"),
+        "the failover WAN is not saved"
+    );
+}

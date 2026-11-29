@@ -372,6 +372,12 @@ pub fn adopt_legacy(
     protected_roots: &[String],
 ) -> anyhow::Result<RegistryDocument> {
     pair.check_fresh()?;
+    // A failover copy is not a registry node: its ID must never become an owned export ID.
+    ensure!(
+        pair.catalog()
+            .is_none_or(|c| !c.nodes.iter().any(|n| super::failover::is_temp(&n.id))),
+        "a WAN failover is active: adopt the legacy files after the WAN is back"
+    );
     ensure!(
         pair.candidate.export_ownership.is_none(),
         "legacy ownership is already configured"
