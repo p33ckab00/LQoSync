@@ -799,8 +799,14 @@ async fn configured_filtered_adoption_requires_current_filter_proof_and_exact_ma
     }
     registry.source_settings.as_mut().unwrap().selections[0]
         .policy
-        .legacy_priority =
-        Some(LegacyPriority::ppp(&cfg.speed, &cfg.bandwidth_defaults.pppoe_default_rate).unwrap());
+        .legacy_priority = Some(
+        LegacyPriority::ppp(
+            &cfg.speed,
+            &cfg.speed.pppoe_sources,
+            &cfg.bandwidth_defaults.pppoe_default_rate,
+        )
+        .unwrap(),
+    );
     let pair = coordinator
         .prepare(&cfg, &registry, 0, Duration::from_secs(10))
         .await
@@ -1081,6 +1087,7 @@ async fn imported_bounds_follow_fresh_profile_rates_without_stored_speed_or_endp
         .legacy_priority = Some(
         crate::topology_manager::legacy_rate::LegacyPriority::ppp(
             &cfg.speed,
+            &cfg.speed.pppoe_sources,
             &cfg.bandwidth_defaults.pppoe_default_rate,
         )
         .unwrap(),

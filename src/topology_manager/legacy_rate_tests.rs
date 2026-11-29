@@ -34,7 +34,7 @@ fn converted_ppp_preserves_priority_and_explicit_fallback() {
         ],
         ..Default::default()
     };
-    let rule = LegacyPriority::ppp(&speed, "10M/2M").unwrap();
+    let rule = LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/2M").unwrap();
     let compiled = rule.compile(SourceKind::Ppp).unwrap();
     let mut account = account();
     assert_eq!(
@@ -67,7 +67,7 @@ fn active_comment_disagreement_cannot_choose_an_arbitrary_session() {
         pppoe_sources: vec![crate::config::PppSource::ActiveComment],
         ..Default::default()
     };
-    let compiled = LegacyPriority::ppp(&speed, "10M/10M")
+    let compiled = LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/10M")
         .unwrap()
         .compile(SourceKind::Ppp)
         .unwrap();
@@ -77,8 +77,20 @@ fn active_comment_disagreement_cannot_choose_an_arbitrary_session() {
 }
 #[test]
 fn source_rules_reject_another_protocol_and_lossy_defaults() {
-    assert!(LegacyPriority::ppp(&crate::config::Speed::default(), "1.0000001M/1M").is_err());
-    let rule = LegacyPriority::ppp(&crate::config::Speed::default(), "10M/10M").unwrap();
+    assert!(
+        LegacyPriority::ppp(
+            &crate::config::Speed::default(),
+            &crate::config::Speed::default().pppoe_sources,
+            "1.0000001M/1M"
+        )
+        .is_err()
+    );
+    let rule = LegacyPriority::ppp(
+        &crate::config::Speed::default(),
+        &crate::config::Speed::default().pppoe_sources,
+        "10M/10M",
+    )
+    .unwrap();
     assert!(rule.compile(SourceKind::Dhcp).is_err());
 }
 
@@ -151,7 +163,7 @@ fn default_order_is_preserved_and_fractional_bps_in_a_comment_blocks() {
         ],
         ..Default::default()
     };
-    let rule = LegacyPriority::ppp(&speed, "10M/2M").unwrap();
+    let rule = LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/2M").unwrap();
     assert_eq!(
         rule.compile(SourceKind::Ppp)
             .unwrap()
@@ -170,7 +182,7 @@ fn default_order_is_preserved_and_fractional_bps_in_a_comment_blocks() {
         *comment = Some("1.0000001M/2M".into());
     }
     assert!(
-        LegacyPriority::ppp(&speed, "10M/2M")
+        LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/2M")
             .unwrap()
             .compile(SourceKind::Ppp)
             .unwrap()
@@ -215,7 +227,7 @@ fn ppp_order(sources: Vec<crate::config::PppSource>) -> CompiledPriority {
         pppoe_sources: sources,
         ..Default::default()
     };
-    LegacyPriority::ppp(&speed, "10M/2M")
+    LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/2M")
         .unwrap()
         .compile(SourceKind::Ppp)
         .unwrap()

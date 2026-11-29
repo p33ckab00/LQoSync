@@ -241,7 +241,7 @@ fn converted_priority_uses_current_account_and_profile_data_without_another_auth
     };
     let mut policy = SourcePolicy {
         profiles: vec![binding("gold", "stable", RateRead::Disabled)],
-        legacy_priority: Some(LegacyPriority::ppp(&speed, "10M/2M").unwrap()),
+        legacy_priority: Some(LegacyPriority::ppp(&speed, &speed.pppoe_sources, "10M/2M").unwrap()),
         ..Default::default()
     };
     let profiles = vec![profile("*p", "gold", Some("3M/60M"))];

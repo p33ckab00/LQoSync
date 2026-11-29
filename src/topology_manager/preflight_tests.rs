@@ -34,8 +34,12 @@ pub(crate) fn fixture() -> (Config, RegistryDocument) {
                     rate: crate::topology_manager::source_policy::RateRead::Disabled,
                 }],
                 legacy_priority: Some(
-                    LegacyPriority::ppp(&cfg.speed, &cfg.bandwidth_defaults.pppoe_default_rate)
-                        .unwrap(),
+                    LegacyPriority::ppp(
+                        &cfg.speed,
+                        &cfg.speed.pppoe_sources,
+                        &cfg.bandwidth_defaults.pppoe_default_rate,
+                    )
+                    .unwrap(),
                 ),
                 ..Default::default()
             },

@@ -375,3 +375,63 @@ async fn a_profile_id_equal_to_a_leased_server_id_is_not_active() {
             .collect::<Vec<_>>()
     );
 }
+
+// Phase 2 gaps 2 and 3: PPP speed settings of one router and of one profile.
+
+fn with_router_ppp(mut cfg: Config) -> Config {
+    use crate::config::{PppProfileCfg, PppSource};
+    let p = &mut cfg.routers[0].pppoe;
+    p.speed_sources = Some(vec![
+        PppSource::ProfileName,
+        PppSource::SecretComment,
+        PppSource::Default,
+    ]);
+    p.speed_sources_off = vec![PppSource::SecretComment];
+    p.download_factor = Some(0.6);
+    p.upload_factor = Some(0.6);
+    p.profiles = vec![PppProfileCfg {
+        name: "Gold".into(),
+        download_factor: 0.5,
+        upload_factor: 0.5,
+    }];
+    cfg
+}
+
+#[tokio::test(start_paused = true)]
+async fn router_ppp_settings_keep_parity_with_the_legacy_writer() {
+    let (cfg, snap) = scenario();
+    let cfg = with_router_ppp(cfg);
+    let draft = propose(&cfg, &[current(&cfg, &snap).await]).unwrap();
+    let doc = document(&draft).unwrap();
+    assert_eq!(legacy_issues(&cfg, &doc).unwrap(), vec![]);
+    let legacy = legacy(&cfg, &snap);
+    let pair = candidate(&cfg, &snap).await;
+    let quantized = crate::topology_manager::parity::quantized_network(
+        &legacy.network,
+        pair.node_export_adjustments(),
+        str::to_string,
+    )
+    .unwrap();
+    assert_eq!(unaliased(pair.network()), quantized);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registry_with_the_old_router_order_reports_source_priority() {
+    let (cfg, snap) = scenario();
+    let draft = propose(&cfg, &[current(&cfg, &snap).await]).unwrap();
+    let doc = document(&draft).unwrap();
+    let changed = with_router_ppp(cfg);
+    let issues = legacy_issues(&changed, &doc).unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.kind == crate::topology_manager::preflight::PolicyIssueKind::SourcePriority),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.kind == crate::topology_manager::preflight::PolicyIssueKind::GroupFactors),
+        "{issues:?}"
+    );
+}

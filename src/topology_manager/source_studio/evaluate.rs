@@ -321,7 +321,7 @@ pub fn translate(
                 if per_plan.is_none() {
                     issues.push(blocker(&id, None, "Group PPP members by profile, or in one fixed group."));
                 }
-                match LegacyPriority::ppp(&cfg.speed, &cfg.bandwidth_defaults.pppoe_default_rate) {
+                match LegacyPriority::ppp(&cfg.speed, &cfg.speed.pppoe_sources, &cfg.bandwidth_defaults.pppoe_default_rate) {
                     Ok(priority) if rates_match(p, &expected(&priority)) => {}
                     _ => issues.push(blocker(
                         &id,

@@ -31,15 +31,20 @@ pub struct LegacyPriority {
     pub settings: RateBps,
 }
 impl LegacyPriority {
-    pub fn ppp(speed: &crate::config::Speed, default: &str) -> anyhow::Result<Self> {
+    /// `sources`: the PPP order of the router, without the sources that are off
+    /// (`PppoeCfg::sources`).
+    pub fn ppp(
+        speed: &crate::config::Speed,
+        sources: &[crate::config::PppSource],
+        default: &str,
+    ) -> anyhow::Result<Self> {
         use crate::config::PppSource as P;
         let settings = RateBps::try_from(
             crate::speed::parse_default_rate(default).context("invalid explicit PPP default")?,
         )?;
         let value = Self {
             kind: SourceKind::Ppp,
-            sources: speed
-                .pppoe_sources
+            sources: sources
                 .iter()
                 .map(|s| match s {
                     P::SecretComment => LegacyRateSource::AccountComment,

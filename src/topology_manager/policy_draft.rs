@@ -133,7 +133,19 @@ impl Builder<'_> {
     ) -> anyhow::Result<()> {
         let id = group_node_id(&router.name, &key);
         let name = group_node_name(self.cfg, &router.name, &key);
-        let group = self.group(selection, router)?;
+        let mut group = self.group(selection, router)?;
+        // A PPP profile with its own factors: the source of its node uses them.
+        if let GroupKey::PppPlan(profile) = &key
+            && router.pppoe.profiles.iter().any(|p| &p.name == profile)
+        {
+            let (down, up) = router
+                .pppoe
+                .factors(&self.cfg.bandwidth_defaults, Some(profile));
+            group.factors = Factors {
+                down: fraction(down)?,
+                up: fraction(up)?,
+            };
+        }
         let minimum = self.minimum(selection, router)?;
         let profile_id = format!("profile-{id}");
         self.catalog.profiles.push(SubscriberProfile {
@@ -221,6 +233,7 @@ pub fn propose(cfg: &Config, current: &[CurrentRouter]) -> anyhow::Result<Policy
                         .collect(),
                     legacy_priority: Some(super::legacy_rate::LegacyPriority::ppp(
                         &cfg.speed,
+                        &router.pppoe.sources(&cfg.speed),
                         &cfg.bandwidth_defaults.pppoe_default_rate,
                     )?),
                     ..Default::default()

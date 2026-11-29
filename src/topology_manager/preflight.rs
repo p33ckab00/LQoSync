@@ -273,8 +273,12 @@ pub(super) fn expected<'a>(
     let bd = &cfg.bandwidth_defaults;
     Ok(match selection.scope.kind {
         SourceKind::Ppp => vec![Expected {
-            priority: LegacyPriority::ppp(&cfg.speed, &bd.pppoe_default_rate)?,
-            factors: (bd.pppoe_aggregate_factor, bd.pppoe_aggregate_factor),
+            priority: LegacyPriority::ppp(
+                &cfg.speed,
+                &router.pppoe.sources(&cfg.speed),
+                &bd.pppoe_default_rate,
+            )?,
+            factors: router.pppoe.factors(bd, None),
             cap: &cfg.backstop_caps.pppoe,
             node: if router.pppoe.per_plan_node {
                 &cfg.nodes.ppp_plan
@@ -431,8 +435,28 @@ pub fn legacy_issues(
             let SourceOrigin::Subscribers { group, .. } = &source.origin else {
                 unreachable!()
             };
-            if !same_factor(group.factors.down, expected.factors.0)
-                || !same_factor(group.factors.up, expected.factors.1)
+            // The source of a PPP profile node with its own factors expects those factors.
+            let source_factors = if selection.scope.kind == SourceKind::Ppp {
+                router
+                    .pppoe
+                    .profiles
+                    .iter()
+                    .find(|p| {
+                        source.id
+                            == format!(
+                                "source-{}",
+                                crate::topology::group_node_id(
+                                    &router.name,
+                                    &crate::sources::GroupKey::PppPlan(p.name.clone())
+                                )
+                            )
+                    })
+                    .map_or(expected.factors, |p| (p.download_factor, p.upload_factor))
+            } else {
+                expected.factors
+            };
+            if !same_factor(group.factors.down, source_factors.0)
+                || !same_factor(group.factors.up, source_factors.1)
             {
                 issue(
                     &mut out,
@@ -495,8 +519,8 @@ pub fn legacy_issues(
                 match node.capacity {
                     CapacityPolicy::Automatic { factors } => {
                         if let FactorChoice::Override(f) = factors
-                            && (!same_factor(f.down, expected.factors.0)
-                                || !same_factor(f.up, expected.factors.1))
+                            && (!same_factor(f.down, source_factors.0)
+                                || !same_factor(f.up, source_factors.1))
                         {
                             issue(&mut out, selection, &node.id, PolicyIssueKind::GroupFactors);
                         }
