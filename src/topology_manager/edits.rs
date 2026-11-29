@@ -158,6 +158,8 @@ pub enum Edit {
     FailbackRelease,
     #[serde(rename = "routing.rebalance")]
     RoutingRebalance { apply: bool },
+    #[serde(rename = "wan.rebalance")]
+    WanRebalance { apply: bool },
     #[serde(rename = "link.remove")]
     LinkRemove { parent: String, child: String },
     #[serde(rename = "card.capacity")]
@@ -2112,7 +2114,10 @@ pub fn apply(
         Edit::AllocationDefault { mode } => {
             d.catalog.as_mut().expect("enrolled").allocation = *mode;
         }
-        Edit::FailbackRelease | Edit::WanAdopt | Edit::RoutingRebalance { .. } => {
+        Edit::FailbackRelease
+        | Edit::WanAdopt
+        | Edit::RoutingRebalance { .. }
+        | Edit::WanRebalance { .. } => {
             return Err(invalid(
                 "the service runs this edit with its own router data",
             ));

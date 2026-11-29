@@ -2676,6 +2676,9 @@ where
         if let crate::topology_manager::edits::Edit::RoutingRebalance { apply } = edit {
             return self.routing_rebalance(expected_revision, apply);
         }
+        if let crate::topology_manager::edits::Edit::WanRebalance { apply } = edit {
+            return self.wan_rebalance(expected_revision, apply).await;
+        }
         use crate::topology_manager::edits::Edit as E;
         let edit = match edit {
             E::RouterSourcesSet {
@@ -3080,6 +3083,95 @@ where
             self.publish_web_view(now);
         }
         Ok(serde_json::json!({"revision": expected_revision, "moves": count}))
+    }
+
+    /// `wan.rebalance` (UX Phase 5): the one Rebalance of the canvas. It moves subscribers
+    /// between the WANs that are up: the routing of cards without a WAN link, the group
+    /// instances, and the WANs that wait for a Rebalance. `apply: false` only counts. The answer
+    /// has `moves` and `pairs` (`[from WAN name, to WAN name, count]`).
+    async fn wan_rebalance(
+        &mut self,
+        expected_revision: u64,
+        apply: bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use crate::topology_manager::layout::NodeKind;
+        let doc = self
+            .api_document()?
+            .ok_or_else(|| rule("not_initialized: initialize the topology first".into()))?;
+        if doc.revision != expected_revision {
+            return Err(rule("the registry revision is stale".into()));
+        }
+        let catalog = doc.catalog.clone().unwrap_or_default();
+        let wan_of = |id: &str| -> Option<String> {
+            let mut cursor = catalog.nodes.iter().find(|n| n.id == id);
+            while let Some(n) = cursor {
+                if n.kind == NodeKind::Wan {
+                    return Some(n.id.clone());
+                }
+                cursor = n
+                    .parent
+                    .as_deref()
+                    .and_then(|p| catalog.nodes.iter().find(|x| x.id == p));
+            }
+            None
+        };
+        let mut pairs: std::collections::BTreeMap<(String, String), u64> = Default::default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // The routing first: it reads the cached preview, which a group commit clears.
+        if let Some((current, _, next)) = self.rebalanced(now) {
+            for (id, to) in &next.assigned {
+                if let Some(from) = current.assigned.get(id).filter(|f| *f != to) {
+                    *pairs.entry((from.clone(), to.clone())).or_default() += 1;
+                }
+            }
+            if apply {
+                self.routing_rebalance(expected_revision, true)?;
+            }
+        }
+        let group = crate::topology_manager::edits::Edit::Rebalance { source_id: None };
+        match self.api_edit_propose(expected_revision, group).await {
+            Ok(proposal) => {
+                for m in proposal["moves"].as_array().into_iter().flatten() {
+                    let from = m["from"].as_str().and_then(&wan_of);
+                    let to = m["to"].as_str().and_then(&wan_of);
+                    if let (Some(from), Some(to)) = (from, to)
+                        && from != to
+                    {
+                        *pairs.entry((from, to)).or_default() += 1;
+                    }
+                }
+                match proposal["proposal_id"].as_str() {
+                    Some(id) if apply => {
+                        let id = id.to_owned();
+                        self.api_edit_confirm(&id)?;
+                    }
+                    _ => self.edit_proposal = None,
+                }
+            }
+            // Only groups with one instance: the routing is the whole Rebalance.
+            Err(e) if format!("{e:#}").contains("no group has two or more instances") => {}
+            Err(e) => return Err(e),
+        }
+        if apply {
+            if let Some(monitor) = &self.wan_monitor {
+                monitor.release_waiting();
+            }
+            self.reconcile_requested = true;
+            self.publish_web_view(now);
+        }
+        let name = crate::topology_manager::wan_events::names(Some(&catalog));
+        let moves: u64 = pairs.values().sum();
+        let pairs: Vec<serde_json::Value> = pairs
+            .into_iter()
+            .map(|((from, to), n)| serde_json::json!([name(&from), name(&to), n]))
+            .collect();
+        Ok(serde_json::json!({
+            "revision": self.api_document()?.map_or(expected_revision, |d| d.revision),
+            "moves": moves,
+            "pairs": pairs,
+        }))
     }
 
     /// Subscriber to pinned WAN node, from the registry policies.

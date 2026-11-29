@@ -1214,3 +1214,78 @@ async fn legacy_writer_gives_the_wan_monitor_its_wans() {
     );
     assert!(view.contains_key("wanB"));
 }
+
+// UX Phase 5: one Rebalance action.
+
+/// An enrolled runner with two WANs and every subscriber routed through `wan`.
+async fn lopsided(e: &Env, wan: &str) -> Runner<FakeConnector> {
+    let mut r = enrolled(e).await;
+    add_wans(&mut r, true);
+    let dir = e.state.join("topology-manager");
+    let mut state = crate::topology_manager::routing_balance::RoutingState::default();
+    for s in &r.api_document().unwrap().unwrap().subscribers {
+        state.assigned.insert(s.id.clone(), wan.into());
+    }
+    state.save(&dir).unwrap();
+    r.routing = None;
+    r
+}
+
+fn rebalance(apply: bool) -> web_contract::topology::BuilderEdit {
+    web_contract::topology::BuilderEdit::WanRebalance { apply }
+}
+
+#[tokio::test]
+async fn wan_rebalance_dry_run_counts_and_changes_nothing() {
+    let e = env();
+    let mut r = lopsided(&e, "wanA").await;
+    r.api_preview_refresh().await.unwrap();
+    let state = e
+        .state
+        .join("topology-manager")
+        .join(crate::topology_manager::routing_balance::FILE);
+    let before = std::fs::read(&state).unwrap();
+    let revision = r.api_document().unwrap().unwrap().revision;
+    let answer = r.api_edit_apply(revision, &rebalance(false)).await.unwrap();
+    assert!(answer["moves"].as_u64().unwrap() > 0, "{answer}");
+    assert_eq!(answer["pairs"][0][0], "wanA");
+    assert_eq!(answer["pairs"][0][1], "wanB");
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert_eq!(r.api_document().unwrap().unwrap().revision, revision);
+}
+
+#[tokio::test]
+async fn wan_rebalance_applies_routing_and_skips_single_instance_groups() {
+    let e = env();
+    let mut r = lopsided(&e, "wanA").await;
+    r.api_preview_refresh().await.unwrap();
+    let revision = r.api_document().unwrap().unwrap().revision;
+    let count = r.api_edit_apply(revision, &rebalance(false)).await.unwrap()["moves"]
+        .as_u64()
+        .unwrap();
+    let answer = r.api_edit_apply(revision, &rebalance(true)).await.unwrap();
+    assert_eq!(answer["moves"].as_u64(), Some(count));
+    r.api_preview_refresh().await.unwrap();
+    let again = r.api_document().unwrap().unwrap().revision;
+    let after = r.api_edit_apply(again, &rebalance(false)).await.unwrap();
+    assert_eq!(after["moves"].as_u64(), Some(0), "balanced after the run");
+}
+
+#[tokio::test]
+async fn wan_rebalance_never_moves_onto_a_down_wan_and_keeps_it_down() {
+    use crate::topology_manager::wan_health::WanState;
+    let e = env();
+    let mut r = lopsided(&e, "wanB").await;
+    let monitor = crate::wan_monitor::Handle::new(&r.cfg);
+    r.wan_monitor = Some(monitor.clone());
+    r.prepare_topology(AGE).await.unwrap();
+    fail_wan_a(&monitor, unix_now());
+    r.api_preview_refresh().await.unwrap();
+    let revision = r.api_document().unwrap().unwrap().revision;
+    let answer = r.api_edit_apply(revision, &rebalance(true)).await.unwrap();
+    assert_eq!(answer["moves"].as_u64(), Some(0), "{answer}");
+    assert_eq!(
+        monitor.snapshot(unix_now()).0["wanA"].state,
+        WanState::Unavailable
+    );
+}

@@ -1040,6 +1040,10 @@ pub enum BuilderEdit {
     /// subscribers that would change WAN; `apply: true` changes them.
     #[serde(rename = "routing.rebalance")]
     RoutingRebalance { apply: bool },
+    /// The one Rebalance of the canvas (UX Phase 5): move subscribers between the WANs that are
+    /// up (routing, group instances, and WANs that wait). `apply: false` only counts them.
+    #[serde(rename = "wan.rebalance")]
+    WanRebalance { apply: bool },
     /// Remove the canvas link from `parent` to `child` (node IDs). The only link moves the child
     /// card to the top level with its children; one of several WAN links removes that instance.
     #[serde(rename = "link.remove")]
