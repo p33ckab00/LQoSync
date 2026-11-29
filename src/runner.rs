@@ -775,6 +775,9 @@ where
         )
         .ok();
         let wan_routers = self.wan_routers(doc.as_ref());
+        let events = crate::topology_manager::wan_events::load(
+            &Path::new(&self.cfg.runtime.state_dir).join("topology-manager"),
+        );
         let view =
             crate::topology_manager::web_view::project(&crate::topology_manager::web_view::Input {
                 doc: doc.as_ref(),
@@ -800,6 +803,7 @@ where
                 routing_moves,
                 routing: routing.as_ref(),
                 saved: self.routing.as_ref(),
+                events: &events,
                 wan_discovery: self.wan_discovery.as_ref(),
                 wan_routers: &wan_routers,
             });
@@ -3057,7 +3061,20 @@ where
                 true,
                 now,
             );
-            next.save(&Path::new(&self.cfg.runtime.state_dir).join("topology-manager"))?;
+            let dir = Path::new(&self.cfg.runtime.state_dir).join("topology-manager");
+            let doc = self.api_document().ok().flatten();
+            let events = crate::topology_manager::wan_events::from_reasons(
+                &current,
+                &next,
+                &crate::topology_manager::wan_events::names(
+                    doc.as_ref().and_then(|d| d.catalog.as_ref()),
+                ),
+                now,
+            );
+            if let Err(e) = crate::topology_manager::wan_events::record(&dir, &events) {
+                eprintln!("warning: cannot write the WAN events: {e:#}");
+            }
+            next.save(&dir)?;
             self.routing = Some(next);
             self.reconcile_requested = true;
             self.publish_web_view(now);
@@ -3156,6 +3173,15 @@ where
         crate::topology_manager::routing_balance::explain(
             previous, &mut next, pins, &down, false, now,
         );
+        let events = crate::topology_manager::wan_events::from_reasons(
+            previous,
+            &next,
+            &crate::topology_manager::wan_events::names(Some(catalog)),
+            now,
+        );
+        if let Err(e) = crate::topology_manager::wan_events::record(&dir, &events) {
+            eprintln!("warning: cannot write the WAN events: {e:#}");
+        }
         if &next != previous {
             if let Err(e) = next.save(&dir) {
                 eprintln!("warning: cannot write the routing balance: {e:#}");

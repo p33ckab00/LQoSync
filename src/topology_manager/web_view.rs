@@ -47,6 +47,8 @@ pub struct Input<'a> {
     pub routing: Option<&'a crate::topology_manager::routing_balance::RoutingState>,
     /// The saved routing state: the source of the WAN reasons (UX Phase 4B).
     pub saved: Option<&'a crate::topology_manager::routing_balance::RoutingState>,
+    /// The service events of the WAN failover, oldest first (UX Phase 5).
+    pub events: &'a [crate::topology_manager::wan_events::WanEvent],
     /// The last WAN discovery answer (`wan::answer`), and the names of the WAN routers.
     pub wan_discovery: Option<&'a Value>,
     pub wan_routers: &'a std::collections::BTreeSet<String>,
@@ -118,6 +120,16 @@ pub fn project(input: &Input<'_>) -> TopologyView {
                 state: name(&w.state),
                 quality_percent: w.quality_percent,
                 error: w.error.clone(),
+                down_since: w.down_since,
+                moved: input.saved.map_or(0, |s| {
+                    s.reasons
+                        .values()
+                        .filter(|r| {
+                            r.kind == crate::topology_manager::routing_balance::ReasonKind::Failover
+                                && r.from.as_deref() == Some(node.id.as_str())
+                        })
+                        .count() as u64
+                }),
             }
         });
         // Only a node with a subscriber source can become inactive.
@@ -337,11 +349,9 @@ pub fn project(input: &Input<'_>) -> TopologyView {
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
         publication: input.publication.map(publication),
         history: {
-            let mut records: Vec<_> = input.history.iter().collect();
-            records.sort_by_key(|r| std::cmp::Reverse(r.at));
-            records
-                .into_iter()
-                .take(HISTORY)
+            let mut changes: Vec<WebChange> = input
+                .history
+                .iter()
                 .map(|r| {
                     let receipt = r.view();
                     WebChange {
@@ -353,7 +363,18 @@ pub fn project(input: &Input<'_>) -> TopologyView {
                         revision: receipt.revision,
                     }
                 })
-                .collect()
+                .chain(input.events.iter().map(|e| WebChange {
+                    at: e.at,
+                    actor: "service".into(),
+                    change: e.text.clone(),
+                    state: "saved".into(),
+                    base_revision: String::new(),
+                    revision: None,
+                }))
+                .collect();
+            changes.sort_by_key(|c| std::cmp::Reverse(c.at));
+            changes.truncate(HISTORY);
+            changes
         },
         layout_revision: input.layout.map(|l| l.revision.to_string()),
         layout_direction: input.layout.map(|l| l.direction).unwrap_or_default(),

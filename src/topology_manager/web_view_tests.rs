@@ -202,6 +202,7 @@ fn input<'a>(
         routing_moves: 0,
         routing: None,
         saved: None,
+        events: &[],
         wan_discovery: None,
         wan_routers: &NO_ROUTERS,
     }
@@ -1216,4 +1217,56 @@ fn the_output_target_is_copied() {
     assert_eq!(project(&i).output_target, None);
     i.output_target = Some("v3_network");
     assert_eq!(project(&i).output_target.as_deref(), Some("v3_network"));
+}
+
+// UX Phase 5: the down time, the moved count, and the service events.
+
+#[test]
+fn a_down_wan_shows_its_time_and_moved_count() {
+    use crate::topology_manager::wan_health::WanState;
+    use crate::wan_monitor::WanView;
+    let d = routed_doc();
+    let wan = std::collections::HashMap::from([(
+        "wan1".to_string(),
+        WanView {
+            state: WanState::Unavailable,
+            quality_percent: None,
+            error: None,
+            down_since: Some(42),
+        },
+    )]);
+    let saved = failover_from_w0(routed(&[("sub-1", "wan2")]));
+    let mut saved = saved;
+    saved.reasons.get_mut("sub-1").unwrap().from = Some("wan1".into());
+    let mut i = input(Some(&d), None, None);
+    i.wan = Some(&wan);
+    i.saved = Some(&saved);
+    let v = project(&i);
+    let health = v
+        .nodes
+        .iter()
+        .find(|n| n.id == "wan1")
+        .unwrap()
+        .wan_health
+        .clone()
+        .unwrap();
+    assert_eq!((health.down_since, health.moved), (Some(42), 1));
+}
+
+#[test]
+fn service_events_join_the_history() {
+    use crate::topology_manager::wan_events::WanEvent;
+    let d = doc();
+    let events = [WanEvent {
+        at: 77,
+        text: "WAN1 down · 37 subscribers to WAN2".into(),
+    }];
+    let mut i = input(Some(&d), None, None);
+    i.events = &events;
+    let v = project(&i);
+    let e = &v.history[0];
+    assert_eq!(
+        (e.at, e.actor.as_str(), e.change.as_str(), e.state.as_str()),
+        (77, "service", "WAN1 down · 37 subscribers to WAN2", "saved")
+    );
 }

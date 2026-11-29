@@ -253,6 +253,12 @@ pub struct WanHealthView {
     /// The last probe error, for example a missing `test` policy of the API user.
     #[serde(default)]
     pub error: Option<String>,
+    /// Unix seconds when the WAN became not available (UX Phase 5).
+    #[serde(default)]
+    pub down_since: Option<u64>,
+    /// The subscribers that a failover moved off this WAN.
+    #[serde(default)]
+    pub moved: u64,
 }
 
 fn yes() -> bool {

@@ -18,6 +18,7 @@ pub mod resolver;
 pub mod routing_balance;
 pub mod speed_explain;
 pub mod wan;
+pub mod wan_events;
 pub mod wan_health;
 pub mod wan_lists;
 pub mod web_receipts;
