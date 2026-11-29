@@ -147,6 +147,30 @@ pub fn fit(bounds: [f64; 4], viewport: [f64; 2]) -> (f64, f64, f64) {
     )
 }
 
+/// The smallest zoom of an automatic fit: a 14 px card name is then at least 12 px on screen.
+pub const READABLE_ZOOM: f64 = 0.86;
+/// A narrower view (a phone or a tablet) keeps the plain fit: an overview of every card.
+pub const READABLE_MIN_WIDTH: f64 = 900.0;
+
+/// The fit of `fit`, but at least `READABLE_ZOOM`. Content that is then wider or taller than
+/// `viewport` starts at its left or top edge, and the user pans to the rest.
+pub fn fit_readable(bounds: [f64; 4], viewport: [f64; 2]) -> (f64, f64, f64) {
+    let plain = fit(bounds, viewport);
+    if plain.0 >= READABLE_ZOOM || viewport[0] < READABLE_MIN_WIDTH {
+        return plain;
+    }
+    let z = READABLE_ZOOM;
+    let pan = |i: usize| {
+        let size = (bounds[i + 2] - bounds[i]) * z;
+        if size <= viewport[i] {
+            (viewport[i] - size) / 2.0 - bounds[i] * z
+        } else {
+            -bounds[i] * z
+        }
+    };
+    (z, pan(0), pan(1))
+}
+
 pub fn clamp_zoom(z: f64) -> f64 {
     z.clamp(0.25, 2.0)
 }
@@ -297,6 +321,28 @@ mod tests {
                 assert_eq!(overlaps(&cards, &at), None, "{d:?} {n} cards");
             }
         }
+    }
+
+    #[test]
+    fn a_readable_fit_keeps_the_zoom_and_starts_at_the_left() {
+        // Wide content: the plain fit is below the readable zoom.
+        let wide = [100.0, 50.0, 2100.0, 450.0];
+        let view = [1000.0, 800.0];
+        assert!(fit(wide, view).0 < READABLE_ZOOM);
+        let (z, x, y) = fit_readable(wide, view);
+        assert_eq!(z, READABLE_ZOOM);
+        assert_eq!(x, -100.0 * z, "the first column is at the left edge");
+        let h = 400.0 * z;
+        assert!(
+            ((view[1] - h) / 2.0 - 50.0 * z - y).abs() < 1e-9,
+            "centered in height"
+        );
+        // Content that fits readably keeps the plain fit.
+        let small = [0.0, 0.0, 500.0, 300.0];
+        assert_eq!(fit_readable(small, view), fit(small, view));
+        // A phone or tablet view keeps the plain fit: an overview of every card.
+        let narrow = [700.0, 800.0];
+        assert_eq!(fit_readable(wide, narrow), fit(wide, narrow));
     }
 
     #[test]
