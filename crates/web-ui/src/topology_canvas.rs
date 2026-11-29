@@ -1103,9 +1103,15 @@ pub(crate) fn Canvas(
                 .map(|(i, o)| (i.wans.clone(), o.ribbons.clone()))
                 .unwrap_or_default()
         });
+        // A selected card lights its whole path, up to the WAN and down to the Service cards.
+        let path = sel
+            .as_deref()
+            .and_then(|s| sk.with(|k| k.as_ref().map(|(_, o)| crate::sankey::lit(o, s))))
+            .unwrap_or_default();
         list.into_iter()
-            .map(|r| {
-                let active = sel.as_deref().is_some_and(|s| s == r.from || s == r.to)
+            .enumerate()
+            .map(|(index, r)| {
+                let active = path.contains(&index)
                     || link
                         .as_ref()
                         .is_some_and(|(a, b, w)| *a == r.from && *b == r.to && *w == r.wan);

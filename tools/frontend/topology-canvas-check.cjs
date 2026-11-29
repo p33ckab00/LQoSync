@@ -288,7 +288,9 @@ const fs=require('node:fs');
     const north=canvas.getByRole('button',{name:/^WAN North,/});
     await north.click();
     assert.equal(await north.getAttribute('aria-pressed'),'true');
-    assert.equal(await canvas.locator('path.sankey-ribbon.active').count(),2,'the stream of WAN North stands out: Core → WAN North → LibreQoS');
+    // UX Phase 5: the whole stream of WAN North lights, from the Core card down to the Service cards.
+    assert.equal(await canvas.locator('path.sankey-ribbon.active').count(),5,'the stream of WAN North stands out: Core → WAN North → LibreQoS → Distro → Profile → Service');
+    assert.ok(await canvas.locator('path.sankey-ribbon.active[data-to^="tier:"]').count()>0,'down to a Service card');
     // The popover: the card rate, one line for each WAN, and the way to the full settings.
     const pop=page.getByRole('dialog',{name:'WAN North details'});await pop.waitFor();
     await pop.getByText(/Mbps/).first().waitFor();

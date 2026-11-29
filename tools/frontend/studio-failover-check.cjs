@@ -60,6 +60,12 @@ const fs=require('node:fs');
     await icon.click();
     await page.waitForFunction(()=>document.body.innerText.includes('Rebalanced · 2 subscribers WAN South → WAN North'),null,{timeout:15000});
     assert.equal(sent[1].apply,true);
+    // A selected group card lights its whole path: up to the WAN and down to its Service card.
+    await canvas.locator('.canvas-node[data-node-id="source:access-ppp"]').click();
+    await page.waitForFunction(()=>document.querySelectorAll('path.sankey-ribbon.active[data-to="lqos"]').length>0,null,{timeout:15000});
+    assert.ok(await canvas.locator('path.sankey-ribbon.active[data-to="tier:ppp"]').count()>0,'down to the Service card');
+    assert.equal(await canvas.locator('path.sankey-ribbon.active[data-to="tier:dhcp"]').count(),0,'not the other service');
+    await page.keyboard.press('Escape');
     await page.screenshot({path:`${out}/failover-1440.png`});
     assert.deepEqual(errors,[]);
     console.log('studio-failover-check: ok');

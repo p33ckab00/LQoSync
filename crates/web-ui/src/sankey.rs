@@ -60,7 +60,7 @@ pub struct Ribbon {
     pub live: Option<f64>,
     pub d: String,
     /// The live band inside the ribbon: its height (live ÷ capacity, at most the full band)
-    /// and its path, top-aligned in the ribbon.
+    /// and its path, centered in the ribbon.
     pub live_h: f64,
     pub d_live: Option<String>,
     /// The lanes of a ribbon that skips columns: column, top, and height. A lane holds space
@@ -424,6 +424,35 @@ pub fn thread(s: &Sankey, ids: &[String]) -> Option<String> {
 pub const LQOS: &str = "lqos";
 
 /// The Core card of a router: the router of the WAN sources.
+/// The ribbons that a selected card lights (UX Phase 5): every ribbon on a path through `card`,
+/// up to the first column and down to the last, of the WAN streams that enter or leave it.
+pub fn lit(s: &Sankey, card: &str) -> std::collections::HashSet<usize> {
+    let wans: std::collections::HashSet<&Option<String>> = s
+        .ribbons
+        .iter()
+        .filter(|r| r.from == card || r.to == card)
+        .map(|r| &r.wan)
+        .collect();
+    let mut out = std::collections::HashSet::new();
+    // Up (`true`: follow `to` → `from`) and down, from the selected card.
+    for up in [true, false] {
+        let mut frontier = vec![card.to_string()];
+        while let Some(c) = frontier.pop() {
+            for (i, r) in s.ribbons.iter().enumerate() {
+                let (near, far) = if up {
+                    (&r.to, &r.from)
+                } else {
+                    (&r.from, &r.to)
+                };
+                if *near == c && wans.contains(&r.wan) && out.insert(i) {
+                    frontier.push(far.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn core_id(router: &str) -> String {
     format!("core:{router}")
 }
@@ -835,9 +864,12 @@ pub fn layout(input: &Input, order: &[String]) -> Sankey {
             let lane_x = |c: usize| c as f64 * (CARD_W + COL_GAP);
             // A band of height `h`, top-aligned in the ribbon: top edge forward through each
             // lane, bottom edge back.
-            let shape = |h: f64| {
+            // `o`: the offset of the band from the top edge of the ribbon.
+            let shape = |o: f64, h: f64| {
+                let (y0a, y1a) = (y0a + o, y1a + o);
                 let (mut d, mut cx, mut cy) = (format!("M{x0},{y0a}"), x0, y0a);
                 for &(c, ly, _) in &lanes {
+                    let ly = ly + o;
                     let (lx, mid) = (lane_x(c), (cx + lane_x(c)) / 2.0);
                     d += &format!(" C{mid},{cy} {mid},{ly} {lx},{ly} L{},{ly}", lx + CARD_W);
                     (cx, cy) = (lx + CARD_W, ly);
@@ -846,6 +878,7 @@ pub fn layout(input: &Input, order: &[String]) -> Sankey {
                 d += &format!(" C{mid},{cy} {mid},{y1a} {x1},{y1a} L{x1},{}", y1a + h);
                 (cx, cy) = (x1, y1a + h);
                 for &(c, ly, _) in lanes.iter().rev() {
+                    let ly = ly + o;
                     let (rx, mid) = (lane_x(c) + CARD_W, (cx + lane_x(c) + CARD_W) / 2.0);
                     d += &format!(
                         " C{mid},{cy} {mid},{} {rx},{} L{},{}",
@@ -870,9 +903,10 @@ pub fn layout(input: &Input, order: &[String]) -> Sankey {
                 wan: s.wan.clone(),
                 value: s.value,
                 live: s.live,
-                d: shape(h),
+                d: shape(0.0, h),
                 live_h,
-                d_live: (live_h > 0.0).then(|| shape(live_h)),
+                // The live band is centered in its ribbon, where the eye follows the flow.
+                d_live: (live_h > 0.0).then(|| shape((h - live_h) / 2.0, live_h)),
                 lanes,
                 service: service_of(&s.to),
             }
@@ -1372,6 +1406,82 @@ mod tests {
         assert_eq!(i.card_live, vec![("wan-2".to_string(), 40.0)]);
         t.wan_stale = true;
         assert!(input(&capacity_summary(), Some(&t)).card_live.is_empty());
+    }
+
+    /// The y of the first point of a path: "M x,y ...".
+    fn first_y(d: &str) -> f64 {
+        d.trim_start_matches('M')
+            .split([',', ' '])
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn live_band_is_centered_in_its_ribbon() {
+        let mut input = live(&["a", "b"], vec![seg("a", "b", None, 400.0)], &[]);
+        input.metric = Metric::Capacity;
+        input.segments[0].live = Some(100.0);
+        let s = layout(&input, &[]);
+        let r = &s.ribbons[0];
+        let h = MAX_BAND;
+        assert!((r.live_h - h / 4.0).abs() < 1e-9);
+        let expected = first_y(&r.d) + (h - r.live_h) / 2.0;
+        assert!(
+            (first_y(r.d_live.as_deref().unwrap()) - expected).abs() < 1e-9,
+            "the live band sits in the middle of its ribbon"
+        );
+    }
+
+    fn lit_of(s: &Sankey, card: &str) -> Vec<(String, String)> {
+        let mut v: Vec<_> = lit(s, card)
+            .into_iter()
+            .map(|i| (s.ribbons[i].from.clone(), s.ribbons[i].to.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn pair(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    fn streams() -> Sankey {
+        layout(
+            &live(
+                &["w1", "w2", "l", "d1", "d2", "p"],
+                vec![
+                    seg("w1", "l", Some("w1"), 10.0),
+                    seg("w2", "l", Some("w2"), 10.0),
+                    seg("l", "d1", Some("w1"), 10.0),
+                    seg("l", "d2", Some("w2"), 10.0),
+                    seg("d1", "p", Some("w1"), 10.0),
+                ],
+                &["w1", "w2"],
+            ),
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_selected_middle_card_lights_up_and_down() {
+        let s = streams();
+        assert_eq!(
+            lit_of(&s, "d1"),
+            vec![pair("d1", "p"), pair("l", "d1"), pair("w1", "l")]
+        );
+        assert_eq!(
+            lit_of(&s, "l").len(),
+            5,
+            "a shared card lights every stream through it"
+        );
+    }
+
+    #[test]
+    fn a_selected_wan_lights_only_its_streams() {
+        let s = streams();
+        assert_eq!(lit_of(&s, "w2"), vec![pair("l", "d2"), pair("w2", "l")]);
     }
 
     #[test]
