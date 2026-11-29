@@ -439,6 +439,73 @@ impl RouterCfg {
 pub struct PppoeCfg {
     pub enabled: bool,
     pub per_plan_node: bool,
+    /// The PPP rate order of this router. Absent: `[speed] pppoe_sources`.
+    #[serde(default)]
+    pub speed_sources: Option<Vec<PppSource>>,
+    /// The sources of the order that are off; they keep their place (owner, 2026-11-29).
+    #[serde(default)]
+    pub speed_sources_off: Vec<PppSource>,
+    /// The PPP group factors of this router. Absent: `pppoe_aggregate_factor`.
+    #[serde(default)]
+    pub download_factor: Option<f64>,
+    #[serde(default)]
+    pub upload_factor: Option<f64>,
+    /// Factors of one PPP profile node (needs `per_plan_node = true`).
+    #[serde(default)]
+    pub profiles: Vec<PppProfileCfg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PppProfileCfg {
+    pub name: String,
+    pub download_factor: f64,
+    pub upload_factor: f64,
+}
+
+impl PppoeCfg {
+    /// The full PPP rate order of this router, with the sources that are off.
+    pub fn order<'a>(&'a self, speed: &'a Speed) -> &'a [PppSource] {
+        self.speed_sources
+            .as_deref()
+            .unwrap_or(&speed.pppoe_sources)
+    }
+
+    /// The PPP sources that the service reads, in order: the order without the sources that
+    /// are off.
+    pub fn sources(&self, speed: &Speed) -> Vec<PppSource> {
+        self.order(speed)
+            .iter()
+            .copied()
+            .filter(|s| !self.speed_sources_off.contains(s))
+            .collect()
+    }
+
+    /// The download and upload factors of a PPP group: the profile entry, then the router keys,
+    /// then `pppoe_aggregate_factor`.
+    pub fn factors(&self, bd: &BandwidthDefaults, profile: Option<&str>) -> (f64, f64) {
+        if let Some(p) = profile.and_then(|n| self.profiles.iter().find(|p| p.name == n)) {
+            return (p.download_factor, p.upload_factor);
+        }
+        (
+            self.download_factor.unwrap_or(bd.pppoe_aggregate_factor),
+            self.upload_factor.unwrap_or(bd.pppoe_aggregate_factor),
+        )
+    }
+}
+
+impl PppSource {
+    /// The config name.
+    pub fn name(self) -> &'static str {
+        match self {
+            PppSource::SecretComment => "secret_comment",
+            PppSource::ActiveComment => "active_comment",
+            PppSource::ProfileComment => "profile_comment",
+            PppSource::ProfileRateLimit => "profile_rate_limit",
+            PppSource::ProfileName => "profile_name",
+            PppSource::Default => "default",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -944,6 +1011,82 @@ impl Config {
                         v.is_finite() && v >= floor,
                         "config: router \"{}\": dhcp.clients {mac} {k} must be a number of at least bandwidth_defaults.max_floor_mbps ({floor})",
                         r.name
+                    );
+                }
+            }
+            // The PPP speed settings of the router (Phase 2 gaps 2 and 3).
+            let p = &r.pppoe;
+            if let Some(order) = &p.speed_sources {
+                ensure!(
+                    !order.is_empty(),
+                    "config: router \"{}\": pppoe.speed_sources is empty",
+                    r.name
+                );
+            }
+            for (key, list) in [
+                ("speed_sources", p.speed_sources.as_deref().unwrap_or(&[])),
+                ("speed_sources_off", p.speed_sources_off.as_slice()),
+            ] {
+                for (i, s) in list.iter().enumerate() {
+                    ensure!(
+                        !list[..i].contains(s),
+                        "config: router \"{}\": pppoe.{key} lists {} twice",
+                        r.name,
+                        s.name()
+                    );
+                }
+            }
+            for s in &p.speed_sources_off {
+                ensure!(
+                    p.order(&self.speed).contains(s),
+                    "config: router \"{}\": pppoe.speed_sources_off names {}, which is not in the speed order",
+                    r.name,
+                    s.name()
+                );
+            }
+            ensure!(
+                !p.sources(&self.speed).is_empty(),
+                "config: router \"{}\": every speed source is off; keep one source on",
+                r.name
+            );
+            for (k, v) in [
+                ("download_factor", p.download_factor),
+                ("upload_factor", p.upload_factor),
+            ] {
+                if let Some(v) = v {
+                    ensure!(
+                        v.is_finite() && v > 0.0 && v <= 100_000.0,
+                        "config: router \"{}\": pppoe.{k} must be > 0 and <= 100000, not {v}",
+                        r.name
+                    );
+                }
+            }
+            ensure!(
+                p.profiles.is_empty() || p.per_plan_node,
+                "config: router \"{}\": pppoe.profiles need per_plan_node = true",
+                r.name
+            );
+            for (i, pr) in p.profiles.iter().enumerate() {
+                ensure!(
+                    !pr.name.trim().is_empty(),
+                    "config: router \"{}\": a pppoe profile name is empty",
+                    r.name
+                );
+                ensure!(
+                    !p.profiles[..i].iter().any(|x| x.name == pr.name),
+                    "config: router \"{}\": pppoe profile \"{}\" is listed twice",
+                    r.name,
+                    pr.name
+                );
+                for (k, v) in [
+                    ("download_factor", pr.download_factor),
+                    ("upload_factor", pr.upload_factor),
+                ] {
+                    ensure!(
+                        v.is_finite() && v > 0.0 && v <= 100_000.0,
+                        "config: router \"{}\": pppoe profile \"{}\" {k} must be > 0 and <= 100000, not {v}",
+                        r.name,
+                        pr.name
                     );
                 }
             }
@@ -1943,6 +2086,118 @@ mod tests {
         let e = Config::from_toml_str(&ok.replace("chat_id=", "max_message_chars=50\nchat_id="))
             .unwrap_err();
         assert!(format!("{e:#}").contains("max_message_chars"), "{e:#}");
+    }
+}
+
+#[cfg(test)]
+mod ppp_speed_tests {
+    use super::*;
+
+    const R: &str =
+        "[[routers]]\nname='R1'\naddress='192.0.2.1'\nusername='u'\npassword_file='/x'\n";
+
+    fn cfg(pppoe: &str) -> anyhow::Result<Config> {
+        Config::from_toml_str(&format!("{R}[routers.pppoe]\nenabled=true\n{pppoe}"))
+    }
+
+    #[test]
+    fn ppp_speed_keys_default_to_the_global_settings() {
+        let c = cfg("").unwrap();
+        let r = &c.routers[0];
+        let agg = c.bandwidth_defaults.pppoe_aggregate_factor;
+        assert_eq!(r.pppoe.sources(&c.speed), c.speed.pppoe_sources);
+        assert_eq!(
+            r.pppoe.factors(&c.bandwidth_defaults, Some("Gold")),
+            (agg, agg)
+        );
+    }
+
+    #[test]
+    fn ppp_router_and_profile_settings_win() {
+        let c = cfg(
+            "per_plan_node=true\nspeed_sources=['profile_rate_limit','default']\ndownload_factor=0.8\n\
+             [[routers.pppoe.profiles]]\nname='Gold'\ndownload_factor=0.9\nupload_factor=0.7\n",
+        )
+        .unwrap();
+        let r = &c.routers[0];
+        let agg = c.bandwidth_defaults.pppoe_aggregate_factor;
+        assert_eq!(
+            r.pppoe.sources(&c.speed),
+            vec![PppSource::ProfileRateLimit, PppSource::Default]
+        );
+        assert_eq!(r.pppoe.factors(&c.bandwidth_defaults, None), (0.8, agg));
+        assert_eq!(
+            r.pppoe.factors(&c.bandwidth_defaults, Some("Gold")),
+            (0.9, 0.7)
+        );
+        assert_eq!(
+            r.pppoe.factors(&c.bandwidth_defaults, Some("Silver")),
+            (0.8, agg)
+        );
+    }
+
+    #[test]
+    fn ppp_sources_that_are_off_keep_their_place() {
+        let c = cfg(
+            "speed_sources=['secret_comment','profile_comment','default']\nspeed_sources_off=['profile_comment']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.routers[0].pppoe.sources(&c.speed),
+            vec![PppSource::SecretComment, PppSource::Default]
+        );
+        // Without its own order, the switch applies to the global order.
+        let c = cfg("speed_sources_off=['default']\n").unwrap();
+        let global: Vec<_> = c
+            .speed
+            .pppoe_sources
+            .iter()
+            .copied()
+            .filter(|s| *s != PppSource::Default)
+            .collect();
+        assert_eq!(c.routers[0].pppoe.sources(&c.speed), global);
+    }
+
+    #[test]
+    fn ppp_speed_keys_refuse_bad_values() {
+        for (bad, text) in [
+            ("speed_sources=[]\n", "speed_sources is empty"),
+            (
+                "speed_sources=['default','default']\n",
+                "lists default twice",
+            ),
+            ("download_factor=0.0\n", "download_factor"),
+            ("upload_factor=-1.0\n", "upload_factor"),
+            ("download_factor=nan\n", "download_factor"),
+            ("download_factor=1e9\n", "download_factor"),
+            (
+                "speed_sources=['default']\nspeed_sources_off=['default']\n",
+                "every speed source is off",
+            ),
+            (
+                "speed_sources=['default']\nspeed_sources_off=['profile_name']\n",
+                "not in the speed order",
+            ),
+            (
+                "speed_sources=['default','profile_name']\nspeed_sources_off=['profile_name','profile_name']\n",
+                "lists profile_name twice",
+            ),
+            (
+                "per_plan_node=true\n[[routers.pppoe.profiles]]\nname='Gold'\ndownload_factor=1.0\nupload_factor=1.0\n[[routers.pppoe.profiles]]\nname='Gold'\ndownload_factor=1.0\nupload_factor=1.0\n",
+                "listed twice",
+            ),
+            (
+                "per_plan_node=true\n[[routers.pppoe.profiles]]\nname=''\ndownload_factor=1.0\nupload_factor=1.0\n",
+                "profile name is empty",
+            ),
+            (
+                "per_plan_node=false\n[[routers.pppoe.profiles]]\nname='Gold'\ndownload_factor=1.0\nupload_factor=1.0\n",
+                "need per_plan_node = true",
+            ),
+        ] {
+            let e = cfg(bad).unwrap_err();
+            assert!(format!("{e:#}").contains(text), "{bad}: {e:#}");
+        }
     }
 }
 
