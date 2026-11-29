@@ -509,10 +509,6 @@ async fn read<S: RouterSession>(
     }
 }
 
-#[cfg(test)]
-#[path = "snapshots_tests.rs"]
-mod tests;
-
 /// The PPP speed settings that the router uses: its keys, else the global order and factor.
 pub(crate) fn effective_ppp(cfg: &Config, r: &RouterCfg) -> web_contract::routers::PppSpeedSetting {
     let (down, up) = r.pppoe.factors(&cfg.bandwidth_defaults, None);
@@ -529,3 +525,7 @@ pub(crate) fn effective_ppp(cfg: &Config, r: &RouterCfg) -> web_contract::router
         ..crate::router_view::ppp_setting(&r.pppoe)
     }
 }
+
+#[cfg(test)]
+#[path = "snapshots_tests.rs"]
+mod tests;
