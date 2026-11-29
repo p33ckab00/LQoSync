@@ -1308,3 +1308,33 @@ async fn the_last_rebalance_check_is_in_the_view() {
     assert_eq!(check.revision, revision.to_string());
     assert_eq!(check.pairs[0].0, "wanA");
 }
+
+#[tokio::test]
+async fn wan_rebalance_releases_a_waiting_wan() {
+    use crate::topology_manager::wan_health::{Sample, WanState};
+    let e = env();
+    let mut r = enrolled(&e).await;
+    add_wans(&mut r, false);
+    let monitor = crate::wan_monitor::Handle::new(&r.cfg);
+    r.wan_monitor = Some(monitor.clone());
+    r.prepare_topology(AGE).await.unwrap();
+    let now = unix_now();
+    fail_wan_a(&monitor, now - 700);
+    for t in (now - 690..=now).step_by(10) {
+        monitor.observe("wanA", t, Sample::Reply { rtt_us: 10_000 }, None);
+    }
+    assert_eq!(
+        monitor.snapshot(now).0["wanA"].state,
+        WanState::WaitingForRebalance
+    );
+    let revision = r.api_document().unwrap().unwrap().revision;
+    r.api_edit_apply(revision, &rebalance(false)).await.unwrap();
+    let check = r.rebalance_check.clone().unwrap();
+    assert!(check.waiting, "the count says that a WAN waits");
+    assert_eq!(
+        monitor.snapshot(now).0["wanA"].state,
+        WanState::WaitingForRebalance
+    );
+    r.api_edit_apply(revision, &rebalance(true)).await.unwrap();
+    assert_eq!(monitor.snapshot(now).0["wanA"].state, WanState::Up);
+}

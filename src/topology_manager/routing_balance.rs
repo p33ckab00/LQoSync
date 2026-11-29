@@ -296,6 +296,19 @@ pub fn demands(placed: &[Placed], catalog: &super::catalog::TopologyCatalog) -> 
         .collect()
 }
 
+/// `demands` over the evaluation catalog of `wan` (UX Phase 5): a placement on a failover copy
+/// links to the WAN above the copy. `catalog` is the registry catalog.
+pub fn failover_demands(
+    placed: &[Placed],
+    catalog: &super::catalog::TopologyCatalog,
+    wan: &super::wan_health::WanSnapshot,
+) -> Vec<Demand> {
+    demands(
+        placed,
+        &super::failover::evaluation_catalog(catalog, wan, None).catalog,
+    )
+}
+
 /// Every WAN node of the catalog, with its capacity, quality, and WAN monitor state.
 pub fn candidates(
     catalog: &super::catalog::TopologyCatalog,
@@ -532,6 +545,25 @@ mod tests {
             },
         );
         s
+    }
+
+    #[test]
+    fn failover_demands_link_a_copy_of_the_registry_catalog() {
+        use crate::topology_manager::failover::temp_id;
+        use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+        let mut c = crate::topology_manager::catalog::tests::catalog();
+        c.nodes.retain(|n| n.id != "group2");
+        let down = WanSnapshot(std::collections::HashMap::from([(
+            "wan1".to_string(),
+            WanStatus {
+                state: WanState::Unavailable,
+                quality: None,
+                down_since: None,
+            },
+        )]));
+        let placed = [("s0".to_string(), temp_id("group1", "wan2"), 50.0)];
+        let d = failover_demands(&placed, &c, &down);
+        assert_eq!(d[0].linked, vec!["wan2".to_string()]);
     }
 
     #[test]

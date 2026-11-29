@@ -532,6 +532,9 @@ pub struct RebalanceCheck {
     pub moves: u64,
     /// From WAN name, to WAN name, and the number of subscribers.
     pub pairs: Vec<(String, String, u64)>,
+    /// A WAN waits for a Rebalance (automatic failback off): the run returns it.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// Why a subscriber is on its routing WAN (UX Phase 4B).

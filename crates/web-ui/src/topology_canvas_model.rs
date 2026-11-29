@@ -852,7 +852,8 @@ pub(crate) fn down_line(
         .iter()
         .filter(|n| n.kind == "wan")
         .filter_map(|n| Some((n.name.as_str(), n.wan_health.as_ref()?)))
-        .filter(|(_, h)| h.state == "unavailable")
+        // Recovering and waiting WANs are still not used: their subscribers stay moved.
+        .filter(|(_, h)| wan_is_down(h))
         .collect();
     let moved: u64 = down.iter().map(|(_, h)| h.moved).sum();
     let tail = if s.writer == "legacy" {
@@ -863,7 +864,12 @@ pub(crate) fn down_line(
     match down.as_slice() {
         [] => None,
         [(name, h)] => Some(format!(
-            "{name} down{}{tail}",
+            "{name} {}{}{tail}",
+            match h.state.as_str() {
+                "recovering" => "recovering",
+                "waiting_for_rebalance" => "waiting for Rebalance",
+                _ => "down",
+            },
             h.down_since
                 .map(|t| format!(" since {}", clock(t)))
                 .unwrap_or_default()
@@ -874,7 +880,15 @@ pub(crate) fn down_line(
 
 /// The confirm text of the Rebalance icon.
 pub(crate) fn rebalance_prompt(c: &web_contract::topology::RebalanceCheck) -> String {
+    if c.moves == 0 && c.waiting {
+        return "Return subscribers to the recovered WANs?".into();
+    }
     format!("Move {}?", plural(c.moves, "subscriber"))
+}
+
+/// True when the second click of the icon has something to do: a move, or a WAN that waits.
+pub(crate) fn rebalance_runs(c: &web_contract::topology::RebalanceCheck) -> bool {
+    c.moves > 0 || c.waiting
 }
 
 /// The status line after a Rebalance: at most three WAN pairs, then the count of the others.
@@ -1861,6 +1875,24 @@ mod tests {
     }
 
     #[test]
+    fn down_line_recovering_and_waiting_wans() {
+        let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
+        s.nodes = vec![
+            down_wan("WAN1", "recovering", Some(5), 37),
+            wan_node("WAN2", "up"),
+        ];
+        assert_eq!(
+            down_line(&s, &at).as_deref(),
+            Some("WAN1 recovering since t5 · 37 subscribers moved")
+        );
+        s.nodes = vec![down_wan("WAN1", "waiting_for_rebalance", Some(5), 37)];
+        assert_eq!(
+            down_line(&s, &at).as_deref(),
+            Some("WAN1 waiting for Rebalance since t5 · 37 subscribers moved")
+        );
+    }
+
+    #[test]
     fn down_line_two_wans() {
         let mut s = summary_with("topology", "apply", Some("applied"), Some("52"));
         s.nodes = vec![
@@ -1924,9 +1956,21 @@ mod tests {
                 .into_iter()
                 .map(|(a, b, n)| (a.to_string(), b.to_string(), n))
                 .collect(),
+            waiting: false,
         };
         let one = check(vec![("WAN1", "WAN2", 12)]);
         assert_eq!(rebalance_prompt(&one), "Move 12 subscribers?");
+        let waiting = web_contract::topology::RebalanceCheck {
+            waiting: true,
+            ..check(vec![])
+        };
+        assert_eq!(
+            rebalance_prompt(&waiting),
+            "Return subscribers to the recovered WANs?"
+        );
+        assert!(rebalance_runs(&waiting));
+        assert!(!rebalance_runs(&check(vec![])));
+        assert!(rebalance_runs(&one));
         assert_eq!(
             rebalance_result(&one),
             "Rebalanced · 12 subscribers WAN1 → WAN2"

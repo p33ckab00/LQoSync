@@ -3135,7 +3135,10 @@ where
             }
         }
         let group = crate::topology_manager::edits::Edit::Rebalance { source_id: None };
-        match self.api_edit_propose(expected_revision, group).await {
+        // An open edit proposal of the operator stays open after the count.
+        let open = self.edit_proposal.take();
+        let proposed = self.api_edit_propose(expected_revision, group).await;
+        match proposed {
             Ok(proposal) => {
                 for m in proposal["moves"].as_array().into_iter().flatten() {
                     let from = m["from"].as_str().and_then(wan_of);
@@ -3146,17 +3149,24 @@ where
                         *pairs.entry((from, to)).or_default() += 1;
                     }
                 }
-                match proposal["proposal_id"].as_str() {
+                let confirmed = match proposal["proposal_id"].as_str() {
                     Some(id) if apply => {
                         let id = id.to_owned();
-                        self.api_edit_confirm(&id)?;
+                        self.api_edit_confirm(&id).map(|_| ())
                     }
-                    _ => self.edit_proposal = None,
-                }
+                    _ => Ok(()),
+                };
+                self.edit_proposal = open;
+                confirmed?;
             }
             // Only groups with one instance: the routing is the whole Rebalance.
-            Err(e) if format!("{e:#}").contains("no group has two or more instances") => {}
-            Err(e) => return Err(e),
+            Err(e) if format!("{e:#}").contains("no group has two or more instances") => {
+                self.edit_proposal = open;
+            }
+            Err(e) => {
+                self.edit_proposal = open;
+                return Err(e);
+            }
         }
         if apply {
             if let Some(monitor) = &self.wan_monitor {
@@ -3164,6 +3174,12 @@ where
             }
             self.reconcile_requested = true;
         }
+        // A WAN that waits for a Rebalance: the run releases it (count before the release).
+        let waiting = self.wan_monitor.as_ref().is_some_and(|m| {
+            m.snapshot(now).0.values().any(|s| {
+                s.state == crate::topology_manager::wan_health::WanState::WaitingForRebalance
+            })
+        });
         let name = crate::topology_manager::wan_events::names(Some(&catalog));
         let moves: u64 = pairs.values().sum();
         let pairs: Vec<(String, String, u64)> = pairs
@@ -3179,6 +3195,7 @@ where
             applied: apply,
             moves,
             pairs: pairs.clone(),
+            waiting: waiting && !apply,
         });
         self.publish_web_view(now);
         Ok(serde_json::json!({
@@ -3226,7 +3243,7 @@ where
         crate::topology_manager::routing_balance::RoutingState,
     )> {
         use crate::topology_manager::routing_balance::{
-            RoutingState, balance, candidates, demands, placed_from_preview,
+            RoutingState, balance, candidates, failover_demands, placed_from_preview,
         };
         let catalog = self.api_document().ok().flatten()?.catalog?;
         let preview = self.last_preview.clone()?;
@@ -3240,7 +3257,7 @@ where
             .routing
             .clone()
             .unwrap_or_else(|| RoutingState::load(&dir));
-        let demands = demands(&placed_from_preview(&preview), &catalog);
+        let demands = failover_demands(&placed_from_preview(&preview), &catalog, &wan);
         let wans = candidates(&catalog, &wan);
         let sticky = balance(&demands, &wans, &current);
         let fresh = balance(&demands, &wans, &RoutingState::default());

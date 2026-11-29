@@ -210,10 +210,16 @@ impl Handle {
     /// Save the states of the WANs that are not available.
     pub fn save_state(&self) {
         self.with(|s| {
+            // Saved states of WANs that `set_wans` has not added yet stay in the file.
             let saved: std::collections::BTreeMap<_, _> = s
-                .health
+                .restored
                 .iter()
-                .filter_map(|(id, h)| Some((id.clone(), h.saved()?)))
+                .map(|(id, state)| (id.clone(), *state))
+                .chain(
+                    s.health
+                        .iter()
+                        .filter_map(|(id, h)| Some((id.clone(), h.saved()?))),
+                )
                 .collect();
             let path = Path::new(&s.cfg.runtime.state_dir).join(STATE_FILE);
             if let Err(e) = serde_json::to_vec(&saved)
@@ -403,6 +409,8 @@ where
     pub async fn probe_once(&mut self, handle: &Handle, now: u64) {
         let (cfg, wans) = handle.with(|s| (s.cfg.clone(), s.wans.clone()));
         if !cfg.wan_monitor.enabled {
+            // An old outage must not exclude a WAN after the monitor is on again.
+            let _ = std::fs::remove_file(Path::new(&cfg.runtime.state_dir).join(STATE_FILE));
             return;
         }
         let limit = Duration::from_secs(cfg.wan_monitor.interval_secs.max(1));
@@ -852,6 +860,43 @@ mod tests {
 
     fn rates(dir: &std::path::Path) -> WanRates {
         serde_json::from_slice(&std::fs::read(dir.join(RATES_CACHE)).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_disabled_monitor_drops_an_old_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(STATE_FILE),
+            br#"{"wan1":{"down_since":5,"waiting":false}}"#,
+        )
+        .unwrap();
+        let mut cfg = cfg_in(dir.path());
+        cfg.wan_monitor.enabled = false;
+        let handle = Handle::new(&cfg);
+        let mut prober = Prober::new(Arc::new(FakeConnector(Arc::new(Fake::default()))));
+        prober.probe_once(&handle, 100).await;
+        assert!(!dir.path().join(STATE_FILE).exists());
+    }
+
+    #[test]
+    fn a_save_before_set_wans_keeps_the_restored_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = Handle::new(&cfg_in(dir.path()));
+        handle.set_wans(wans(), true);
+        for t in (0..140).step_by(10) {
+            handle.observe("wan1", t, Sample::InterfaceDown, None);
+        }
+        handle.save_state();
+        let next = Handle::new(&cfg_in(dir.path()));
+        next.load_state();
+        next.save_state();
+        let last = Handle::new(&cfg_in(dir.path()));
+        last.load_state();
+        last.set_wans(wans(), true);
+        assert_eq!(
+            last.snapshot(150).0["wan1"].state,
+            crate::topology_manager::wan_health::WanState::Unavailable
+        );
     }
 
     #[test]

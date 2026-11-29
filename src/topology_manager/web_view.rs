@@ -105,6 +105,22 @@ pub fn project(input: &Input<'_>) -> TopologyView {
         .filter_map(|n| Some((n["id"].as_str()?.to_owned(), n)))
         .collect();
     let mut nodes: Vec<Node> = serde_json::from_value(field("nodes")).unwrap_or_default();
+    // UX Phase 5: a failover copy of the preview joins the card of its original, below the WAN
+    // that is up, so its subscribers stay on the canvas. The registry never has it.
+    let mut copies: Vec<(&String, &Value)> = preview_nodes
+        .iter()
+        .filter(|(id, _)| crate::topology_manager::failover::is_temp(id))
+        .collect();
+    copies.sort_by(|a, b| a.0.cmp(b.0));
+    for (id, p) in copies {
+        let origin = crate::topology_manager::failover::origin_of(id);
+        let Some(mut copy) = nodes.iter().find(|n| n.id == origin).cloned() else {
+            continue;
+        };
+        copy.id = id.clone();
+        copy.parent = p["parent"].as_str().map(str::to_owned);
+        nodes.push(copy);
+    }
     // Saved assignments on a node of the automatic set of the subscriber's router.
     let automatic = doc
         .and_then(|d| d.catalog.as_ref())

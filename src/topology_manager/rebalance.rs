@@ -326,6 +326,7 @@ pub fn rebalance(
         collection.registry.revision == request.expected_revision,
         "rebalance policy revision is stale"
     );
+    let wan = collection.wan.clone();
     let mut baseline = resolve(collection)?;
     ensure!(
         baseline.conflicts.is_empty(),
@@ -343,7 +344,9 @@ pub fn rebalance(
             .catalog
             .as_ref()
             .context("rebalance requires a catalog")?;
-        let index = Index::new(catalog)?;
+        let mut index = Index::new(catalog)?;
+        // A Rebalance moves subscribers only between the WANs that are up (UX Phase 5).
+        index.apply_wan(&wan);
         let scope = scope(&index, &request.scope)?;
         let bounded = scope
             .targets
@@ -380,7 +383,10 @@ pub fn rebalance(
             let Some(target_id) = placement.target_id.as_deref() else {
                 continue;
             };
-            let target = index.target_ids[target_id];
+            // A failover copy is not in the registry catalog: it never moves here.
+            let Some(&target) = index.target_ids.get(target_id) else {
+                continue;
+            };
             loads.targets[target] = add(loads.targets[target], placement.base)?;
             for &n in &index.targets[target].independent_path {
                 loads.nodes[n] = add(loads.nodes[n], placement.base)?;
@@ -409,6 +415,7 @@ pub fn rebalance(
                 .eligible
                 .intersection(&scope.targets)
                 .copied()
+                .filter(|t| !index.excluded.get(*t).copied().unwrap_or(false))
                 .collect();
             pending.push((position, record, target, eligible));
         }

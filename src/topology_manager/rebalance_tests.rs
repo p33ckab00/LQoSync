@@ -838,3 +838,52 @@ fn count_mode_places_new_subscribers_evenly() {
     };
     assert_eq!((on("group1"), on("group2")), (31, 30));
 }
+
+// UX Phase 5 final review: a Rebalance during a WAN failover.
+
+fn down_wan(id: &str) -> crate::topology_manager::wan_health::WanSnapshot {
+    use crate::topology_manager::wan_health::{WanSnapshot, WanState, WanStatus};
+    WanSnapshot(std::collections::HashMap::from([(
+        id.to_string(),
+        WanStatus {
+            state: WanState::Unavailable,
+            quality: None,
+            down_since: None,
+        },
+    )]))
+}
+
+#[test]
+fn a_rebalance_never_moves_onto_a_down_wan() {
+    let r = seeded(&registry(), 60, "group2");
+    let mut c = collect(&r, (0..60).map(observed).collect());
+    c.wan = down_wan("wan1");
+    let result = rebalance(c, request(&r)).unwrap();
+    let onto: Vec<_> = result
+        .proposed_moves
+        .iter()
+        .filter(|m| m.to_target_id == "group1")
+        .collect();
+    eprintln!("moves onto group1 (below down wan1): {}", onto.len());
+    assert!(onto.is_empty(), "{} moves onto the down WAN", onto.len());
+}
+
+#[test]
+fn a_rebalance_with_a_temporary_placement_does_not_panic() {
+    let mut r = registry();
+    {
+        let c = r.catalog.as_mut().unwrap();
+        c.nodes.retain(|n| n.id != "group2");
+        c.sources[2].targets = vec!["group1".into()];
+    }
+    let r = seeded(&r, 3, "group1");
+    let mut c = collect(&r, (0..3).map(observed).collect());
+    c.wan = down_wan("wan1");
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rebalance(c, request(&r))));
+    match &res {
+        Err(_) => eprintln!("panicked"),
+        Ok(Ok(x)) => eprintln!("ok moves={}", x.proposed_moves.len()),
+        Ok(Err(e)) => eprintln!("err {e:#}"),
+    }
+    assert!(res.is_ok(), "rebalance panicked with a temporary placement");
+}

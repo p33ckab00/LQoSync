@@ -576,7 +576,8 @@ pub(crate) fn Canvas(
     // A count of zero for the current revision: nothing to move now.
     let balanced_now = move || {
         let revision = data.with(|d| d.as_ref().and_then(|s| s.registry_revision.clone()));
-        pending_check().is_some_and(|c| c.moves == 0 && Some(&c.revision) == revision.as_ref())
+        pending_check()
+            .is_some_and(|c| !rebalance_runs(&c) && Some(&c.revision) == revision.as_ref())
     };
     Effect::new(move |_| {
         if let Some(c) = rebalance_check().filter(|c| c.applied)
@@ -1911,13 +1912,13 @@ pub(crate) fn Canvas(
             // The one Rebalance (UX Phase 5): the first click counts, the second click runs it.
             <button type="button" class="sankey-chip studio-rebalance" aria-label="Rebalance"
               title=move||match pending_check(){
-                Some(c) if c.moves==0=>"Balanced".to_string(),
+                Some(c) if !rebalance_runs(&c)=>"Balanced".to_string(),
                 Some(c)=>rebalance_prompt(&c),
                 None=>"Rebalance: move subscribers between the WANs that are up".to_string(),
               }
               disabled=move||locked()||balanced_now()
               on:click=move|_|match pending_check(){
-                Some(c) if c.moves>0=>{
+                Some(c) if rebalance_runs(&c)=>{
                   rebalance_seen.set(rebalance_check());
                   rebalance_asked.set(false);
                   submit(BuilderEdit::WanRebalance{apply:true});
@@ -1929,7 +1930,7 @@ pub(crate) fn Canvas(
                 }
               }>
               {icon(ICON_REBALANCE)}
-              <span>{move||pending_check().filter(|c|c.moves>0).map(|c|rebalance_prompt(&c)).unwrap_or_default()}</span>
+              <span>{move||pending_check().filter(rebalance_runs).map(|c|rebalance_prompt(&c)).unwrap_or_default()}</span>
             </button>
             // Always mounted and updated in place: a live poll never replaces it under a screen reader.
             <div class="sankey-popover studio-status-details" id="studio-status-details" role="region"

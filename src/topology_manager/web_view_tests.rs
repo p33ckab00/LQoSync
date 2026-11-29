@@ -1292,3 +1292,51 @@ fn the_preview_of_the_published_pair_is_not_stale() {
     i.publication = Some(&receipt);
     assert!(project(&i).observed.unwrap().stale, "an other observation");
 }
+
+// UX Phase 5 final review (I4): subscribers on a failover copy stay on the canvas.
+
+#[test]
+fn a_failover_copy_counts_on_its_card_and_below_the_up_wan() {
+    let d = doc();
+    let copy = crate::topology_manager::failover::temp_id("group1", "wan2");
+    let p = json!({
+        "collected_at": 80, "registry_revision": d.revision, "generation": 3, "state": "ok",
+        "nodes": [
+            {"id": "wan1", "label": "wan1", "parent": null, "kind": "Wan", "source": null,
+             "calculated_mbps": [1.0, 1.0], "exported_mbps": [1.0, 1.0], "subscribers": 0},
+            {"id": "wan2", "label": "wan2", "parent": null, "kind": "Wan", "source": null,
+             "calculated_mbps": [1.0, 1.0], "exported_mbps": [1.0, 1.0], "subscribers": 0},
+            {"id": copy, "label": "Shared label via wan2", "parent": "wan2", "kind": "SubscriberGroup",
+             "source": null, "calculated_mbps": [1.0, 1.0], "exported_mbps": [1.0, 1.0], "subscribers": 3}],
+        "subscribers": [{"id": "sub-1", "identities": [], "account_ref": "", "scope": "",
+                         "ips": ["192.0.2.10"], "macs": [], "node": copy, "pin": null,
+                         "profile": "plan-100", "min_mbps": [50.0, 25.0],
+                         "max_mbps": [100.0, 50.0], "fallback": false}],
+        "inventory": [], "conflicts": [], "rounded": []
+    });
+    let v = project(&input(Some(&d), Some(&p), None));
+    let card = v
+        .nodes
+        .iter()
+        .find(|n| n.id == "group1")
+        .unwrap()
+        .card_id
+        .clone();
+    let flow = |from: &str| {
+        v.flows
+            .iter()
+            .find(|f| f.from == from && f.to == card)
+            .map_or(0, |f| f.subscribers)
+    };
+    assert_eq!(
+        flow("wan2"),
+        3,
+        "the moved subscribers flow from the WAN that is up"
+    );
+    assert_eq!(flow("wan1"), 0, "nothing flows from the down WAN");
+    let copy_node = v.nodes.iter().find(|n| n.id == copy).unwrap();
+    assert_eq!(
+        copy_node.card_id, card,
+        "the copy shares the card of its group"
+    );
+}

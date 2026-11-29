@@ -1469,3 +1469,71 @@ fn routable_wans_limit_the_temporary_branch() {
     let result = resolve(c).unwrap();
     assert_eq!(count(&result, &temp_id("group1", "wan3")), 2);
 }
+
+#[test]
+fn a_copy_below_a_real_router_node_is_never_saved() {
+    let mut r = registry();
+    add(
+        &mut r,
+        "rn1",
+        Some("wan1"),
+        NodeKind::Intermediate,
+        Some("distro"),
+    );
+    add(
+        &mut r,
+        "leaf1",
+        Some("rn1"),
+        NodeKind::SubscriberGroup,
+        None,
+    );
+    add(
+        &mut r,
+        "rn2",
+        Some("wan2"),
+        NodeKind::Intermediate,
+        Some("distro"),
+    );
+    let before = auto_run(&r, 2);
+    eprintln!("before targets {:?}", targets(&before));
+    let result = auto_with(&r, 2, &[("wan1", WanState::Unavailable, None)]);
+    for p in &result.placements {
+        eprintln!(
+            "placement {:?} temp={} home={:?}",
+            p.target_id, p.temporary, p.home
+        );
+    }
+    let cand = result.candidate.clone();
+    eprintln!("conflicts {:?}", result.conflicts);
+    if let Some(c) = cand {
+        for s in &c.subscribers {
+            eprintln!("assignment {:?}", s.policy.assignment);
+            assert!(
+                !s.policy.assignment.as_deref().is_some_and(is_temp),
+                "temp saved: {:?}",
+                s.policy.assignment
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pinned_subscriber_stays_when_no_wan_is_up() {
+    let mut saved = run(&registry(), 1).candidate.unwrap();
+    // Capacity mode prefers group2 (below the larger WAN): a free choice would leave group1.
+    let group = "group1".to_string();
+    saved.subscribers[0].policy.pin = Some(group.clone());
+    saved.subscribers[0].policy.assignment = Some(group.clone());
+    let result = with_wan(
+        &saved,
+        1,
+        &[
+            ("wan1", WanState::Unavailable, None),
+            ("wan2", WanState::Unavailable, None),
+        ],
+    );
+    assert_eq!(
+        result.placements[0].target_id.as_deref(),
+        Some(group.as_str())
+    );
+}

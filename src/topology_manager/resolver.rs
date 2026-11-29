@@ -203,9 +203,11 @@ impl<'a> Index<'a> {
             };
             let mut nodes = catalog.router_nodes(r);
             nodes.retain(|&i| !is_temp(&catalog.nodes[i].id));
+            // A copy below a real router node enters only as an alternative (UX Phase 5).
             let mut own: Vec<usize> = nodes
                 .iter()
                 .flat_map(|&node| children[node].iter().copied().filter(eligible))
+                .filter(|&i| !is_temp(&catalog.nodes[i].id))
                 .collect();
             if own.is_empty() {
                 own = nodes.into_iter().filter(eligible).collect();
@@ -503,7 +505,9 @@ impl<'a> Index<'a> {
             }
         }
         let mut home = None;
-        let fixed = if temporary || pin_down {
+        // Only when a WAN is up: with every WAN down, a pin stays (nobody moves).
+        let pin_moves = pin_down && (temporary || eligible != full);
+        let fixed = if temporary || pin_moves {
             home = record.policy.assignment.clone();
             None
         } else if let Some(pin) = &record.policy.pin {
@@ -841,20 +845,32 @@ pub fn resolve(collection: Reconciliation) -> anyhow::Result<PlacementResolution
             node_demand[n] = add(node_demand[n], prepared.base)?;
         }
         let target_id = &catalog.nodes[index.targets[target].node].id;
+        // A copy is temporary however it was reached; the registry never gets its ID.
+        let temporary = prepared.temporary || super::failover::is_temp(target_id);
         // During a failover the saved assignment stays the home of the subscriber. A temporary
-        // copy is never saved.
+        // copy is never saved: the saved assignment (or none) stays.
+        let home = if temporary {
+            prepared.home.clone().or_else(|| {
+                collection.registry.subscribers[record]
+                    .policy
+                    .assignment
+                    .clone()
+            })
+        } else {
+            prepared.home.clone()
+        };
         assignments.push((
             record,
-            if prepared.temporary {
-                prepared.home.clone()
+            if temporary {
+                home.clone()
             } else {
-                prepared.home.clone().or(Some(target_id.clone()))
+                home.clone().or(Some(target_id.clone()))
             },
         ));
         placements.push(Placement {
             subscriber_id: active[a].subscriber_id.clone(),
-            home: prepared.home,
-            temporary: prepared.temporary,
+            home,
+            temporary,
             target_id: Some(target_id.clone()),
             profile_id: prepared.profile_id,
             base: prepared.base,
