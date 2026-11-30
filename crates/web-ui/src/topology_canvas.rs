@@ -154,6 +154,8 @@ pub(crate) fn Canvas(
     // The camera of the infinite canvas: screen point = world point × zoom + pan.
     let pan = RwSignal::new([0.0_f64; 2]);
     let auto_fit = StoredValue::new(true);
+    // The user asked for every card (Fit view): later automatic fits keep that overview.
+    let fit_all = StoredValue::new(false);
     let before_editor = StoredValue::new(None::<(f64, [f64; 2], bool)>);
     let inline_card = RwSignal::new(None::<CanvasEditor>);
     let router_workspace = crate::topology_router_cards::workspace(session);
@@ -1586,7 +1588,7 @@ pub(crate) fn Canvas(
     };
     // The subscriber panel covers the bottom of the view: every fit keeps the cards above it, so
     // the path of the selected subscriber stays in view.
-    let fit_with = move |readable: bool| {
+    let fit_view = move || {
         let below = document()
             .query_selector(".subscriber-side")
             .ok()
@@ -1597,9 +1599,13 @@ pub(crate) fn Canvas(
                 let frame = e.offset_parent().map_or(0, |p| p.client_height());
                 f64::from(frame - e.offset_top()) + 24.0
             });
-        fit_above(below, readable);
+        // With the panel open the whole path stays in view, so that fit shows every card.
+        fit_above(below, below == 0.0 && !fit_all.get_value());
     };
-    let fit_view = move || fit_with(true);
+    let show_all = move || {
+        fit_all.set_value(true);
+        fit_view();
+    };
     // Opening or closing the panel fits the view again.
     Effect::new(move |was: Option<bool>| {
         let open = table_query.with(Option::is_some);
@@ -2126,7 +2132,7 @@ pub(crate) fn Canvas(
                 "ArrowDown"=>pan.update(|p|p[1]-=step),
                 "+"|"="=>zoom_at(zoom.get_untracked()*1.2,center()),
                 "-"|"_"=>zoom_at(zoom.get_untracked()/1.2,center()),
-                "0"=>fit_with(false),
+                "0"=>show_all(),
                 _=>return,
               }
               ev.prevent_default();
@@ -2338,7 +2344,7 @@ pub(crate) fn Canvas(
             <button type="button" class="quiet" aria-label="Zoom in" on:click=move|_|zoom_at(((zoom.get_untracked()+0.1)*10.0).round()/10.0,center())
               title="Zoom in" disabled={move||zoom.get()>=1.99}>{icon(ICON_PLUS)}</button>
             <span class="canvas-zoom-sep" aria-hidden="true"></span>
-            <button type="button" class="quiet" aria-label="Fit view" title="Fit view" on:click=move|_|fit_with(false)>{icon(ICON_FIT)}</button>
+            <button type="button" class="quiet" aria-label="Fit view" title="Fit view" on:click=move|_|show_all()>{icon(ICON_FIT)}</button>
           </div>
         <crate::topology_studio::Studio open=studio_open router_id=studio_router session data projection load_saved=Callback::new(move|()|{projection.set(None);reload.run(());})/>
         <crate::subscriber_table::SubscriberTable session query=table_query picked data action=adopt

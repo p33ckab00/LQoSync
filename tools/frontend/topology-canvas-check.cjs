@@ -68,6 +68,13 @@ const fs=require('node:fs');
     const scale=await page.locator('.canvas-layer').evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).a);
     const nameSize=await canvas.locator('[data-node-id="tm-node-wan-north"] strong').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize));
     assert.ok(nameSize*scale>=12,`card names are readable: ${nameSize} px × ${scale.toFixed(2)}`);
+    // Fit view shows every card, and a resize keeps that overview (no jump to the readable zoom).
+    {const inView=async why=>{await page.waitForTimeout(300);const v=await page.locator('.canvas-viewport').boundingBox();
+       for(const id of ['core:','tier:ppp']){const c=await canvas.locator(`[data-node-id^="${id}"]`).first().boundingBox();
+         assert.ok(c.x>=v.x-1&&c.x+c.width<=v.x+v.width+1,`${id} is in view ${why}`);}};
+     await page.getByRole('button',{name:'Fit view',exact:true}).click();await inView('after Fit view');
+     await page.setViewportSize({width:1430,height:1000});await inView('after a resize');
+     await page.setViewportSize({width:1440,height:1000});await inView('after the resize back');}
     // A router outside the flow (disabled or new) opens from the Core step panel.
     {const t=page.locator('.canvas-setup-toggle');if(await t.getAttribute('aria-expanded')!=='true')await t.click();}
     await page.getByRole('navigation',{name:'Setup'}).getByRole('button',{name:/^Core router, /}).click();

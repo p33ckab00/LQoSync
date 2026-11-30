@@ -89,6 +89,8 @@ const fs=require('node:fs');
     {const top=(await panel.boundingBox()).y;
      for(const id of ['tm-node-wan-north','lqos','tier:ppp']){
        const b=await canvas.locator(`[data-node-id="${id}"]`).first().boundingBox();
+       const v=await page.locator('.canvas-viewport').boundingBox();
+       assert.ok(b.x>=v.x-1&&b.x+b.width<=v.x+v.width+1,`${id} is in view beside the open panel`);
        assert.ok(b.y+b.height<=top+1,`${id} is above the subscriber panel`);}}
     await page.screenshot({path:`${out}/subscriber-card.png`});
     // Pin: the existing review dialog sends one subscriber.pin edit.
