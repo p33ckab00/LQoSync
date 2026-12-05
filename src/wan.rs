@@ -107,10 +107,10 @@ pub fn plan(
         .map(|w| parse_rate(&w.capacity).map_or(0.0, |r| r.down))
         .collect();
 
-    // 1. Health. An unknown WAN keeps its stored state but is never treated as down.
+    // 1. Health (spec 10.4). Unknown changes no stored state: placement uses the stored flag.
     let stored_down =
         |st: &WanState, i: usize| st.health.get(&s.wan[i].name).is_some_and(|h| h.down);
-    let before: Vec<bool> = (0..n).map(|i| stored_down(st, i)).collect();
+    let was_down: Vec<bool> = (0..n).map(|i| stored_down(st, i)).collect();
     let mut unknown: Vec<Option<String>> = vec![None; n];
     for (i, w) in s.wan.iter().enumerate() {
         let mut missing: Vec<&str> = Vec::new();
@@ -123,14 +123,28 @@ pub fn plan(
                 .filter(|c| !core.netwatch.contains_key(*c))
                 .map(String::as_str),
         );
-        if !missing.is_empty() {
-            let why = format!("{} not found on the core router", missing.join(", "));
-            out.warnings
-                .push(format!("WAN {}: health unknown: {why}", w.name));
-            unknown[i] = Some(why);
-            continue;
-        }
-        let up = core.running[&w.interface] && w.netwatch.iter().any(|c| core.netwatch[c] == "up");
+        let probes = || w.netwatch.iter().map(|c| core.netwatch[c].as_str());
+        let raw = if !missing.is_empty() {
+            Err(format!(
+                "{} not found on the core router",
+                missing.join(", ")
+            ))
+        } else if !core.running[&w.interface] || probes().all(|p| p == "down") {
+            Ok(false)
+        } else if probes().any(|p| p == "up") {
+            Ok(true)
+        } else {
+            Err("no netwatch entry up or down".to_string())
+        };
+        let up = match raw {
+            Ok(up) => up,
+            Err(why) => {
+                out.warnings
+                    .push(format!("WAN {}: health unknown: {why}", w.name));
+                unknown[i] = Some(why);
+                continue;
+            }
+        };
         let h = st.health.entry(w.name.clone()).or_default();
         if !up {
             if !h.down {
@@ -153,10 +167,7 @@ pub fn plan(
             }
         }
     }
-    let known =
-        |v: Vec<bool>| -> Vec<bool> { (0..n).map(|i| unknown[i].is_none() && v[i]).collect() };
-    let was_down = known(before);
-    let down = known((0..n).map(|i| stored_down(st, i)).collect());
+    let down: Vec<bool> = (0..n).map(|i| stored_down(st, i)).collect();
     let ok: Vec<bool> = down.iter().map(|d| !d).collect();
 
     // 2. One entry per address: the first client keeps it.
@@ -175,6 +186,8 @@ pub fn plan(
     let dl: Vec<f64> = cl.iter().map(|c| c.down).collect();
 
     // 3. Home: stored, else owned entry, else range list, else the largest gap.
+    // During a failover the owned entries show the failover WAN, not the home.
+    let failover = down.contains(&true);
     let pos = |f: &dyn Fn(&crate::settings::Wan) -> bool| s.wan.iter().position(f);
     let first: Vec<Option<usize>> = (cl.iter())
         .map(|c| {
@@ -183,7 +196,7 @@ pub fn plan(
                 .or_else(|| {
                     core.owned
                         .iter()
-                        .filter(|o| o.circuit == c.circuit)
+                        .filter(|o| !failover && o.circuit == c.circuit)
                         .find_map(|o| pos(&|w| w.list == o.list))
                 })
                 .or_else(|| {
@@ -647,7 +660,7 @@ mod tests {
         assert!(p.warnings.contains(&"from core".to_string()));
         assert!(p.warnings.iter().any(|w| w.contains("lqosync wan1 b")));
         assert!(!st.health.get("WAN1").is_some_and(|h| h.down));
-        // A stored down stays, but an unknown WAN still keeps its clients.
+        // Unknown keeps the stored state: a stored down WAN stays failed over.
         st.health.insert(
             "WAN1".into(),
             Health {
@@ -658,7 +671,7 @@ mod tests {
         core.running.remove("pppoe-out1");
         let p = plan(&settings(), &core, &c, &mut st, 1020);
         assert!(p.events.is_empty());
-        assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN1");
+        assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
         assert!(st.health["WAN1"].down);
         assert!(p.lines[0].state.contains("pppoe-out1"));
     }
@@ -741,6 +754,9 @@ mod tests {
             p.events[0].text(),
             "WAN1 down: 2 clients moved to WAN2, WAN3"
         );
+        for (k, w) in [("a", "WAN1"), ("b", "WAN1"), ("x", "WAN3"), ("y", "WAN2")] {
+            assert_eq!(home(&st, k), w, "{k}");
+        }
     }
 
     #[test]
@@ -763,5 +779,76 @@ mod tests {
         );
         // WAN1 clients stayed on WAN1; the two WAN2 clients moved to WAN1.
         assert!(p.entries.values().all(|(l, _)| l == "via-WAN1"));
+    }
+
+    /// Cycle at 0 with all up, then WAN1 probes set to `probes`, interface running.
+    fn wan1_probes(probes: [&str; 2]) {
+        let mut st = WanState::default();
+        let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
+        let first = plan(&settings(), &core(), &c, &mut st, 0);
+        let before = st.health.get("WAN1").cloned().unwrap_or_default();
+        let mut core = core();
+        core.netwatch
+            .insert("lqosync wan1 a".into(), probes[0].into());
+        core.netwatch
+            .insert("lqosync wan1 b".into(), probes[1].into());
+        let p = plan(&settings(), &core, &c, &mut st, 20);
+        assert!(p.events.is_empty());
+        let after = st.health.get("WAN1").cloned().unwrap_or_default();
+        assert_eq!((after.down, after.up_since), (before.down, before.up_since));
+        assert_eq!(p.entries, first.entries);
+        assert_eq!(p.lines[0].state, "unknown: no netwatch entry up or down");
+        assert!(p.warnings.iter().any(|w| w.contains("WAN1")));
+    }
+
+    #[test]
+    fn all_unknown_probes_change_nothing() {
+        wan1_probes(["unknown", "unknown"]);
+    }
+
+    #[test]
+    fn unknown_and_down_mix_changes_nothing() {
+        wan1_probes(["unknown", "down"]);
+    }
+
+    #[test]
+    fn unknown_does_not_fail_back() {
+        let mut st = WanState::default();
+        let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
+        let mut core = core();
+        core.running.insert("pppoe-out1".into(), false);
+        plan(&settings(), &core, &c, &mut st, 0);
+        core.running.insert("pppoe-out1".into(), true);
+        core.netwatch
+            .insert("lqosync wan1 a".into(), "unknown".into());
+        core.netwatch
+            .insert("lqosync wan1 b".into(), "unknown".into());
+        for t in [100, 300, 1000] {
+            let p = plan(&settings(), &core, &c, &mut st, t);
+            assert!(p.events.is_empty());
+            assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
+            assert!(st.health["WAN1"].down);
+            assert_eq!(st.health["WAN1"].up_since, None);
+        }
+    }
+
+    #[test]
+    fn owned_entry_not_adopted_during_failover() {
+        let mut st = WanState::default();
+        let mut core = core();
+        core.running.insert("pppoe-out1".into(), false);
+        plan(&settings(), &core, &[], &mut st, 0);
+        // The failover entry puts the client in via-WAN2; its range says WAN1.
+        core.owned.push(Owned {
+            id: "*1".into(),
+            list: "via-WAN2".into(),
+            address: "10.1.0.5".parse().unwrap(),
+            circuit: "C-a".into(),
+            disabled: false,
+        });
+        let c = vec![client("a", "10.1.0.5", 10.0)];
+        let p = plan(&settings(), &core, &c, &mut st, 20);
+        assert_eq!(home(&st, "a"), "WAN1");
+        assert_eq!(list_of(&p, "10.1.0.5"), "via-WAN2");
     }
 }
