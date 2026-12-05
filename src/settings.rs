@@ -43,7 +43,12 @@ pub struct Runtime {
 }
 impl Default for Runtime {
     fn default() -> Self {
-        Self { scan_interval_active: 20, scan_interval_idle: 120, grace_seconds: 600, keep_backups: 20 }
+        Self {
+            scan_interval_active: 20,
+            scan_interval_idle: 120,
+            grace_seconds: 600,
+            keep_backups: 20,
+        }
     }
 }
 
@@ -81,7 +86,14 @@ pub struct SpeedCfg {
     pub profile_name_regex: String,
 }
 /// The speed source names, in the default order. Each list ends with `default`.
-const PPPOE_SOURCES: &[&str] = &["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"];
+const PPPOE_SOURCES: &[&str] = &[
+    "secret_comment",
+    "active_comment",
+    "profile_comment",
+    "profile_rate_limit",
+    "profile_name",
+    "default",
+];
 const DHCP_SOURCES: &[&str] = &["lease_comment", "server_comment", "default"];
 const HOTSPOT_SOURCES: &[&str] = &["user_comment", "user_profile_rate_limit", "default"];
 
@@ -150,7 +162,9 @@ impl Default for Telegram {
             enabled: false,
             bot_token: String::new(),
             chat_id: String::new(),
-            notify: ["start", "changes", "errors", "apply_failed", "wan"].map(String::from).to_vec(),
+            notify: ["start", "changes", "errors", "apply_failed", "wan"]
+                .map(String::from)
+                .to_vec(),
         }
     }
 }
@@ -255,9 +269,12 @@ pub fn validate(s: &Settings) -> Result<()> {
             bail!("settings: the last entry of speed.{name} must be \"default\"");
         }
     }
-    if let Some(bad) = s.telegram.notify.iter().find(|n| {
-        !["start", "changes", "errors", "apply_failed", "wan"].contains(&n.as_str())
-    }) {
+    if let Some(bad) = s
+        .telegram
+        .notify
+        .iter()
+        .find(|n| !["start", "changes", "errors", "apply_failed", "wan"].contains(&n.as_str()))
+    {
         bail!("settings: telegram.notify has the unknown event \"{bad}\"");
     }
     // Builds the parser: this checks rate_limit_order and the regex.
@@ -272,15 +289,20 @@ pub fn check_mode(meta_uid: u32, mode: u32, path: &Path) -> Result<()> {
         bail!("{}: owner must be root (uid is {meta_uid})", path.display());
     }
     if perm & 0o177 != 0 {
-        bail!("{}: mode is {perm:04o}, it must be 0600 or narrower", path.display());
+        bail!(
+            "{}: mode is {perm:04o}, it must be 0600 or narrower",
+            path.display()
+        );
     }
     Ok(())
 }
 
 pub fn load(path: &Path) -> Result<Settings> {
-    let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     check_mode(meta.uid(), meta.mode(), path)?;
-    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let s = parse(&text, path)?;
     validate(&s)?;
     Ok(s)
@@ -297,7 +319,14 @@ fn parse(text: &str, path: &Path) -> Result<Settings> {
             format!(" at line {line}, column {column}")
         });
         // A serde message can hold the value after the first colon ("invalid type: integer `1`").
-        let kind = e.message().lines().next().unwrap_or("").split(':').next().unwrap_or("");
+        let kind = e
+            .message()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
         anyhow::anyhow!("cannot parse {}{at}: {}", path.display(), kind.trim())
     })
 }
@@ -364,9 +393,15 @@ mod tests {
     #[test]
     fn role_defaults_and_switch() {
         let r = router(Role::Distribution, Some(false));
-        assert_eq!((r.sources().pppoe, r.sources().dhcp, r.sources().hotspot), (true, true, false));
+        assert_eq!(
+            (r.sources().pppoe, r.sources().dhcp, r.sources().hotspot),
+            (true, true, false)
+        );
         let c = router(Role::Core, None);
-        assert_eq!((c.sources().pppoe, c.sources().dhcp, c.sources().hotspot), (false, false, false));
+        assert_eq!(
+            (c.sources().pppoe, c.sources().dhcp, c.sources().hotspot),
+            (false, false, false)
+        );
     }
 
     #[test]
@@ -393,7 +428,12 @@ mod tests {
     fn bad_default_rate_is_an_error() {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.pppoe_default = "fast".into();
-        assert!(validate(&s).unwrap_err().to_string().contains("pppoe_default"));
+        assert!(
+            validate(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("pppoe_default")
+        );
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.capacity.dhcp_cap = "x".into();
         assert!(validate(&s).is_err());
@@ -409,7 +449,12 @@ mod tests {
     fn unknown_speed_source_is_an_error() {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.dhcp_sources = vec!["profile_name".into(), "default".into()];
-        assert!(validate(&s).unwrap_err().to_string().contains("unknown source"));
+        assert!(
+            validate(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown source")
+        );
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.pppoe_sources.pop();
         assert!(validate(&s).unwrap_err().to_string().contains("must be"));
@@ -430,7 +475,12 @@ mod tests {
     #[test]
     fn wide_mode_is_refused() {
         assert!(check_mode(0, 0o100600, Path::new("/x")).is_ok());
-        assert!(check_mode(0, 0o100644, Path::new("/x")).unwrap_err().to_string().contains("0644"));
+        assert!(
+            check_mode(0, 0o100644, Path::new("/x"))
+                .unwrap_err()
+                .to_string()
+                .contains("0644")
+        );
         assert!(check_mode(1000, 0o100600, Path::new("/x")).is_err());
     }
 

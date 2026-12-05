@@ -264,8 +264,7 @@ pub fn render_csv(rows: &[Row]) -> String {
         .from_writer(Vec::new());
     if rows.is_empty() {
         // serde writes the header only with a first record.
-        w.write_record(HEADER)
-        .expect("write to memory");
+        w.write_record(HEADER).expect("write to memory");
     }
     for r in rows {
         w.serialize(r).expect("write to memory");

@@ -261,8 +261,8 @@ pub fn read_runtime(lqos_state: &Path) -> Option<Runtime> {
     let path = lqos_state.join("topology/topology_runtime_status.json");
     let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let shaping_generation = v["shaping_generation"].as_str().unwrap_or("").to_string();
-    let hex = shaping_generation.len() == 64
-        && shaping_generation.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex =
+        shaping_generation.len() == 64 && shaping_generation.bytes().all(|b| b.is_ascii_hexdigit());
     Some(Runtime {
         ready: v["schema_version"] == 1 && v["ready"] == true && hex,
         shaping_generation,
@@ -837,7 +837,8 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Pending>(&text).unwrap(), p);
         // A file from the older version with the fence fields still parses.
-        let old = r#"{"since":1,"cycles":2,"generation_before":"g1","before_known":false,"nonce":"n"}"#;
+        let old =
+            r#"{"since":1,"cycles":2,"generation_before":"g1","before_known":false,"nonce":"n"}"#;
         assert_eq!(serde_json::from_str::<Pending>(old).unwrap(), p);
     }
 

@@ -13,7 +13,9 @@ pub struct MikrotikSession {
 }
 
 /// The rustls client config for a router: its CA file, or the public CAs.
-pub(crate) fn tls_client_config(ca_file: Option<&str>) -> Result<Arc<rustls::ClientConfig>, ReadError> {
+pub(crate) fn tls_client_config(
+    ca_file: Option<&str>,
+) -> Result<Arc<rustls::ClientConfig>, ReadError> {
     let mut roots = rustls::RootCertStore::empty();
     match ca_file {
         None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),

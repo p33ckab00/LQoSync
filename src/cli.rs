@@ -6,7 +6,7 @@ use crate::dpdk::{Dpdk, dpdk_warnings, read_dpdk};
 use crate::mikrotik::MikrotikConnector;
 use crate::proof::{read_dataplane, read_runtime};
 use crate::routeros::Connector;
-use crate::settings::{Role, STATE_DIR, SETTINGS_PATH, Settings, load};
+use crate::settings::{Role, SETTINGS_PATH, STATE_DIR, Settings, load};
 use crate::status::Status;
 use crate::table::render_table;
 use anyhow::{Context, Result};
@@ -198,14 +198,21 @@ async fn exec(cmd: Command) -> Result<i32> {
                 .iter()
                 .map(|r| {
                     [
-                        &r.circuit_name, &r.device_name, &r.parent_node, &r.ipv4, &r.mac,
-                        &r.down_max, &r.up_max,
+                        &r.circuit_name,
+                        &r.device_name,
+                        &r.parent_node,
+                        &r.ipv4,
+                        &r.mac,
+                        &r.down_max,
+                        &r.up_max,
                     ]
                     .map(|c| c.to_string())
                     .to_vec()
                 })
                 .collect();
-            let head = ["Circuit", "Device", "Parent", "IP", "MAC", "Down Max", "Up Max"];
+            let head = [
+                "Circuit", "Device", "Parent", "IP", "MAC", "Down Max", "Up Max",
+            ];
             print!("{}", render_table(&head, &cells));
             println!("{} of {} devices", shown.len(), rows.len());
             Ok(0)
@@ -227,7 +234,8 @@ fn systemctl(args: &[&str]) -> Result<i32> {
 
 fn read_rows(lqos_dir: &Path) -> Result<Vec<Row>> {
     let path = lqos_dir.join("ShapedDevices.csv");
-    let mut rd = csv::Reader::from_path(&path).with_context(|| format!("read {}", path.display()))?;
+    let mut rd =
+        csv::Reader::from_path(&path).with_context(|| format!("read {}", path.display()))?;
     rd.deserialize()
         .collect::<Result<_, _>>()
         .with_context(|| format!("parse {}", path.display()))
@@ -235,7 +243,8 @@ fn read_rows(lqos_dir: &Path) -> Result<Vec<Row>> {
 
 fn read_network(lqos_dir: &Path) -> Result<serde_json::Value> {
     let path = lqos_dir.join("network.json");
-    let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
@@ -253,7 +262,10 @@ pub fn nodes_table(network: &serde_json::Value, rows: &[Row]) -> String {
                 n["type"].as_str().unwrap_or("?").into(),
                 num("downloadBandwidthMbps"),
                 num("uploadBandwidthMbps"),
-                rows.iter().filter(|r| &r.parent_node == name).count().to_string(),
+                rows.iter()
+                    .filter(|r| &r.parent_node == name)
+                    .count()
+                    .to_string(),
             ]
         })
         .collect();
@@ -293,19 +305,33 @@ fn router_table(rep: &CycleReport) -> String {
             ]
         })
         .collect();
-    render_table(&["Router", "Role", "State", "PPP", "DHCP", "Hotspot"], &cells)
+    render_table(
+        &["Router", "Role", "State", "PPP", "DHCP", "Hotspot"],
+        &cells,
+    )
 }
 
 async fn check(s: &Settings) -> Result<i32> {
     let mut sessions = BTreeMap::new();
-    let rep = run_cycle(s, &MikrotikConnector, &mut sessions, &paths(s), unix_now(), false).await;
+    let rep = run_cycle(
+        s,
+        &MikrotikConnector,
+        &mut sessions,
+        &paths(s),
+        unix_now(),
+        false,
+    )
+    .await;
     print!("{}", render_check(&rep));
     Ok(i32::from(rep.error.is_some()))
 }
 
 pub fn render_check(rep: &CycleReport) -> String {
     let mut out = router_table(rep);
-    out.push_str(&format!("\nchanged: {}\n", if rep.changed { "yes" } else { "no" }));
+    out.push_str(&format!(
+        "\nchanged: {}\n",
+        if rep.changed { "yes" } else { "no" }
+    ));
     section(&mut out, "Nodes");
     out.push_str(&nodes_table(&rep.network, &rep.rows));
     for (title, names) in [
@@ -385,7 +411,12 @@ async fn service_info(name: &str) -> ServiceInfo {
     let unit = name.to_string();
     let job = tokio::task::spawn_blocking(move || {
         std::process::Command::new("systemctl")
-            .args(["show", "-p", "ActiveState,ActiveEnterTimestamp,NRestarts", &unit])
+            .args([
+                "show",
+                "-p",
+                "ActiveState,ActiveEnterTimestamp,NRestarts",
+                &unit,
+            ])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default()
@@ -412,7 +443,10 @@ async fn service_info(name: &str) -> ServiceInfo {
 async fn status(s: &Settings) -> String {
     let p = paths(s);
     let bridge_env = Path::new(&s.libreqos.bridge_env);
-    let env_d = bridge_env.parent().unwrap_or(Path::new("/")).join("bridge.env.d");
+    let env_d = bridge_env
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join("bridge.env.d");
     let dataplane = match read_dataplane(&p.socket).await {
         Ok(Some(d)) => format!(
             "generation {}, {} circuits, capacity {}",
@@ -433,7 +467,10 @@ async fn status(s: &Settings) -> String {
     };
     let csv = p.lqos_dir.join("ShapedDevices.csv");
     let live = Live {
-        services: vec![service_info(SERVICE).await, service_info(BRIDGE_SERVICE).await],
+        services: vec![
+            service_info(SERVICE).await,
+            service_info(BRIDGE_SERVICE).await,
+        ],
         dpdk: read_dpdk(
             bridge_env,
             &env_d,
@@ -442,7 +479,9 @@ async fn status(s: &Settings) -> String {
         ),
         dataplane,
         runtime,
-        nodes: read_network(&p.lqos_dir).ok().and_then(|n| n.as_object().map(|o| o.len())),
+        nodes: read_network(&p.lqos_dir)
+            .ok()
+            .and_then(|n| n.as_object().map(|o| o.len())),
         devices: read_rows(&p.lqos_dir).ok().map(|r| r.len()),
         csv_mtime: std::fs::metadata(csv)
             .and_then(|m| m.modified())
@@ -498,13 +537,24 @@ fn section(out: &mut String, title: &str) {
 }
 
 /// `st`: the last status, or the text to show in its place.
-pub fn render_status(st: Result<&Status, &str>, live: &Live, now: u64, idle_interval: u64) -> String {
-    let mut warnings: Vec<String> = dpdk_warnings(&live.dpdk).iter().map(|w| w.to_uppercase()).collect();
+pub fn render_status(
+    st: Result<&Status, &str>,
+    live: &Live,
+    now: u64,
+    idle_interval: u64,
+) -> String {
+    let mut warnings: Vec<String> = dpdk_warnings(&live.dpdk)
+        .iter()
+        .map(|w| w.to_uppercase())
+        .collect();
     if let Ok(st) = st {
         if now > st.next_cycle + 2 * idle_interval {
             warnings.push(
-                format!("status is stale: the next cycle was due {}", rel(now, st.next_cycle))
-                    .to_uppercase(),
+                format!(
+                    "status is stale: the next cycle was due {}",
+                    rel(now, st.next_cycle)
+                )
+                .to_uppercase(),
             );
         }
         // The cycle warnings keep their case: they hold names.
@@ -556,10 +606,16 @@ pub fn render_status(st: Result<&Status, &str>, live: &Live, now: u64, idle_inte
         out.push_str(&format!("  {k}: {n}\n"));
     }
     section(&mut out, "Control plane");
-    out.push_str(&format!("  {}\n", check_text(&st.report.control_plane, now)));
+    out.push_str(&format!(
+        "  {}\n",
+        check_text(&st.report.control_plane, now)
+    ));
     dataplane_section(&mut out, Some(&st.report.dataplane), live, now);
     section(&mut out, "Last error");
-    out.push_str(&format!("  {}\n", st.report.error.as_deref().unwrap_or("none")));
+    out.push_str(&format!(
+        "  {}\n",
+        st.report.error.as_deref().unwrap_or("none")
+    ));
     out
 }
 
@@ -590,7 +646,11 @@ fn dpdk_text(out: &mut String, d: &Dpdk) {
         d.engine, d.queue_mode, d.huge_free, d.huge_total, d.huge_size_kb
     ));
     for (role, bdf, driver) in &d.nics {
-        let driver = if driver.is_empty() { "no driver" } else { driver };
+        let driver = if driver.is_empty() {
+            "no driver"
+        } else {
+            driver
+        };
         out.push_str(&format!("  {role} {bdf}: {driver}\n"));
     }
 }
@@ -599,21 +659,38 @@ fn dpdk_text(out: &mut String, d: &Dpdk) {
 mod tests {
     use super::*;
     use crate::cycle::RouterReport;
-    fn a(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
     fn row(circuit: &str, device: &str, node: &str, ip: &str, mac: &str) -> Row {
         Row {
-            circuit_id: "1".into(), circuit_name: circuit.into(), device_id: "1".into(),
-            device_name: device.into(), parent_node: node.into(), parent_node_id: String::new(),
-            anchor_node_id: String::new(), mac: mac.into(), ipv4: ip.into(), ipv6: String::new(),
-            down_min: "1".into(), up_min: "1".into(), down_max: "2".into(), up_max: "2".into(),
-            comment: String::new(), kind: None,
+            circuit_id: "1".into(),
+            circuit_name: circuit.into(),
+            device_id: "1".into(),
+            device_name: device.into(),
+            parent_node: node.into(),
+            parent_node_id: String::new(),
+            anchor_node_id: String::new(),
+            mac: mac.into(),
+            ipv4: ip.into(),
+            ipv6: String::new(),
+            down_min: "1".into(),
+            up_min: "1".into(),
+            down_max: "2".into(),
+            up_max: "2".into(),
+            comment: String::new(),
+            kind: None,
         }
     }
     #[test]
     fn parse_devices_filters() {
         assert_eq!(
             parse(&a(&["devices", "juan", "--type", "dhcp"])),
-            Ok(Command::Devices { text: Some("juan".into()), kind: Some(Kind::Dhcp), node: None })
+            Ok(Command::Devices {
+                text: Some("juan".into()),
+                kind: Some(Kind::Dhcp),
+                node: None
+            })
         );
     }
     #[test]
@@ -627,8 +704,14 @@ mod tests {
             row("Juan", "d2", "PPP-1", "10.0.0.2", "CC:DD"),
             row("Ana", "d3", "HS-X", "10.0.0.3", "EE:FF"),
         ];
-        assert_eq!(filter_rows(&rows, Some("JUAN"), Some(Kind::Dhcp), None).len(), 1);
-        assert_eq!(filter_rows(&rows, Some("cc:dd"), None, None)[0].device_name, "d2");
+        assert_eq!(
+            filter_rows(&rows, Some("JUAN"), Some(Kind::Dhcp), None).len(),
+            1
+        );
+        assert_eq!(
+            filter_rows(&rows, Some("cc:dd"), None, None)[0].device_name,
+            "d2"
+        );
         assert_eq!(filter_rows(&rows, None, Some(Kind::Hotspot), None).len(), 1);
         assert_eq!(filter_rows(&rows, None, None, Some("PPP-1")).len(), 1);
         assert_eq!(filter_rows(&rows, Some("10.0.0.3"), None, None).len(), 1);
@@ -637,10 +720,16 @@ mod tests {
     #[test]
     fn parse_all_commands_and_errors() {
         for (w, c) in [
-            ("run", Command::Run), ("enable", Command::Enable), ("disable", Command::Disable),
-            ("start", Command::Start), ("stop", Command::Stop), ("restart", Command::Restart),
-            ("status", Command::Status), ("check", Command::Check),
-            ("validate", Command::Validate), ("nodes", Command::Nodes),
+            ("run", Command::Run),
+            ("enable", Command::Enable),
+            ("disable", Command::Disable),
+            ("start", Command::Start),
+            ("stop", Command::Stop),
+            ("restart", Command::Restart),
+            ("status", Command::Status),
+            ("check", Command::Check),
+            ("validate", Command::Validate),
+            ("nodes", Command::Nodes),
         ] {
             assert_eq!(parse(&a(&[w])), Ok(c));
         }
@@ -652,19 +741,35 @@ mod tests {
         assert!(parse(&a(&["devices", "--nope"])).is_err());
         assert_eq!(
             parse(&a(&["devices", "--node", "HS-X"])),
-            Ok(Command::Devices { text: None, kind: None, node: Some("HS-X".into()) })
+            Ok(Command::Devices {
+                text: None,
+                kind: None,
+                node: Some("HS-X".into())
+            })
         );
     }
 
     fn report() -> CycleReport {
         let mut r = CycleReport::default();
         r.routers.push(RouterReport {
-            name: "R1".into(), role: Role::Distribution, read: true, online: true,
-            ppp: 3, dhcp: 2, hotspot: 1, error: None,
+            name: "R1".into(),
+            role: Role::Distribution,
+            read: true,
+            online: true,
+            ppp: 3,
+            dhcp: 2,
+            hotspot: 1,
+            error: None,
         });
         r.routers.push(RouterReport {
-            name: "C1".into(), role: Role::Core, read: false, online: false,
-            ppp: 0, dhcp: 0, hotspot: 0, error: None,
+            name: "C1".into(),
+            role: Role::Core,
+            read: false,
+            online: false,
+            ppp: 0,
+            dhcp: 0,
+            hotspot: 0,
+            error: None,
         });
         r.nodes = 4;
         r.devices = 6;
@@ -678,19 +783,33 @@ mod tests {
 
     #[test]
     fn status_renders_sections_in_order() {
-        let st = Status { pid: 7, started: 0, last_cycle: 88, next_cycle: 108, report: report() };
+        let st = Status {
+            pid: 7,
+            started: 0,
+            last_cycle: 88,
+            next_cycle: 108,
+            report: report(),
+        };
         let live = Live {
             services: vec![ServiceInfo {
-                name: "lqosync.service".into(), active: "active".into(),
-                since: "Fri 2026-12-05 09:00:00 UTC".into(), restarts: "0".into(),
+                name: "lqosync.service".into(),
+                active: "active".into(),
+                since: "Fri 2026-12-05 09:00:00 UTC".into(),
+                restarts: "0".into(),
             }],
             dpdk: Dpdk {
-                engine: "af_packet".into(), queue_mode: "single".into(),
-                huge_total: 8, huge_free: 0, huge_size_kb: 2048, nics: vec![],
+                engine: "af_packet".into(),
+                queue_mode: "single".into(),
+                huge_total: 8,
+                huge_free: 0,
+                huge_size_kb: 2048,
+                nics: vec![],
             },
             dataplane: "no report yet".into(),
             runtime: "ready yes, shaping generation 0123456789ab".into(),
-            nodes: Some(4), devices: Some(6), csv_mtime: Some(80),
+            nodes: Some(4),
+            devices: Some(6),
+            csv_mtime: Some(80),
         };
         let out = render_status(Ok(&st), &live, 100, 120);
         let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("missing {s}\n{out}"));
@@ -716,14 +835,22 @@ mod tests {
         assert!(out.contains("  w10\n  … and 2 more\n"), "{out}");
         assert!(!out.contains("w11"));
         let dir = tempfile::tempdir().unwrap();
-        let first = render_status(load_status(dir.path()).as_ref().map_err(String::as_str), &live, 100, 120);
+        let first = render_status(
+            load_status(dir.path()).as_ref().map_err(String::as_str),
+            &live,
+            100,
+            120,
+        );
         assert!(first.contains("has not run a cycle yet"));
         assert!(first.contains("DPDK"));
         assert!(first.contains("bridge: no report yet"));
         assert!(first.contains("runtime: ready yes, shaping generation 0123456789ab"));
         std::fs::write(dir.path().join("status.json"), "{broken").unwrap();
         let bad = load_status(dir.path()).unwrap_err();
-        assert!(bad.contains("status.json") && !bad.contains("has not run"), "{bad}");
+        assert!(
+            bad.contains("status.json") && !bad.contains("has not run"),
+            "{bad}"
+        );
         assert!(render_status(Err(&bad), &live, 100, 120).contains(&bad));
     }
 
@@ -741,8 +868,14 @@ mod tests {
         let out = render_check(&r);
         assert!(out.contains("changed: yes"), "{out}");
         assert!(out.contains(&nodes_table(&r.network, &r.rows)), "{out}");
-        assert!(out.contains("Node  ID     Type  Down  Up  Clients\nA     lq3-1  site  10    5   1\n"), "{out}");
-        assert!(out.contains("  pc1: Download Max Mbps 25 -> 35, Comment\n"), "{out}");
+        assert!(
+            out.contains("Node  ID     Type  Down  Up  Clients\nA     lq3-1  site  10    5   1\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  pc1: Download Max Mbps 25 -> 35, Comment\n"),
+            "{out}"
+        );
         r.changed = false;
         assert!(render_check(&r).contains("changed: no"));
     }
@@ -750,14 +883,21 @@ mod tests {
     struct Fake(Result<(), crate::routeros::ReadError>);
     struct FakeSession(Result<(), crate::routeros::ReadError>);
     impl crate::routeros::RouterSession for FakeSession {
-        async fn print(&mut self, path: &str, _p: &str) -> Result<Vec<crate::routeros::RosRow>, crate::routeros::ReadError> {
+        async fn print(
+            &mut self,
+            path: &str,
+            _p: &str,
+        ) -> Result<Vec<crate::routeros::RosRow>, crate::routeros::ReadError> {
             assert_eq!(path, "/system/identity");
             self.0.clone().map(|_| vec![])
         }
     }
     impl Connector for Fake {
         type Session = FakeSession;
-        async fn connect(&self, _r: &crate::settings::Router) -> Result<FakeSession, crate::routeros::ReadError> {
+        async fn connect(
+            &self,
+            _r: &crate::settings::Router,
+        ) -> Result<FakeSession, crate::routeros::ReadError> {
             Ok(FakeSession(self.0.clone()))
         }
     }
@@ -779,8 +919,14 @@ mod tests {
             "B": {"type": "site", "downloadBandwidthMbps": 620.0, "uploadBandwidthMbps": 9.675, "children": {}},
             "A": {"type": "site", "downloadBandwidthMbps": 10.0, "uploadBandwidthMbps": 5.0, "children": {}},
         });
-        let rows = vec![row("c", "d", "A", "1.1.1.1", "m"), row("c2", "d2", "A", "1.1.1.2", "m2")];
+        let rows = vec![
+            row("c", "d", "A", "1.1.1.1", "m"),
+            row("c2", "d2", "A", "1.1.1.2", "m2"),
+        ];
         let t = nodes_table(&net, &rows);
-        assert_eq!(t, "Node  ID  Type  Down  Up     Clients\nA     ?   site  10    5      2\nB     ?   site  620   9.675  0\n");
+        assert_eq!(
+            t,
+            "Node  ID  Type  Down  Up     Clients\nA     ?   site  10    5      2\nB     ?   site  620   9.675  0\n"
+        );
     }
 }

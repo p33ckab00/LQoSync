@@ -331,7 +331,11 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             let user = f(a, "user");
             let mac = norm_mac(f(a, "mac-address")).unwrap_or_default();
             let mac_key = mac.replace(':', "");
-            let who = if user.is_empty() { mac_key.as_str() } else { user };
+            let who = if user.is_empty() {
+                mac_key.as_str()
+            } else {
+                user
+            };
             if who.is_empty() {
                 continue;
             }

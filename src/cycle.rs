@@ -382,7 +382,11 @@ fn changed_columns(old: &Row, new: &Row) -> String {
         .iter()
         .filter(|h| a[h] != b[h])
         .map(|h| match h.ends_with("Mbps") {
-            true => format!("{h} {} -> {}", a[h].as_str().unwrap_or(""), b[h].as_str().unwrap_or("")),
+            true => format!(
+                "{h} {} -> {}",
+                a[h].as_str().unwrap_or(""),
+                b[h].as_str().unwrap_or("")
+            ),
             false => h.to_string(),
         })
         .collect::<Vec<_>>()
@@ -707,8 +711,10 @@ mod tests {
         assert_eq!(r.summary.updated, ["DHCP-pc1"]);
         assert_eq!(
             r.updated_columns,
-            ["Parent Node, Parent Node ID, MAC, Download Min Mbps 1 -> 5, Upload Min Mbps 1 -> 5, \
-              Download Max Mbps 10 -> 50, Upload Max Mbps 10 -> 50, Comment"]
+            [
+                "Parent Node, Parent Node ID, MAC, Download Min Mbps 1 -> 5, Upload Min Mbps 1 -> 5, \
+              Download Max Mbps 10 -> 50, Upload Max Mbps 10 -> 50, Comment"
+            ]
         );
         assert_eq!(r.rows.len(), 2);
         assert!(r.network.get("DHCP-LAN-FSEHub-Distro").is_some());

@@ -61,13 +61,19 @@ fn parse_pair(token: &str, unitless: f64) -> Option<(f64, f64)> {
     let (a, b) = token.split_once('/')?;
     let one = |t: &str| -> Option<f64> {
         let t = t.trim();
-        let split = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
+        let split = t
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(t.len());
         let (num, unit) = t.split_at(split);
         if num.is_empty() || unit.len() > 1 || !unit.chars().all(|c| "kKmMgG".contains(c)) {
             return None;
         }
         let n: f64 = num.parse().ok()?;
-        Some(if unit.is_empty() { n / unitless } else { to_mbps(n, unit) })
+        Some(if unit.is_empty() {
+            n / unitless
+        } else {
+            to_mbps(n, unit)
+        })
     };
     Some((one(a)?, one(b)?))
 }
@@ -89,8 +95,14 @@ fn usable(r: Rate) -> Option<Rate> {
 }
 
 /// The first source that gives a rate: the rate and the index of that source.
-pub fn first_rate<T: Copy>(sources: &[T], read: impl Fn(T) -> Option<Rate>) -> Option<(Rate, usize)> {
-    sources.iter().enumerate().find_map(|(i, &s)| read(s).map(|r| (r, i)))
+pub fn first_rate<T: Copy>(
+    sources: &[T],
+    read: impl Fn(T) -> Option<Rate>,
+) -> Option<(Rate, usize)> {
+    sources
+        .iter()
+        .enumerate()
+        .find_map(|(i, &s)| read(s).map(|r| (r, i)))
 }
 
 /// Speed parser with the regexes compiled one time.
@@ -134,7 +146,10 @@ impl SpeedParser {
         for re in [&self.pipe, &self.pair] {
             if let Some(c) = re.captures(s) {
                 let v = |i: usize, u: usize| to_mbps(c[i].parse().unwrap_or(0.0), &c[u]);
-                return finite(Rate { down: v(1, 2), up: v(3, 4) });
+                return finite(Rate {
+                    down: v(1, 2),
+                    up: v(3, 4),
+                });
             }
         }
         let c = self.single.captures(s)?;
@@ -149,14 +164,19 @@ impl SpeedParser {
 
     /// The comment has a speed with a zero value, for example `10M/0M`.
     pub fn zero_rate(&self, s: &str) -> bool {
-        self.comment_raw(s).is_some_and(|r| r.down <= 0.0 || r.up <= 0.0)
+        self.comment_raw(s)
+            .is_some_and(|r| r.down <= 0.0 || r.up <= 0.0)
     }
 
     /// Speed from a RouterOS `rate-limit` value. Only the first rate pair counts.
     /// A number with no unit is bps, as in lqosync3.
     pub fn rate_limit(&self, s: &str) -> Option<Rate> {
         let (a, b) = parse_pair(s.split_whitespace().next()?, 1_000_000.0)?;
-        usable(if self.routeros_rx_tx { Rate { down: b, up: a } } else { Rate { down: a, up: b } })
+        usable(if self.routeros_rx_tx {
+            Rate { down: b, up: a }
+        } else {
+            Rate { down: a, up: b }
+        })
     }
 
     /// Speed from a profile name: the last match of `profile_name_regex`.
@@ -176,7 +196,10 @@ mod tests {
         SpeedParser::new(&SpeedCfg::default()).unwrap()
     }
     fn legacy() -> SpeedParser {
-        let cfg = SpeedCfg { rate_limit_order: "download_upload".into(), ..SpeedCfg::default() };
+        let cfg = SpeedCfg {
+            rate_limit_order: "download_upload".into(),
+            ..SpeedCfg::default()
+        };
         SpeedParser::new(&cfg).unwrap()
     }
     fn r(down: f64, up: f64) -> Rate {
@@ -202,7 +225,13 @@ mod tests {
         let p = parser();
         assert_eq!(p.comment("0M/0M"), None);
         assert_eq!(p.comment("Plan 0M"), None);
-        let got = first_rate(&[0, 1], |i| if i == 0 { p.comment("0M/0M") } else { parse_rate("10M/10M") });
+        let got = first_rate(&[0, 1], |i| {
+            if i == 0 {
+                p.comment("0M/0M")
+            } else {
+                parse_rate("10M/10M")
+            }
+        });
         assert_eq!(got, Some((r(10.0, 10.0), 1)));
     }
 
@@ -211,7 +240,10 @@ mod tests {
         let p = parser();
         // rx = upload of the client.
         assert_eq!(p.rate_limit("5M/15M"), Some(r(15.0, 5.0)));
-        assert_eq!(p.rate_limit("2M/10M 4M/20M 1M/8M 10/10"), Some(r(10.0, 2.0)));
+        assert_eq!(
+            p.rate_limit("2M/10M 4M/20M 1M/8M 10/10"),
+            Some(r(10.0, 2.0))
+        );
         // A number with no unit is bps, as RouterOS writes it.
         assert_eq!(p.rate_limit("50000000/25000000"), Some(r(25.0, 50.0)));
         assert_eq!(p.rate_limit("512k/2000000"), Some(r(2.0, 0.512)));
@@ -222,7 +254,10 @@ mod tests {
 
     #[test]
     fn bad_order_is_an_error() {
-        let cfg = SpeedCfg { rate_limit_order: "x".into(), ..SpeedCfg::default() };
+        let cfg = SpeedCfg {
+            rate_limit_order: "x".into(),
+            ..SpeedCfg::default()
+        };
         assert!(SpeedParser::new(&cfg).is_err());
     }
 
@@ -237,7 +272,10 @@ mod tests {
     #[test]
     fn circuit_rate_floors() {
         let c = circuit_rates(r(0.1, 50.0), 0.10);
-        assert_eq!((c.down_max, c.down_min, c.up_max, c.up_min), (0.2, 0.1, 50.0, 5.0));
+        assert_eq!(
+            (c.down_max, c.down_min, c.up_max, c.up_min),
+            (0.2, 0.1, 50.0, 5.0)
+        );
     }
 
     #[test]
@@ -258,7 +296,10 @@ mod tests {
 
     #[test]
     fn regex_without_group_is_an_error() {
-        let cfg = SpeedCfg { profile_name_regex: "M".into(), ..SpeedCfg::default() };
+        let cfg = SpeedCfg {
+            profile_name_regex: "M".into(),
+            ..SpeedCfg::default()
+        };
         assert!(SpeedParser::new(&cfg).is_err());
     }
 
