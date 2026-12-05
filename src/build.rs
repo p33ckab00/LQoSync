@@ -149,19 +149,35 @@ fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Res
     // Rows and node sums from every entry that has a row.
     let mut rows = Vec::new();
     let mut nodes: BTreeMap<String, (String, Kind, Rate)> = BTreeMap::new();
-    // A live client owns its address; a kept row with the same address is skipped.
-    let live_ip: BTreeMap<&str, &String> = mem
-        .entries
-        .iter()
-        .filter(|(k, _)| seen.contains(*k))
-        .filter_map(|(k, e)| e.row.as_ref().map(|r| (r.ipv4.as_str(), k)))
-        .filter(|(ip, _)| !ip.is_empty())
-        .collect();
+    // One owner per address: the newest last_seen (a live client has `now`),
+    // then the first router in settings, then key order.
+    let router_rank = |k: &str| {
+        let name = k.split('|').nth(1).unwrap_or("");
+        s.router
+            .iter()
+            .position(|r| r.name == name)
+            .unwrap_or(usize::MAX)
+    };
+    let mut owner: BTreeMap<&str, &String> = BTreeMap::new();
+    for (k, e) in &mem.entries {
+        let Some(r) = &e.row else { continue };
+        if r.ipv4.is_empty() {
+            continue;
+        }
+        let prio =
+            |k: &String, e: &Entry| (std::cmp::Reverse(e.last_seen), router_rank(k), k.clone());
+        let better = owner
+            .get(r.ipv4.as_str())
+            .is_none_or(|o| prio(k, e) < prio(o, &mem.entries[*o]));
+        if better {
+            owner.insert(&r.ipv4, k);
+        }
+    }
     for (k, e) in &mem.entries {
         let Some(row) = &e.row else { continue };
-        if let Some(owner) = live_ip.get(row.ipv4.as_str()).filter(|o| **o != k) {
+        if let Some(owner) = owner.get(row.ipv4.as_str()).filter(|o| **o != k) {
             warnings.push(format!(
-                "duplicate IPv4 {}: kept row {} dropped, live client {} owns it",
+                "duplicate IPv4 {}: row {} dropped, {} owns it",
                 row.ipv4, row.circuit_name, owner
             ));
             continue;
@@ -398,23 +414,46 @@ mod tests {
         assert_eq!(m.entries.len(), 2);
     }
 
-    #[test]
-    fn dedupe_loser_in_grace_does_not_return() {
+    fn two_router_settings() -> Settings {
         let mut s = settings();
-        let first = s.router[0].name.clone();
         let mut two: Settings = toml::from_str(EX).unwrap();
         let mut r2 = two.router.remove(0);
         r2.name = "Second".into();
         s.router.push(r2);
-        let cs = [
-            client(&first, "win", Kind::Dhcp, "N", "10.0.0.1", 5.0),
-            client("Second", "lose", Kind::Dhcp, "N", "10.0.0.1", 5.0),
-        ];
+        s
+    }
+
+    #[test]
+    fn dedupe_loser_in_grace_does_not_return() {
+        let s = two_router_settings();
+        let first = s.router[0].name.clone();
+        let win = client(&first, "win", Kind::Dhcp, "N", "10.0.0.1", 5.0);
+        let lose = client("Second", "lose", Kind::Dhcp, "N", "10.0.0.1", 5.0);
         let mut m = Memory::default();
-        build(&s, &cs, &mut m, 100).unwrap();
-        let o = build(&s, &cs, &mut m, 130).unwrap();
+        build(&s, std::slice::from_ref(&lose), &mut m, 100).unwrap();
+        let ids = m.entries[&mem_key(&lose)].circuit_id.clone();
+        let o = build(&s, &[win, lose.clone()], &mut m, 130).unwrap();
         assert_eq!(o.rows.len(), 1);
         assert_eq!(o.rows[0].circuit_name, "win");
+        assert!(o.warnings.iter().any(|w| w.contains("10.0.0.1")));
+        assert_eq!(m.entries[&mem_key(&lose)].circuit_id, ids);
+    }
+
+    #[test]
+    fn two_kept_rows_same_ip_keep_newest() {
+        let s = settings();
+        let a = client("R", "a", Kind::Dhcp, "N", "10.0.0.1", 5.0);
+        let b = client("R", "b", Kind::Dhcp, "N", "10.0.0.1", 5.0);
+        let mut m = Memory::default();
+        build(&s, std::slice::from_ref(&a), &mut m, 100).unwrap();
+        // b takes the address later; a is not seen any more
+        build(&s, std::slice::from_ref(&b), &mut m, 200).unwrap();
+        m.entries.get_mut(&mem_key(&b)).unwrap().last_seen = 300;
+        let o = build(&s, &[], &mut m, 400).unwrap();
+        assert_eq!(o.rows.len(), 1);
+        assert_eq!(o.rows[0].circuit_name, "b");
+        assert!(!o.warnings.is_empty());
+        assert!(m.entries.contains_key(&mem_key(&a)));
     }
 
     #[test]
