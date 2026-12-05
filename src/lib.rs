@@ -15,3 +15,4 @@ pub mod status;
 pub mod table;
 pub mod telegram;
 pub mod wan;
+pub mod wanlist;
