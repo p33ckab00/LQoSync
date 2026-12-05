@@ -102,6 +102,8 @@ pub async fn wan_step<C: Connector>(
             }
         }
     };
+    // A failed write retries after the active interval, not the idle one.
+    r.busy |= r.writer.starts_with("error");
     if let Err(e) = save(&p.state, &path, &st) {
         r.warnings.push(format!("{e:#}"));
     }
@@ -213,6 +215,8 @@ mod tests {
         tables: Arc<Mutex<BTreeMap<String, Vec<RosRow>>>>,
         calls: Arc<Mutex<Vec<String>>>,
         offline: bool,
+        /// Each write command times out.
+        fail: bool,
     }
     struct Session(Core);
     impl RouterSession for Session {
@@ -231,6 +235,9 @@ mod tests {
             path: &str,
             attrs: &[(&str, &str)],
         ) -> Result<Vec<RosRow>, ReadError> {
+            if self.0.fail {
+                return Err(ReadError::Timeout("x".into()));
+            }
             self.0
                 .calls
                 .lock()
@@ -520,12 +527,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(&dir);
         let c = core(false);
-        let r = step(&settings(false), &c, &p, &memory(), true).await;
+        let r = step(&settings(true), &c, &p, &memory(), true).await;
         assert_eq!(r.events, ["WAN1 down: 1 clients moved to WAN2"]);
         assert!(r.busy);
         let text = wan_message(&r.events);
         assert!(text.starts_with("<b>lqosync: wan</b>"), "{text}");
         assert!(text.contains("WAN1 down"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn failed_write_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let c = Core {
+            fail: true,
+            ..core(true)
+        };
+        // Both entries exist; one is disabled: an enable only, which alone is not busy.
+        let mut t = c.tables.lock().unwrap();
+        let list = t.get_mut("/ip/firewall/address-list").unwrap();
+        for (id, l, a, cid, dis) in [
+            ("*8", "via-WAN1", "10.0.1.5", "C1", "true"),
+            ("*9", "via-WAN2", "10.0.2.5", "C2", "false"),
+        ] {
+            let comment = format!("lqosync: {cid}");
+            list.push(row(&[
+                (".id", id),
+                ("list", l),
+                ("address", a),
+                ("comment", &comment),
+                ("disabled", dis),
+            ]));
+        }
+        drop(t);
+        let r = step(&settings(true), &c, &p, &memory(), true).await;
+        assert_eq!(r.changes, ["enable 10.0.1.5 (C1)"]);
+        assert!(r.writer.starts_with("error: "), "{}", r.writer);
+        assert!(r.busy, "a failed write retries after the active interval");
     }
 
     #[tokio::test]
