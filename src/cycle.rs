@@ -9,7 +9,8 @@ use crate::routeros::{Connector, read_router};
 use crate::settings::{Role, Settings};
 use crate::speed::SpeedParser;
 use crate::status::Status;
-use crate::telegram::{Event, Summary, message, send, should_send};
+use crate::telegram::{Event, Summary, message, send, should_send, wan_message};
+use crate::wanstep::{WanReport, wan_step};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +78,8 @@ pub struct CycleReport {
     /// True when the pending had its `apply_failed` notice. The loop then waits the idle interval.
     #[serde(default)]
     pub notified: bool,
+    #[serde(default)]
+    pub wans: WanReport,
     /// For each name in `summary.updated`: the changed CSV columns.
     #[serde(skip)]
     pub updated_columns: Vec<String>,
@@ -206,6 +209,8 @@ async fn cycle<C: Connector>(
         ));
     }
     rep.changed = read_or_empty(&p.lqos_dir.join("network.json"))? != network || old_csv != csv;
+    // After the build (memory is final), before the check return: `check` shows the WAN plan.
+    rep.wans = wan_step(s, c, sessions, p, &mem, &down, now, write).await;
     // `check` only shows what would change: no proof checks.
     if !write {
         (rep.network, rep.rows) = (out.network, out.rows);
@@ -430,6 +435,12 @@ fn notices(r: &CycleReport, last: &mut BTreeSet<String>) -> Vec<(Event, Summary)
                 .iter()
                 .filter_map(|x| x.error.as_ref().map(|e| format!("router {}: {e}", x.name))),
         )
+        .chain(
+            r.wans
+                .writer
+                .strip_prefix("error: ")
+                .map(|e| format!("wan writer: {e}")),
+        )
         .collect();
     let new: Vec<String> = errors.difference(last).cloned().collect();
     if !new.is_empty() {
@@ -493,7 +504,7 @@ async fn old_service_stopped(systemctl: &str) -> Result<()> {
 /// The idle interval when nothing waits, or after the `apply_failed` notice.
 fn wait_secs(rt: &crate::settings::Runtime, r: &CycleReport) -> u64 {
     let open = r.control_plane.open() || r.dataplane.open();
-    if r.changed || (open && !r.notified) {
+    if r.changed || r.wans.busy || (open && !r.notified) {
         rt.scan_interval_active
     } else {
         rt.scan_interval_idle
@@ -519,6 +530,12 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
         }
         for (ev, sum) in notices(&report, &mut last_errors) {
             notify(&s, ev, &sum).await;
+        }
+        if !report.wans.events.is_empty()
+            && should_send(&s.telegram, Event::Wan)
+            && let Err(e) = send(&s.telegram, &wan_message(&report.wans.events)).await
+        {
+            eprintln!("lqosync: telegram wan: {e}");
         }
         let wait = wait_secs(&s.runtime, &report);
         let status = Status {
@@ -1109,5 +1126,42 @@ mod tests {
         assert!(try_lock(d.path()).unwrap().is_none());
         drop(held);
         assert!(try_lock(d.path()).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn cycle_runs_the_wan_step() {
+        let e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0, false).await;
+        assert_eq!(r.wans.writer, "planned (check)");
+        assert_eq!(r.wans.changes.len(), 2, "{:?}", r.wans);
+        assert!(!e.p.state.exists());
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        assert_eq!(r.wans.writer, "off");
+        assert!(e.p.state.join("wan.json").exists());
+    }
+
+    #[test]
+    fn wan_writer_errors_are_sent_once() {
+        let mut last = BTreeSet::new();
+        let mut r = CycleReport::default();
+        r.wans.writer = "error: after 0 of 2 writes: timeout: x".into();
+        let n = notices(&r, &mut last);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].0, Event::Errors);
+        assert_eq!(
+            n[0].1.errors,
+            ["wan writer: after 0 of 2 writes: timeout: x"]
+        );
+        assert!(notices(&r, &mut last).is_empty());
+    }
+
+    #[test]
+    fn wan_busy_uses_the_active_interval() {
+        let rt = settings().runtime;
+        let mut r = CycleReport::default();
+        r.wans.busy = true;
+        assert_eq!(wait_secs(&rt, &r), rt.scan_interval_active);
     }
 }

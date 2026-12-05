@@ -15,6 +15,7 @@ pub enum Event {
     Changes,
     Errors,
     ApplyFailed,
+    Wan,
 }
 
 impl Event {
@@ -25,6 +26,7 @@ impl Event {
             Event::Changes => "changes",
             Event::Errors => "errors",
             Event::ApplyFailed => "apply_failed",
+            Event::Wan => "wan",
         }
     }
 }
@@ -74,6 +76,13 @@ pub fn message(ev: Event, s: &Summary) -> String {
     if let Some(w) = &s.waiting {
         out.push(format!("\nWaiting: {}", esc(w)));
     }
+    out.join("\n")
+}
+
+/// The text of the `wan` event: one line for each WAN event.
+pub fn wan_message(lines: &[String]) -> String {
+    let mut out = vec!["<b>lqosync: wan</b>".to_string()];
+    out.extend(lines.iter().map(|l| esc(l)));
     out.join("\n")
 }
 
