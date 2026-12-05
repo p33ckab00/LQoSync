@@ -286,7 +286,7 @@ All commands need root.
 
 ## 10. Phase 2: core writer
 
-Updated 2026-12-05 after a read of `FSE-CORE` (RouterOS 7.25, RB5009). Owner decisions are marked.
+Updated 2026-12-05 after a read of `FSE-CORE` (RouterOS 7.25, RB5009). The text marks each owner decision.
 
 ### 10.0 Core router today
 
@@ -300,15 +300,15 @@ Updated 2026-12-05 after a read of `FSE-CORE` (RouterOS 7.25, RB5009). Owner dec
 | Users | Group `lqosync-read` (`read,test,api`). No write group yet. |
 | NAT | Masquerade on each PPPoE. |
 
-Routing is chosen for each packet by source address. A client that changes WAN loses all its open connections.
+The router chooses the route of each packet by its source address. A client that changes WAN loses all its open connections.
 
 ### 10.1 Address lists
 
 - `lqosync` writes one `/32` entry for each online client IPv4 address in the `list` of its current WAN (`via-WAN1`, `via-WAN2`).
 - Each entry has the comment `lqosync: <circuit id>`. `lqosync` changes only entries with this comment, and only in the lists of `[[wan]]`. Operations: add, remove, change address.
-- Only online clients have an entry. When a client goes offline, its entry goes away. This prevents the next owner of the address from getting the WAN of the old client.
+- Only online clients have an entry. When a client goes offline, its entry goes away. Thus the next owner of the address does not get the WAN of the old client.
 - `lqosync` never changes mangle rules, routes, the range lists or other lists.
-- Safety hold: if one write would remove more than `max_removed` entries or more than `max_removed_percent` of the owned entries, nothing is written. The status shows "held". The next cycle tries again. A WAN failover is not held.
+- Safety hold: if one write would remove more than `max_removed` entries or more than `max_removed_percent` of the owned entries, `lqosync` writes nothing. The status shows "held". The next cycle tries again. A WAN failover is not held.
 - The owner adds the mangle rules one time, before rule 5 (one rule for each WAN):
 
   ```
@@ -317,16 +317,16 @@ Routing is chosen for each packet by source address. A client that changes WAN l
       in-interface-list=DOWNSTREAM comment="PBR: via-WAN1 -> wan1-rt (lqosync)" place-before=5
   ```
 
-- The range lists and rules 5 and 6 stay. They are the safety net for an address that has no `via-` entry (a new connection before the next cycle, an excluded client, or `lqosync` stopped).
+- The range lists and rules 5 and 6 stay. They are the safety net for an address without a `via-` entry. Examples: a new address before the next cycle, an excluded client, a stopped `lqosync`.
 - The owner adds a write user, limited to the LibreQoS host address: group policies `read,write,api`. The `[[router]]` block of the core router uses this user.
 
 ### 10.2 Home WAN
 
 - The home WAN belongs to the client key (PPP user name, DHCP MAC, Hotspot user), not to its address. `/var/lib/lqosync/wan.json` keeps it.
 - First home WAN of a client, in this order:
-  1. an existing `via-` entry with the `lqosync: ` comment for its circuit;
-  2. the WAN whose `ranges` list holds the client address (range `a-b` or CIDR);
-  3. the up WAN with the largest gap below its target share.
+  1. The `via-` entry with the `lqosync: ` comment for its circuit, if there is one.
+  2. The WAN whose `ranges` list holds the client address (range `a-b` or CIDR).
+  3. The up WAN with the largest gap below its target share.
 - Thus the first run keeps the WAN that each client uses today. No connection drops at the start of Phase 2.
 - Owner decision: when the address of a client changes (for example a PPPoE reconnect), the client stays on its home WAN. `lqosync` changes the address of its entry. Until the next cycle, the new address follows the range lists. If the range gives the other WAN, the client changes WAN two times and loses those new connections. A cycle with an address change counts as active (`scan_interval_active`) to keep this time short.
 - A client that is offline for more than `grace_seconds` loses its home WAN.
@@ -341,8 +341,8 @@ Routing is chosen for each packet by source address. A client that changes WAN l
 
 - Owner decision: `lqosync` makes the failover decisions.
 - Each cycle, read `/interface` (the `running` flag of each WAN `interface`) and `/tool netwatch` (`status` of the entries whose comment is in `netwatch`).
-- A WAN is down when its interface is not running, or when all its netwatch entries are `down`. The move starts in the same cycle.
-- A WAN is up again when its interface is running and at least one netwatch entry is `up`, for `up_after_seconds` without a break.
+- A WAN is down when its interface has no `running` flag, or when all its netwatch entries are `down`. The move starts in the same cycle.
+- A WAN is up again when its interface has the `running` flag and one or more netwatch entries are `up`, for `up_after_seconds` without a break.
 - WAN down: move all clients on that WAN at once to the up WANs, by capacity. The move limit does not apply. Keep their home WAN. Telegram `wan`: `WAN1 down: N clients moved to WAN2`.
 - WAN up again: move its home clients back at once. Telegram `wan`.
 - All WANs down: no client moves. Telegram `wan`. (Both WANs use the same upstream ISP, so an ISP failure takes both down.)
