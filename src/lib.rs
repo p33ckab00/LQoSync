@@ -2,6 +2,7 @@ pub mod apply;
 pub mod build;
 pub mod cli;
 pub mod collect;
+pub mod corerouter;
 pub mod cycle;
 pub mod dpdk;
 pub mod memory;

@@ -121,47 +121,64 @@ impl RouterSession for MikrotikSession {
         path: &str,
         proplist: &str,
     ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send {
-        let device = self.device.clone();
         let command = CommandBuilder::new()
             .command(&format!("{path}/print"))
             .attribute(".proplist", Some(proplist))
             .build();
-        async move {
-            let mut rx = device.send_command(command).await.map_err(map_err)?;
-            let mut rows = Vec::new();
-            while let Some(event) = rx.recv().await {
-                match event {
-                    Event::Reply { response, .. } => {
-                        let raw = response.attributes_raw;
-                        rows.push(
-                            response
-                                .attributes
-                                .into_iter()
-                                .map(|(k, v)| {
-                                    let v = v.unwrap_or_else(|| {
-                                        // shortcut: a value that is not UTF-8 is read as Latin-1; CP1252
-                                        // differs only in 0x80-0x9F. Use a codepage crate if that matters.
-                                        raw.get(&k)
-                                            .and_then(|b| b.as_ref())
-                                            .map_or(String::new(), |b| {
-                                                b.iter().map(|&c| c as char).collect()
-                                            })
-                                    });
-                                    (k, v)
-                                })
-                                .collect(),
-                        )
-                    }
-                    Event::Done { .. } | Event::Empty { .. } => return Ok(rows),
-                    Event::Trap { response, .. } => return Err(ReadError::Trap(response.message)),
-                    Event::Fatal { reason } => {
-                        return Err(ReadError::Protocol(format!("{reason:?}")));
-                    }
-                }
+        run(self.device.clone(), command)
+    }
+
+    fn command(
+        &mut self,
+        path: &str,
+        attrs: &[(&str, &str)],
+    ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send {
+        let mut b = CommandBuilder::new().command(path);
+        for (k, v) in attrs {
+            b = b.attribute(k, Some(v));
+        }
+        run(self.device.clone(), b.build())
+    }
+}
+
+/// Send one command and collect its rows; `!trap` becomes `ReadError::Trap`.
+async fn run(
+    device: MikrotikDevice,
+    command: mikrotik_rs::Command,
+) -> Result<Vec<RosRow>, ReadError> {
+    let mut rx = device.send_command(command).await.map_err(map_err)?;
+    let mut rows = Vec::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            Event::Reply { response, .. } => {
+                let raw = response.attributes_raw;
+                rows.push(
+                    response
+                        .attributes
+                        .into_iter()
+                        .map(|(k, v)| {
+                            let v = v.unwrap_or_else(|| {
+                                // shortcut: a value that is not UTF-8 is read as Latin-1; CP1252
+                                // differs only in 0x80-0x9F. Use a codepage crate if that matters.
+                                raw.get(&k)
+                                    .and_then(|b| b.as_ref())
+                                    .map_or(String::new(), |b| {
+                                        b.iter().map(|&c| c as char).collect()
+                                    })
+                            });
+                            (k, v)
+                        })
+                        .collect(),
+                )
             }
-            Err(ReadError::Protocol(
-                "the connection closed before the command completed".into(),
-            ))
+            Event::Done { .. } | Event::Empty { .. } => return Ok(rows),
+            Event::Trap { response, .. } => return Err(ReadError::Trap(response.message)),
+            Event::Fatal { reason } => {
+                return Err(ReadError::Protocol(format!("{reason:?}")));
+            }
         }
     }
+    Err(ReadError::Protocol(
+        "the connection closed before the command completed".into(),
+    ))
 }

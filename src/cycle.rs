@@ -562,6 +562,13 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+        async fn command(
+            &mut self,
+            _path: &str,
+            _attrs: &[(&str, &str)],
+        ) -> Result<Vec<RosRow>, ReadError> {
+            Ok(vec![])
+        }
     }
 
     struct FakeConnector {

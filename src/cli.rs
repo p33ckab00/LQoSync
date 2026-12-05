@@ -891,6 +891,13 @@ mod tests {
             assert_eq!(path, "/system/identity");
             self.0.clone().map(|_| vec![])
         }
+        async fn command(
+            &mut self,
+            _path: &str,
+            _attrs: &[(&str, &str)],
+        ) -> Result<Vec<crate::routeros::RosRow>, crate::routeros::ReadError> {
+            Ok(vec![])
+        }
     }
     impl Connector for Fake {
         type Session = FakeSession;

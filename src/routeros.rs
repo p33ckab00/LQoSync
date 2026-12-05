@@ -54,6 +54,12 @@ pub trait RouterSession: Send {
         path: &str,
         proplist: &str,
     ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send;
+    /// Send one command `path` with `=key=value` words and return the reply rows.
+    fn command(
+        &mut self,
+        path: &str,
+        attrs: &[(&str, &str)],
+    ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send;
 }
 
 /// Opens sessions to routers.
@@ -225,6 +231,13 @@ mod tests {
                 return Err(ReadError::Protocol("dead".into()));
             }
             Ok(vec![RosRow::from([("name".into(), path.into())])])
+        }
+        async fn command(
+            &mut self,
+            _path: &str,
+            _attrs: &[(&str, &str)],
+        ) -> Result<Vec<RosRow>, ReadError> {
+            Ok(vec![])
         }
     }
 
