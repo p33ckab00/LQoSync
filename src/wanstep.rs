@@ -570,22 +570,23 @@ mod tests {
             ..core(true)
         };
         // Both entries exist; one is disabled: an enable only, which alone is not busy.
-        let mut t = c.tables.lock().unwrap();
-        let list = t.get_mut("/ip/firewall/address-list").unwrap();
-        for (id, l, a, cid, dis) in [
-            ("*8", "via-WAN1", "10.0.1.5", "C1", "true"),
-            ("*9", "via-WAN2", "10.0.2.5", "C2", "false"),
-        ] {
-            let comment = format!("lqosync: {cid}");
-            list.push(row(&[
-                (".id", id),
-                ("list", l),
-                ("address", a),
-                ("comment", &comment),
-                ("disabled", dis),
-            ]));
+        {
+            let mut t = c.tables.lock().unwrap();
+            let list = t.get_mut("/ip/firewall/address-list").unwrap();
+            for (id, l, a, cid, dis) in [
+                ("*8", "via-WAN1", "10.0.1.5", "C1", "true"),
+                ("*9", "via-WAN2", "10.0.2.5", "C2", "false"),
+            ] {
+                let comment = format!("lqosync: {cid}");
+                list.push(row(&[
+                    (".id", id),
+                    ("list", l),
+                    ("address", a),
+                    ("comment", &comment),
+                    ("disabled", dis),
+                ]));
+            }
         }
-        drop(t);
         let r = step(&settings(true), &c, &p, &memory(), true).await;
         assert_eq!(r.changes, ["enable 10.0.1.5 (C1)"]);
         assert!(r.writer.starts_with("error: "), "{}", r.writer);
