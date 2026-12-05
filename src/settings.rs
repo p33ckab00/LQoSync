@@ -232,6 +232,19 @@ pub fn validate(s: &Settings) -> Result<()> {
             bail!("settings: {name} \"{v}\" is not a rate like 10M/10M");
         }
     }
+    let c = &s.speed;
+    for (name, list, allowed) in [
+        ("pppoe_sources", &c.pppoe_sources, &["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"][..]),
+        ("dhcp_sources", &c.dhcp_sources, &["lease_comment", "server_comment", "default"][..]),
+        ("hotspot_sources", &c.hotspot_sources, &["user_comment", "user_profile_rate_limit", "default"][..]),
+    ] {
+        if let Some(bad) = list.iter().find(|n| !allowed.contains(&n.as_str())) {
+            bail!("settings: speed.{name} has the unknown source \"{bad}\"");
+        }
+        if list.last().map(String::as_str) != Some("default") {
+            bail!("settings: the last entry of speed.{name} must be \"default\"");
+        }
+    }
     // Builds the parser: this checks rate_limit_order and the regex.
     crate::speed::SpeedParser::new(&s.speed)?;
     Ok(())
@@ -352,6 +365,16 @@ mod tests {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.profile_name_regex = "(".into();
         assert!(validate(&s).is_err());
+    }
+
+    #[test]
+    fn unknown_speed_source_is_an_error() {
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.speed.dhcp_sources = vec!["profile_name".into(), "default".into()];
+        assert!(validate(&s).unwrap_err().to_string().contains("unknown source"));
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.speed.pppoe_sources.pop();
+        assert!(validate(&s).unwrap_err().to_string().contains("must be"));
     }
 
     #[test]
