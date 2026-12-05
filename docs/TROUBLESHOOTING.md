@@ -264,7 +264,7 @@ Fix:
 
 ### `cycle check: waiting since ...` and `runtime` is ready
 
-Cause: the bridge did not apply the same generation as LibreQoS, or the circuit list is different.
+Cause: the bridge did not apply the same generation as LibreQoS, or a written circuit is not in the bridge. Extra bridge circuits are normal: `dynamic_circuits` adds circuits for unknown IPs.
 Fix: wait for two cycles. If the value stays, restart `lqosd` with the LibreQoS procedure.
 
 ## 6. A client or a speed is not correct

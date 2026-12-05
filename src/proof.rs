@@ -277,7 +277,8 @@ pub fn dataplane_ok(d: &Dataplane, rt: &Runtime, rows: &[Row]) -> bool {
         .iter()
         .map(|r| r.circuit_id.trim().to_string())
         .collect();
-    rt.ready && d.generation == rt.shaping_generation && d.circuits == want
+    // Subset, not equal: the bridge also holds dynamic circuits of unknown IPs.
+    rt.ready && d.generation == rt.shaping_generation && want.is_subset(&d.circuits)
 }
 
 /// Ask the bridge analytics socket for its applied state. Time limit: 2 s.
@@ -573,10 +574,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dataplane_needs_same_circuit_set() {
+    fn dataplane_needs_every_written_circuit() {
         let d = applied(G2, &["C1", "C2"]);
         let rt = ready(G2);
-        assert!(!dataplane_ok(&d, &rt, &[row("C1")]));
+        // The bridge can have more circuits: dynamic circuits of unknown IPs.
+        assert!(dataplane_ok(&d, &rt, &[row("C1")]));
         assert!(!dataplane_ok(&d, &rt, &[row("C1"), row("C2"), row("C3")]));
         // Two devices of one circuit give one circuit ID.
         assert!(dataplane_ok(&d, &rt, &[row("C1"), row("C1"), row("C2")]));
