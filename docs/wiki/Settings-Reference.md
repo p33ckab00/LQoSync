@@ -13,6 +13,7 @@ All settings are in `/opt/lqosync/settings.toml`. The file must have owner `root
 | `scan_interval_idle` | `120` | Seconds to the next cycle after a cycle without a change |
 | `grace_seconds` | `600` | An offline client keeps its row and its circuit ID for this time |
 | `keep_backups` | `20` | Number of backup folders to keep |
+| `log_every_cycle` | `true` | `true`: the journal gets a `cycle:` line for each cycle. `false`: the journal gets only the cycles with an event. |
 
 ## `[libreqos]`
 

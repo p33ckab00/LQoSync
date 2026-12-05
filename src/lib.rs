@@ -5,6 +5,7 @@ pub mod collect;
 pub mod corerouter;
 pub mod cycle;
 pub mod dpdk;
+pub mod journal;
 pub mod memory;
 pub mod mikrotik;
 pub mod proof;

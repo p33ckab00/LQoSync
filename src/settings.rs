@@ -108,6 +108,8 @@ pub struct Runtime {
     pub scan_interval_idle: u64,
     pub grace_seconds: u64,
     pub keep_backups: usize,
+    /// `true`: a `cycle:` line in the journal for each cycle. `false`: only cycles with an event.
+    pub log_every_cycle: bool,
 }
 impl Default for Runtime {
     fn default() -> Self {
@@ -116,6 +118,7 @@ impl Default for Runtime {
             scan_interval_idle: 120,
             grace_seconds: 600,
             keep_backups: 20,
+            log_every_cycle: true,
         }
     }
 }
@@ -700,14 +703,16 @@ mod tests {
     #[test]
     fn parse_error_does_not_show_the_password() {
         let path = Path::new("/x/settings.toml");
-        for (bad, at) in [
-            ("password = \"s3cret-a", "line 54"),
-            ("password = 12345678", "line 54"),
-        ] {
+        let n = 1 + EX
+            .lines()
+            .position(|l| l.starts_with("password = \"CHANGE-ME\""))
+            .unwrap();
+        let at = format!("line {n}");
+        for bad in ["password = \"s3cret-a", "password = 12345678"] {
             let text = EX.replacen("password = \"CHANGE-ME\"", bad, 1);
             let e = parse(&text, path).unwrap_err().to_string();
             assert!(!e.contains("s3cret") && !e.contains("12345678"), "{e}");
-            assert!(e.contains(at) && e.contains("column"), "{e}");
+            assert!(e.contains(&at) && e.contains("column"), "{e}");
             assert!(e.starts_with("cannot parse /x/settings.toml"), "{e}");
         }
     }

@@ -11,8 +11,9 @@
 | Find a client by part of its name, IP or MAC | `sudo lqosync devices juan` |
 | Show only the DHCP clients | `sudo lqosync devices --type dhcp` |
 | Show the clients of one node | `sudo lqosync devices --node DHCP-LAN-FSEHub-Distro` |
-| Show the log | `journalctl -u lqosync -n 100 --no-pager` |
-| Follow the log | `journalctl -u lqosync -f` |
+| Show the journal (last 100 lines) | `sudo lqosync journal` |
+| Follow the journal | `sudo lqosync journal -f` |
+| Show only the warnings and errors of today | `sudo lqosync journal --errors --since today` |
 
 All commands are in the [CLI reference](CLI-Reference.md).
 
@@ -64,6 +65,28 @@ Dataplane
 NOTE: The bridge can show more circuits than `ShapedDevices.csv` has devices. The extra circuits are dynamic circuits of LibreQoS for unknown IP addresses.
 
 NOTE: `ShapedDevices.csv` can have more devices than the WAN lists have clients. An offline client keeps its row for `grace_seconds`, but it loses its `via-` entry at once.
+
+## Read the journal
+
+The service writes one line for each event. With `log_every_cycle = true` (the default), it also writes one `cycle:` line for each cycle. Then you can see that the service runs.
+
+| Line | Meaning | Level |
+|---|---|---|
+| `start: 2 routers, 2 WANs, writer on, telegram on, every cycle logged` | The service started | info |
+| `cycle: FSEHub-Distro online (PPP 23, DHCP 6, HS 0), FSE-CORE not read, 29 devices, 4 nodes, no change, next in 120 s` | One cycle | info |
+| `router Tower2: timeout: ...` | A router did not answer | warning |
+| `changes: added 1 (DHCP-phone2), updated 0, removed 0` | Circuits that changed. The first 5 names show. | info |
+| `write: network.json and ShapedDevices.csv, import requested` | The files changed and LibreQoS got the import request | info |
+| `proof: control plane ok, dataplane waiting` | The result of the two checks | info, error if `failed` |
+| `wan: add 10.17.0.20 via-WAN2 (C1)` | A `via-` entry that `lqosync` wrote | info |
+| `wan writer: written 1` | The result of the list write | info, warning if `held`, error if `error` |
+| `wan event: WAN1 down: 13 clients moved to WAN2` | A failover or a failback | warning |
+| `warning: 2 clients use the default speed` | A warning. It shows again only after it went away for one cycle. | warning |
+| `lqosync: cycle error: ...` | The cycle stopped with an error | error |
+
+To get fewer lines, set `log_every_cycle = false` in `[runtime]` and run `sudo lqosync restart`. Then the journal gets only the cycles with an event.
+
+NOTE: With the writer off, the planned `via-` changes do not show in the journal, because they repeat each cycle. Use `sudo lqosync check` to see them.
 
 ## Read `lqosync check`
 

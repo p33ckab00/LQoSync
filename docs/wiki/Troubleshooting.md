@@ -10,10 +10,10 @@ Collect this information first:
 ```
 sudo lqosync status
 sudo lqosync check
-journalctl -u lqosync -n 100 --no-pager
+sudo lqosync journal --errors --since today
 ```
 
-The log has one line for each error. Each line starts with `lqosync:`.
+The journal has one line for each event, warning and error. Read [Daily operation](Daily-Operation.md) for the meaning of each line.
 
 ## 1. Messages from any command
 
@@ -126,10 +126,10 @@ Fix: make sure that each `[[router]]` block has the correct `role`.
 
 ## 3. The service does not start or does not write
 
-Read the log first:
+Read the journal first:
 
 ```
-journalctl -u lqosync -n 50 --no-pager
+sudo lqosync journal -n 50
 ```
 
 ### `lqosync3.service is active: stop it first (README step 2)`
@@ -317,7 +317,7 @@ Fix: no fix is possible for that client. LibreQoS starts a new history for the n
 4. Read the log:
 
    ```
-   journalctl -u lqosync | grep telegram
+   sudo lqosync journal --errors | grep telegram
    ```
 
 | Log text | Cause |

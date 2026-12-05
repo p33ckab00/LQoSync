@@ -323,7 +323,6 @@ fn load_pending(path: &Path, rep: &mut CycleReport) -> Result<Option<Pending>> {
         Ok(pd) => Ok(Some(pd)),
         Err(e) => {
             let w = format!("{} is not readable ({e}); it is ignored", path.display());
-            eprintln!("lqosync: {w}");
             rep.warnings.push(w);
             std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
             Ok(None)
@@ -469,7 +468,7 @@ async fn notify(s: &Settings, ev: Event, sum: &Summary) {
     if should_send(&s.telegram, ev)
         && let Err(e) = send(&s.telegram, &message(ev, sum)).await
     {
-        eprintln!("lqosync: telegram {}: {e}", ev.name());
+        eprintln!("<3>lqosync: telegram {}: {e}", ev.name());
     }
 }
 
@@ -521,12 +520,17 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
     let started = unix_now();
     let mut sessions = BTreeMap::new();
     let mut last_errors = BTreeSet::new();
+    let mut seen_warnings = BTreeSet::new();
+    println!(
+        "{}",
+        crate::journal::with_priority(&crate::journal::start_line(&s))
+    );
     notify(&s, Event::Start, &Summary::default()).await;
     loop {
         let now = unix_now();
         let report = run_cycle(&s, &MikrotikConnector, &mut sessions, &p, now, true).await;
         if let Some(e) = &report.error {
-            eprintln!("lqosync: cycle error: {e}");
+            eprintln!("<3>lqosync: cycle error: {e}");
         }
         for (ev, sum) in notices(&report, &mut last_errors) {
             notify(&s, ev, &sum).await;
@@ -535,9 +539,13 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             && should_send(&s.telegram, Event::Wan)
             && let Err(e) = send(&s.telegram, &wan_message(&report.wans.events)).await
         {
-            eprintln!("lqosync: telegram wan: {e}");
+            eprintln!("<3>lqosync: telegram wan: {e}");
         }
         let wait = wait_secs(&s.runtime, &report);
+        let every = s.runtime.log_every_cycle;
+        for line in crate::journal::cycle_lines(&report, wait, every, &mut seen_warnings) {
+            println!("{}", crate::journal::with_priority(&line));
+        }
         let status = Status {
             pid: std::process::id(),
             started,
@@ -546,7 +554,7 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             report,
         };
         if let Err(e) = status.save(&p.state) {
-            eprintln!("lqosync: {e:#}");
+            eprintln!("<3>lqosync: {e:#}");
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}

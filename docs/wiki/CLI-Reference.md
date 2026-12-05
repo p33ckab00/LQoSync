@@ -20,6 +20,11 @@ All commands need root. Put `sudo` before each command.
 | `lqosync devices --type T` | Shows only one client type. `T` is `ppp`, `dhcp` or `hotspot`. | `sudo lqosync devices --type dhcp` |
 | `lqosync devices --node NAME` | Shows only the clients of one node. Use the full node name. | `sudo lqosync devices --node Tier-15M-WAN1-FSEHub-Distro` |
 | `lqosync devices TEXT --type T --node NAME` | Uses all the filters together. | `sudo lqosync devices oppo --type dhcp --node DHCP-LAN-FSEHub-Distro` |
+| `lqosync journal` | Shows the last 100 lines of the service journal. | `sudo lqosync journal` |
+| `lqosync journal -f` | Shows the new lines of the journal while they arrive. Press Ctrl+C to stop. | `sudo lqosync journal -f` |
+| `lqosync journal -n N` | Shows the last `N` lines. | `sudo lqosync journal -n 500` |
+| `lqosync journal --since TIME` | Shows all lines after `TIME`. `TIME` is a `journalctl` time, for example `"1 hour ago"`, `today` or `"2026-12-06 08:00"`. | `sudo lqosync journal --since "1 hour ago"` |
+| `lqosync journal --errors` | Shows only the warnings and the errors. Use it with the other options. | `sudo lqosync journal --errors --since today` |
 
 ## Exit codes
 
@@ -29,7 +34,7 @@ All commands need root. Put `sudo` before each command.
 | `1` | An error occurred. For `check`, the cycle had an error. For `validate`, one or more routers failed. |
 | `2` | The command or an option is not correct. The usage text shows. |
 
-For `enable`, `disable`, `start`, `stop` and `restart`, the exit code is the exit code of `systemctl`.
+For `enable`, `disable`, `start`, `stop` and `restart`, the exit code is the exit code of `systemctl`. For `journal`, it is the exit code of `journalctl`.
 
 ## Example: `lqosync validate`
 

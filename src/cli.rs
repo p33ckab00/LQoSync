@@ -34,6 +34,12 @@ pub enum Command {
         kind: Option<Kind>,
         node: Option<String>,
     },
+    Journal {
+        follow: bool,
+        lines: Option<usize>,
+        since: Option<String>,
+        errors: bool,
+    },
 }
 
 pub const USAGE: &str = "usage: lqosync <command>
@@ -46,7 +52,9 @@ pub const USAGE: &str = "usage: lqosync <command>
   validate             log in to each router once
   nodes                list the group nodes in network.json
   devices [TEXT] [--type ppp|dhcp|hotspot] [--node NAME]
-                       list the shaped devices";
+                       list the shaped devices
+  journal [-f] [-n N] [--since TIME] [--errors]
+                       show the service journal (last 100 lines by default)";
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let usage = || USAGE.to_string();
@@ -65,6 +73,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "validate" => Command::Validate,
         "nodes" => Command::Nodes,
         "devices" => return parse_devices(rest),
+        "journal" => return parse_journal(rest),
         other => return Err(format!("unknown command '{other}'\n{}", usage())),
     };
     if rest.is_empty() {
@@ -72,6 +81,59 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else {
         Err(format!("'{word}' takes no arguments\n{}", usage()))
     }
+}
+
+fn parse_journal(args: &[String]) -> Result<Command, String> {
+    let (mut follow, mut lines, mut since, mut errors) = (false, None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-f" | "--follow" => follow = true,
+            "--errors" => errors = true,
+            "-n" | "--lines" => {
+                let v = it.next().ok_or("-n needs a number")?;
+                lines = Some(
+                    v.parse()
+                        .map_err(|_| format!("-n needs a number, not '{v}'"))?,
+                );
+            }
+            "--since" => since = Some(it.next().ok_or("--since needs a time")?.clone()),
+            f => return Err(format!("unknown option '{f}'\n{USAGE}")),
+        }
+    }
+    Ok(Command::Journal {
+        follow,
+        lines,
+        since,
+        errors,
+    })
+}
+
+/// The `journalctl` arguments. Without `-n` and `--since`: the last 100 lines.
+fn journal_args(
+    follow: bool,
+    lines: Option<usize>,
+    since: Option<&str>,
+    errors: bool,
+) -> Vec<String> {
+    let mut v: Vec<String> = ["-u", SERVICE, "--no-pager", "-o", "short-iso"]
+        .map(String::from)
+        .to_vec();
+    match (lines, since) {
+        (Some(n), _) => v.extend(["-n".into(), n.to_string()]),
+        (None, None) => v.extend(["-n".into(), "100".into()]),
+        (None, Some(_)) => {}
+    }
+    if let Some(t) = since {
+        v.extend(["--since".into(), t.into()]);
+    }
+    if errors {
+        v.extend(["-p".into(), "warning".into()]);
+    }
+    if follow {
+        v.push("-f".into());
+    }
+    v
 }
 
 fn parse_devices(args: &[String]) -> Result<Command, String> {
@@ -183,6 +245,18 @@ async fn exec(cmd: Command) -> Result<i32> {
         }
         Command::Check => check(&settings()?).await,
         Command::Validate => validate(&settings()?).await,
+        Command::Journal {
+            follow,
+            lines,
+            since,
+            errors,
+        } => {
+            let st = std::process::Command::new("journalctl")
+                .args(journal_args(follow, lines, since.as_deref(), errors))
+                .status()
+                .context("cannot run journalctl")?;
+            Ok(st.code().unwrap_or(1))
+        }
         Command::Nodes => {
             let s = settings()?;
             let net = read_network(&paths(&s).lqos_dir)?;
@@ -743,6 +817,57 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn parse_journal_options() {
+        assert_eq!(
+            parse(&a(&["journal"])),
+            Ok(Command::Journal {
+                follow: false,
+                lines: None,
+                since: None,
+                errors: false
+            })
+        );
+        assert_eq!(
+            parse(&a(&[
+                "journal",
+                "-f",
+                "-n",
+                "500",
+                "--since",
+                "1 hour ago",
+                "--errors"
+            ])),
+            Ok(Command::Journal {
+                follow: true,
+                lines: Some(500),
+                since: Some("1 hour ago".into()),
+                errors: true
+            })
+        );
+        assert!(parse(&a(&["journal", "-n", "x"])).is_err());
+        assert!(parse(&a(&["journal", "-n"])).is_err());
+        assert!(parse(&a(&["journal", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn journal_args_for_journalctl() {
+        let base = ["-u", "lqosync.service", "--no-pager", "-o", "short-iso"];
+        assert_eq!(
+            journal_args(false, None, None, false),
+            [&base[..], &["-n", "100"]].concat()
+        );
+        assert_eq!(
+            journal_args(true, Some(20), None, true),
+            [&base[..], &["-n", "20", "-p", "warning", "-f"]].concat()
+        );
+        // With --since and no -n: all lines since that time.
+        assert_eq!(
+            journal_args(false, None, Some("today"), false),
+            [&base[..], &["--since", "today"]].concat()
+        );
+    }
+
     #[test]
     fn unknown_command_shows_usage() {
         assert!(parse(&a(&["frobnicate"])).unwrap_err().contains("usage"));

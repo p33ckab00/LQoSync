@@ -3,6 +3,7 @@ scan_interval_active = 20      # seconds, after a cycle with changes
 scan_interval_idle   = 120     # seconds, after a cycle without changes
 grace_seconds        = 600     # an offline client keeps its ID for this time
 keep_backups         = 20
+log_every_cycle      = true    # false: write to the journal only cycles with an event
 
 [libreqos]
 directory = "/opt/libreqos/src"
