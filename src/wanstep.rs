@@ -89,7 +89,7 @@ pub async fn wan_step<C: Connector>(
         let moved =
             |id: &String, a: &Ipv4Addr| snap.owned.iter().any(|o| o.id == *id && o.address != *a);
         r.busy |= !lp.add.is_empty()
-            || lp.set.iter().any(|(_, _, a, _)| a.is_some())
+            || lp.set.iter().any(|(_, _, a, _, _)| a.is_some())
             || lp.replace.iter().any(|(id, a, _, _)| moved(id, a));
         let sess = session.as_mut().expect("the read above set the session");
         match apply(sess, &lp).await {

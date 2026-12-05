@@ -6,12 +6,14 @@ use crate::settings::Writer;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
+/// Id, new list, new address, enable, new circuit.
+pub type SetOp = (String, Option<String>, Option<Ipv4Addr>, bool, Option<String>);
+
 #[derive(Debug, Default, PartialEq)]
 pub struct ListPlan {
     /// Address, list, circuit.
     pub add: Vec<(Ipv4Addr, String, String)>,
-    /// Id, new list, new address, enable.
-    pub set: Vec<(String, Option<String>, Option<Ipv4Addr>, bool)>,
+    pub set: Vec<SetOp>,
     pub remove: Vec<(String, Ipv4Addr)>,
     /// Old id, new address, list, circuit: a set whose target another entry still holds.
     pub replace: Vec<(String, Ipv4Addr, String, String)>,
@@ -55,7 +57,9 @@ pub fn list_plan(owned: &[Owned], wanted: &BTreeMap<Ipv4Addr, (String, String)>)
         let o = &owned[i];
         let l = (o.list != *list).then(|| list.clone());
         let a = (o.address != *addr).then_some(*addr);
-        if l.is_none() && a.is_none() && !o.disabled {
+        // An entry matched by address can belong to another circuit.
+        let c = (o.circuit != *circuit).then(|| circuit.clone());
+        if l.is_none() && a.is_none() && c.is_none() && !o.disabled {
             continue;
         }
         // RouterOS refuses a second entry with the same list and address.
@@ -66,7 +70,7 @@ pub fn list_plan(owned: &[Owned], wanted: &BTreeMap<Ipv4Addr, (String, String)>)
             p.replace
                 .push((o.id.clone(), *addr, list.clone(), circuit.clone()));
         } else {
-            p.set.push((o.id.clone(), l, a, o.disabled));
+            p.set.push((o.id.clone(), l, a, o.disabled, c));
         }
     }
     for (o, u) in owned.iter().zip(&used) {
@@ -90,8 +94,9 @@ pub async fn apply<S: RouterSession>(s: &mut S, p: &ListPlan) -> Result<usize, S
     let mut done = 0;
     let fail =
         |done: usize, e: crate::routeros::ReadError| format!("after {done} of {total} writes: {e}");
-    for (id, list, addr, en) in &p.set {
-        corerouter::set(s, id, list.as_deref(), *addr, *en)
+    for (id, list, addr, en, circuit) in &p.set {
+        let comment = circuit.as_ref().map(|c| format!("lqosync: {c}"));
+        corerouter::set(s, id, list.as_deref(), *addr, *en, comment.as_deref())
             .await
             .map_err(|e| fail(done, e))?;
         done += 1;
@@ -118,17 +123,19 @@ pub fn describe(p: &ListPlan, owned: &[Owned]) -> Vec<String> {
     for (addr, list, c) in &p.add {
         v.push(format!("add {addr} {list} ({c})"));
     }
-    for (id, list, addr, en) in &p.set {
+    for (id, list, addr, en, new) in &p.set {
         let Some(o) = owned.iter().find(|o| o.id == *id) else {
             v.push(format!("set {id}"));
             continue;
         };
-        let (ip, c) = (o.address, &o.circuit);
+        let (ip, old) = (o.address, &o.circuit);
+        let c = new.as_ref().unwrap_or(old);
         let tail = if *en { " and enable" } else { "" };
         v.push(match (list, addr) {
             (_, Some(a)) => format!("address {ip} -> {a} ({c}){tail}"),
             (Some(l), None) => format!("move {ip} to {l} ({c}){tail}"),
-            (None, None) => format!("enable {ip} ({c})"),
+            (None, None) if *en => format!("enable {ip} ({c})"),
+            (None, None) => format!("circuit {ip} {old} -> {c}"),
         });
     }
     for (id, addr, list, c) in &p.replace {
@@ -172,7 +179,7 @@ mod tests {
         let p = list_plan(&o, &want(&[("10.0.0.1", "via-WAN2", "C1")]));
         assert_eq!(
             p.set,
-            vec![("*1".into(), Some("via-WAN2".into()), None, false)]
+            vec![("*1".into(), Some("via-WAN2".into()), None, false, None)]
         );
         assert!(p.add.is_empty() && p.remove.is_empty());
         assert_eq!(describe(&p, &o), ["move 10.0.0.1 to via-WAN2 (C1)"]);
@@ -184,9 +191,40 @@ mod tests {
         let p = list_plan(&o, &want(&[("10.0.0.2", "via-WAN1", "C1")]));
         assert_eq!(
             p.set,
-            vec![("*1".into(), None, Some(ip("10.0.0.2")), false)]
+            vec![("*1".into(), None, Some(ip("10.0.0.2")), false, None)]
         );
         assert_eq!(describe(&p, &o), ["address 10.0.0.1 -> 10.0.0.2 (C1)"]);
+    }
+
+    #[tokio::test]
+    async fn address_match_sets_the_new_circuit() {
+        let o = [
+            own("*1", "via-WAN1", "10.0.0.1", "OLD", false),
+            own("*2", "via-WAN1", "10.0.0.2", "OLD2", false),
+        ];
+        let p = list_plan(
+            &o,
+            &want(&[
+                ("10.0.0.1", "via-WAN1", "NEW"),
+                ("10.0.0.2", "via-WAN2", "NEW2"),
+            ]),
+        );
+        assert_eq!(
+            p.set,
+            vec![
+                ("*1".into(), None, None, false, Some("NEW".into())),
+                ("*2".into(), Some("via-WAN2".into()), None, false, Some("NEW2".into())),
+            ]
+        );
+        assert_eq!(
+            describe(&p, &o),
+            [
+                "circuit 10.0.0.1 OLD -> NEW",
+                "move 10.0.0.2 to via-WAN2 (NEW2)"
+            ]
+        );
+        let mut f = Fake::default();
+        assert_eq!(apply(&mut f, &p).await, Ok(2));
     }
 
     #[test]
@@ -202,8 +240,11 @@ mod tests {
                 ("10.0.0.2", "via-WAN2", "C2"),
             ]),
         );
-        assert_eq!(p.set[0], ("*1".into(), None, None, true));
-        assert_eq!(p.set[1], ("*2".into(), Some("via-WAN2".into()), None, true));
+        assert_eq!(p.set[0], ("*1".into(), None, None, true, None));
+        assert_eq!(
+            p.set[1],
+            ("*2".into(), Some("via-WAN2".into()), None, true, None)
+        );
         assert_eq!(
             describe(&p, &o),
             [
@@ -251,7 +292,7 @@ mod tests {
         let w = Writer::default();
         let sets = ListPlan {
             set: (0..1000)
-                .map(|i| (format!("*{i}"), None, None, false))
+                .map(|i| (format!("*{i}"), None, None, false, None))
                 .collect(),
             ..ListPlan::default()
         };
@@ -289,7 +330,7 @@ mod tests {
     fn mixed() -> ListPlan {
         ListPlan {
             add: vec![(ip("10.0.0.1"), "via-WAN1".into(), "C1".into())],
-            set: vec![("*1".into(), Some("via-WAN2".into()), None, false)],
+            set: vec![("*1".into(), Some("via-WAN2".into()), None, false, None)],
             remove: vec![("*2".into(), ip("10.0.0.2"))],
             ..ListPlan::default()
         }
@@ -359,7 +400,7 @@ mod tests {
     #[test]
     fn unknown_set_id_is_described() {
         let p = ListPlan {
-            set: vec![("*7".into(), None, None, true)],
+            set: vec![("*7".into(), None, None, true, None)],
             ..ListPlan::default()
         };
         assert_eq!(describe(&p, &[]), ["set *7"]);

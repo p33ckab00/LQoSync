@@ -151,6 +151,7 @@ pub async fn set<S: RouterSession>(
     list: Option<&str>,
     address: Option<Ipv4Addr>,
     enable: bool,
+    comment: Option<&str>,
 ) -> Result<(), ReadError> {
     let address = address.map(|a| a.to_string());
     let mut attrs = vec![(".id", id)];
@@ -162,6 +163,9 @@ pub async fn set<S: RouterSession>(
     }
     if enable {
         attrs.push(("disabled", "no"));
+    }
+    if let Some(c) = comment {
+        attrs.push(("comment", c));
     }
     run(s, "set", &attrs).await
 }
@@ -349,10 +353,13 @@ mod tests {
         .await
         .unwrap();
         remove(&mut f, "*1").await.unwrap();
-        set(&mut f, "*1", Some("via-WAN2"), None, false)
+        set(&mut f, "*1", Some("via-WAN2"), None, false, None)
             .await
             .unwrap();
-        set(&mut f, "*1", None, Some("10.0.0.2".parse().unwrap()), true)
+        set(&mut f, "*1", None, Some("10.0.0.2".parse().unwrap()), true, None)
+            .await
+            .unwrap();
+        set(&mut f, "*1", None, None, false, Some("lqosync: C-9"))
             .await
             .unwrap();
         let w = |p: &str, a: &[(&str, &str)]| -> Call {
@@ -382,6 +389,10 @@ mod tests {
                 w(
                     "/ip/firewall/address-list/set",
                     &[(".id", "*1"), ("address", "10.0.0.2"), ("disabled", "no")]
+                ),
+                w(
+                    "/ip/firewall/address-list/set",
+                    &[(".id", "*1"), ("comment", "lqosync: C-9")]
                 ),
             ]
         );
