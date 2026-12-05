@@ -6,7 +6,7 @@ It has one CLI. It replaces `lqosync3`.
 
 Guides:
 
-- [docs/GUIDE.md](docs/GUIDE.md): install, cutover, daily use and common changes.
+- [docs/GUIDE.md](docs/GUIDE.md): install, cutover, daily use and common changes. Phase 2 (WAN lists) is in section 10.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): messages, symptoms, causes and fixes.
 
 ## Build

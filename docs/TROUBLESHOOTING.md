@@ -333,3 +333,35 @@ If you cannot correct a problem, go back to the old service:
 sudo lqosync disable
 sudo systemctl enable --now lqosync3.service lqosync3-web.service lqosync3-web-broker.service
 ```
+
+## 9. Phase 2: WAN lists
+
+### `settings: ... unknown field `check_target``
+
+Cause: `settings.toml` has an old Phase 1 `[[wan]]` block or old `[failover]` keys.
+Fix: remove the `[[wan]]` blocks with `check_target` or `ether1-WAN1`. Remove `down_after` and `up_after` from `[failover]`. Add the new `[[wan]]` blocks from `settings.example.toml`. See [GUIDE.md](GUIDE.md), section 10.
+
+### `writer: held: N removals`
+
+Cause: one write would remove more entries than `max_removed` or `max_removed_percent` allow. `lqosync` writes nothing.
+Fix: run `sudo lqosync check` and read the `WAN list changes`. If the removals are correct, increase the limits in `[writer]` and run `sudo lqosync restart`. The next cycle tries again.
+
+### `writer: error: ...`
+
+Cause: the write user cannot log in or cannot write. If the text says that the router refuses the login, the user or its policy is wrong.
+Fix: make sure that the user is in group `lqosync-write` (`read,write,api`) and that its address is the LibreQoS host. Make sure that the `[[router]]` block of the core router has this user and its password. Run `sudo lqosync validate`.
+
+### `WAN <name> unknown: netwatch "<comment>" not found`
+
+Cause: the core router has no netwatch entry with this comment.
+Fix: add the netwatch entry, or correct `netwatch` in the `[[wan]]` block. While the state is unknown, the stored health of the WAN does not change.
+
+### `WAN1 down` in the events
+
+Cause: a WAN interface or its probes are down. `lqosync` moves its clients to the other WAN in the same cycle. It moves them back after `up_after_seconds` of continuous up.
+Fix: find the reason on the core router: `/interface print` and `/tool netwatch print`.
+
+### A client uses the wrong WAN
+
+Cause: the client has no `via-` entry, or a mangle rule is in the wrong place.
+Fix: on the core router, run `/ip firewall address-list print where address=<client address>`. Then run `/ip firewall mangle print`. The two `(lqosync)` rules must come before the `WAN2-CUSTOMERS` rule. If the client has no entry, wait one cycle.

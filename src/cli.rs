@@ -347,6 +347,16 @@ pub fn render_check(rep: &CycleReport) -> String {
             }
         }
     }
+    if rep.wans.writer != "not configured" {
+        out.push_str(&format!(
+            "\nWAN list changes ({})\n",
+            rep.wans.changes.len()
+        ));
+        for c in &rep.wans.changes {
+            out.push_str(&format!("  {c}\n"));
+        }
+        out.push_str(&format!("writer: {}\n", rep.wans.writer));
+    }
     if !rep.warnings.is_empty() {
         out.push_str("\nWarnings\n");
         for w in &rep.warnings {
@@ -563,6 +573,11 @@ pub fn render_status(
         if w.len() > 10 {
             warnings.push(format!("… and {} more", w.len() - 10));
         }
+        let w = &st.report.wans.warnings;
+        warnings.extend(w.iter().take(10).cloned());
+        if w.len() > 10 {
+            warnings.push(format!("… and {} more", w.len() - 10));
+        }
     }
     let mut out = String::new();
     if !warnings.is_empty() {
@@ -597,6 +612,7 @@ pub fn render_status(
     ));
     section(&mut out, "Routers");
     out.push_str(&router_table(&st.report));
+    wans_section(&mut out, &st.report.wans);
     live_tail(&mut out, live, now);
     section(&mut out, "Exclusions");
     if st.report.excluded.is_empty() {
@@ -617,6 +633,38 @@ pub fn render_status(
         st.report.error.as_deref().unwrap_or("none")
     ));
     out
+}
+
+fn wans_section(out: &mut String, w: &crate::wanstep::WanReport) {
+    if w.writer == "not configured" {
+        out.push_str("\nWANs: not configured\n");
+        return;
+    }
+    section(out, "WANs");
+    let rows: Vec<Vec<String>> = w
+        .lines
+        .iter()
+        .map(|l| {
+            vec![
+                l.name.clone(),
+                l.state.clone(),
+                format!("{}", l.capacity),
+                format!("{:.1}", l.target_pct),
+                format!("{:.1}", l.actual_pct),
+                l.clients.to_string(),
+            ]
+        })
+        .collect();
+    out.push_str(&render_table(
+        &[
+            "WAN", "State", "Capacity", "Target %", "Actual %", "Clients",
+        ],
+        &rows,
+    ));
+    out.push_str(&format!("writer: {}\n", w.writer));
+    for e in &w.events {
+        out.push_str(&format!("  {e}\n"));
+    }
 }
 
 fn dataplane_section(out: &mut String, cycle: Option<&Check>, live: &Live, now: u64) {
@@ -852,6 +900,90 @@ mod tests {
             "{bad}"
         );
         assert!(render_status(Err(&bad), &live, 100, 120).contains(&bad));
+    }
+
+    fn live0() -> Live {
+        Live {
+            services: vec![],
+            dpdk: Dpdk {
+                engine: "af_packet".into(),
+                queue_mode: "single".into(),
+                huge_total: 0,
+                huge_free: 0,
+                huge_size_kb: 2048,
+                nics: vec![],
+            },
+            dataplane: String::new(),
+            runtime: String::new(),
+            nodes: None,
+            devices: None,
+            csv_mtime: None,
+        }
+    }
+
+    fn st_with(r: CycleReport) -> Status {
+        Status {
+            pid: 1,
+            started: 0,
+            last_cycle: 88,
+            next_cycle: 108,
+            report: r,
+        }
+    }
+
+    #[test]
+    fn status_shows_wans_section() {
+        let mut r = report();
+        r.wans.writer = "written 2".into();
+        r.wans.lines = vec![crate::wan::WanLine {
+            name: "WAN1".into(),
+            state: "up".into(),
+            capacity: 320.0,
+            target_pct: 50.0,
+            actual_pct: 48.5,
+            clients: 7,
+        }];
+        r.wans.events = vec!["WAN2 down".into()];
+        r.wans.warnings = vec!["wan warn".into()];
+        let out = render_status(Ok(&st_with(r)), &live0(), 100, 120);
+        let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("missing {s}\n{out}"));
+        assert!(at("Routers") < at("WANs"), "{out}");
+        assert!(at("WANs") < at("Files"), "{out}");
+        assert!(at("wan warn") < at("Service"), "{out}");
+        assert!(
+            out.contains("WAN   State  Capacity  Target %  Actual %  Clients\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("WAN1  up     320       50.0      48.5      7\n"),
+            "{out}"
+        );
+        assert!(out.contains("writer: written 2\n  WAN2 down\n"), "{out}");
+    }
+
+    #[test]
+    fn status_wans_not_configured() {
+        let mut r = report();
+        r.wans.writer = "not configured".into();
+        let out = render_status(Ok(&st_with(r)), &live0(), 100, 120);
+        assert!(out.contains("WANs: not configured\n"), "{out}");
+        assert!(!out.contains("Target %"), "{out}");
+    }
+
+    #[test]
+    fn check_shows_wan_changes() {
+        let mut r = report();
+        r.wans.writer = "planned (check)".into();
+        r.wans.changes = vec!["add 10.0.0.5 via-WAN1".into()];
+        let out = render_check(&r);
+        assert!(
+            out.contains(
+                "WAN list changes (1)\n  add 10.0.0.5 via-WAN1\nwriter: planned (check)\n"
+            ),
+            "{out}"
+        );
+        r.wans.writer = "not configured".into();
+        assert!(!render_check(&r).contains("WAN list"));
     }
 
     #[test]

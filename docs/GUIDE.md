@@ -168,6 +168,7 @@ The output has these sections:
 - **WARNINGS.** This section shows only when there is a warning. Read it first.
 - **Service.** The systemd state, the time of the last cycle and the time of the next cycle.
 - **Routers.** The state of each router and its client counts.
+- **WANs.** One line for each WAN: state, capacity, target share, actual share and client count. The `writer:` line shows `off`, `written N`, `held: N removals` or `error: ...`. Below it are the WAN events of the last cycle. Section 10 tells how to set it up.
 - **Exclusions.** The number of clients that each `[exclude]` rule removed.
 - **Control plane.** `ok` means that LibreQoS imported the files that `lqosync` wrote.
 - **Last error.** The error of the last cycle, if there is one.
@@ -343,8 +344,8 @@ All commands need root. Put `sudo` before each command.
 | `lqosync start` | Starts the service. Use it after `stop`. | `sudo lqosync start` |
 | `lqosync stop` | Stops the service after the current cycle. The files stay as they are. | `sudo lqosync stop` |
 | `lqosync restart` | Stops and starts the service. Use it after each change to `settings.toml`. | `sudo lqosync restart` |
-| `lqosync status` | Shows the warnings, the service, the routers, the exclusions, the control plane, the last error, the dataplane, DPDK and the files. It reads `status.json` and the live system. It changes nothing. | `sudo lqosync status` |
-| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the node table and the circuits that change. Use it before a restart and before the cutover. | `sudo lqosync check` |
+| `lqosync status` | Shows the warnings, the service, the routers, the WANs (table and `writer:` line, or `WANs: not configured`), the exclusions, the control plane, the last error, the dataplane, DPDK and the files. It reads `status.json` and the live system. It changes nothing. | `sudo lqosync status` |
+| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the node table, the circuits that change and the `WAN list changes` with the `writer:` line. Use it before a restart and before the cutover. | `sudo lqosync check` |
 | `lqosync validate` | Reads `settings.toml` and checks its owner and mode. Logs in to each router and reads `/system/identity` one time. | `sudo lqosync validate` |
 | `lqosync nodes` | Shows the group nodes in `network.json`: name, ID, type, rates and client count. | `sudo lqosync nodes` |
 | `lqosync devices` | Shows all rows of `ShapedDevices.csv`. | `sudo lqosync devices` |
@@ -411,3 +412,52 @@ DHCP-mgmt       mgmt       DHCP-LibreQoEMgt-FSEHub-Distro  10.18.0.2   02:00:00:
 ```
 
 The last line shows the number of rows that agree with the filters, and the number of all rows.
+
+## 10. Phase 2: WAN lists
+
+`lqosync` writes one address-list entry for each online client on the core router. The entry shows the WAN of the client. Two mangle rules that you add one time use these lists.
+
+CAUTION: BEFORE YOU INSTALL A PHASE 2 BUILD, REMOVE THE OLD PHASE 1 EXAMPLE KEYS FROM `/opt/lqosync/settings.toml`. THESE ARE THE `[[wan]]` BLOCKS WITH `check_target` OR `ether1-WAN1`, AND `down_after` AND `up_after` IN `[failover]`. THE SERVICE STOPS BECAUSE OF THEM. THEN ADD THE NEW `[[wan]]` BLOCKS FROM `settings.example.toml`.
+
+1. Make the write group and the write user on the core router:
+
+   ```
+   /user group add name=lqosync-write policy=read,write,api
+   /user add name=<user> password=<password> group=lqosync-write address=<LibreQoS host>/32
+   ```
+
+2. Put this user and its password in the `[[router]]` block of the core router in `settings.toml`.
+3. Add the `[[wan]]` blocks (`WAN1` and `WAN2`) from `settings.example.toml` to `settings.toml`.
+4. Run `sudo lqosync validate`. Then run `sudo lqosync check`. Read the `WAN list changes` and the `writer:` line. `check` writes nothing.
+5. Add the two mangle rules on the core router. Each rule goes before the `WAN2-CUSTOMERS` rule.
+   1. Find the number of that rule:
+
+      ```
+      /ip firewall mangle print where comment~"WAN2-CUSTOMERS"
+      ```
+
+   2. Add the rules. Put this number in `place-before=`. In the example it is `5`.
+
+      ```
+      /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=wan1-rt passthrough=no \
+          src-address-list=via-WAN1 dst-address-list=!LOCAL-NETS dst-address-type=!local \
+          in-interface-list=DOWNSTREAM comment="PBR: via-WAN1 -> wan1-rt (lqosync)" place-before=5
+      /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=wan2-rt passthrough=no \
+          src-address-list=via-WAN2 dst-address-list=!LOCAL-NETS dst-address-type=!local \
+          in-interface-list=DOWNSTREAM comment="PBR: via-WAN2 -> wan2-rt (lqosync)" place-before=5
+      ```
+
+6. Set `enabled = true` in `[writer]` in `settings.toml`. Then run `sudo lqosync restart`.
+7. On the core router, run:
+
+   ```
+   /ip firewall address-list print count-only where list~"^via-"
+   ```
+
+   The number must be equal to the number of online clients.
+
+Rollback:
+
+1. Set `enabled = false` in `[writer]`. Run `sudo lqosync restart`.
+2. On the core router, run `/ip firewall mangle disable [find comment~"(lqosync)"]`.
+3. Optional: remove the entries with `/ip firewall address-list remove [find comment~"^lqosync: "]`.
