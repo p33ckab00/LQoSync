@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod build;
 pub mod collect;
 pub mod memory;

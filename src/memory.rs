@@ -6,7 +6,7 @@ use crate::speed::Rate;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -46,16 +46,9 @@ impl Memory {
         }
     }
 
-    /// Write a temp file in the same directory, then rename it.
+    /// Same atomic write as the LibreQoS files.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("tmp");
-        let write = || -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&serde_json::to_vec(self)?)?;
-            f.sync_all() // data on disk before the rename
-        };
-        write().with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))
+        crate::apply::write_if_changed(path, &serde_json::to_vec(self)?).map(|_| ())
     }
 
     fn id_in_use(&self, id: &str) -> bool {
