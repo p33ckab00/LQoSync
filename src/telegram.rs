@@ -29,7 +29,7 @@ impl Event {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Summary {
     pub added: Vec<String>,
     pub updated: Vec<String>,

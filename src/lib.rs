@@ -1,10 +1,13 @@
 pub mod apply;
 pub mod build;
 pub mod collect;
+pub mod cycle;
+pub mod dpdk;
 pub mod memory;
 pub mod mikrotik;
 pub mod proof;
 pub mod routeros;
 pub mod settings;
 pub mod speed;
+pub mod status;
 pub mod telegram;

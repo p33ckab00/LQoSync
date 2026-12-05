@@ -20,7 +20,14 @@ pub struct Pending {
     pub since: u64,
     pub cycles: u32,
     pub generation_before: Option<String>,
+    /// False when the bridge was not readable before the import. Then the dataplane check cannot pass.
+    #[serde(default = "yes")]
+    pub before_known: bool,
     pub nonce: String,
+}
+
+fn yes() -> bool {
+    true
 }
 
 // ---- Control plane ----
@@ -251,7 +258,7 @@ struct Report {
 
 /// True when the bridge applied a new generation with exactly the circuits of `rows`.
 /// `before = None` accepts any generation. The caller records None only from `Ok(None)`
-/// of `read_dataplane` (no report yet). A failed read must not start a pending proof.
+/// of `read_dataplane` (no report yet). A failed read sets `Pending::before_known` to false.
 pub fn dataplane_ok(d: &Dataplane, before: Option<&str>, rows: &[Row]) -> bool {
     let want: BTreeSet<String> = rows
         .iter()
@@ -453,7 +460,7 @@ async fn request_with_peer<T: serde::de::DeserializeOwned>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::io::{Read, Write};
@@ -591,31 +598,55 @@ mod tests {
         let listener = UnixListener::bind(dir.path().join("analytics.sock")).unwrap();
         let file_path = dir.path().join("snapshot.cbor");
         let thread = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut head = [0; 4];
-            socket.read_exact(&mut head).unwrap();
-            let mut request = vec![0; u32::from_be_bytes(head) as usize];
-            socket.read_exact(&mut request).unwrap();
-            let request: Value = ciborium::from_reader(request.as_slice()).unwrap();
-            assert_eq!(request, json!({"kind":"state","limit":1}));
-            std::fs::write(&file_path, &payload).unwrap();
-            let file = std::fs::File::open(&file_path).unwrap();
-            let mut reply = Vec::new();
-            ciborium::into_writer(
-                &json!({"kind":kind,"snapshot_len":length.unwrap_or(payload.len())}),
-                &mut reply,
-            )
-            .unwrap();
-            let header = (reply.len() as u32).to_be_bytes();
-            let fds = vec![file.as_raw_fd(); count];
-            send_with_fds(socket.as_raw_fd(), &header[..1], &fds);
-            let _ = socket.write_all(&header[1..]);
-            let _ = socket.write_all(&reply);
+            answer(&listener, &file_path, &payload, &kind, length, count)
         });
         (dir, thread)
     }
 
-    fn cbor(v: &Value) -> Vec<u8> {
+    /// A fake bridge for other modules: it answers one `state` request for each payload it receives.
+    pub(crate) fn serve_each(payloads: std::sync::mpsc::Receiver<Vec<u8>>) -> Served {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("analytics.sock")).unwrap();
+        let file_path = dir.path().join("snapshot.cbor");
+        let thread = std::thread::spawn(move || {
+            for payload in payloads {
+                answer(&listener, &file_path, &payload, "state", None, 1);
+            }
+        });
+        (dir, thread)
+    }
+
+    fn answer(
+        listener: &UnixListener,
+        file_path: &Path,
+        payload: &[u8],
+        kind: &str,
+        length: Option<usize>,
+        count: usize,
+    ) {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut head = [0; 4];
+        socket.read_exact(&mut head).unwrap();
+        let mut request = vec![0; u32::from_be_bytes(head) as usize];
+        socket.read_exact(&mut request).unwrap();
+        let request: Value = ciborium::from_reader(request.as_slice()).unwrap();
+        assert_eq!(request, json!({"kind":"state","limit":1}));
+        std::fs::write(file_path, payload).unwrap();
+        let file = std::fs::File::open(file_path).unwrap();
+        let mut reply = Vec::new();
+        ciborium::into_writer(
+            &json!({"kind":kind,"snapshot_len":length.unwrap_or(payload.len())}),
+            &mut reply,
+        )
+        .unwrap();
+        let header = (reply.len() as u32).to_be_bytes();
+        let fds = vec![file.as_raw_fd(); count];
+        send_with_fds(socket.as_raw_fd(), &header[..1], &fds);
+        let _ = socket.write_all(&header[1..]);
+        let _ = socket.write_all(&reply);
+    }
+
+    pub(crate) fn cbor(v: &Value) -> Vec<u8> {
         let mut out = Vec::new();
         ciborium::into_writer(v, &mut out).unwrap();
         out
@@ -748,6 +779,7 @@ mod tests {
             since: 1,
             cycles: 2,
             generation_before: Some("g1".into()),
+            before_known: true,
             nonce: "n".into(),
         };
         let text = serde_json::to_string(&p).unwrap();
