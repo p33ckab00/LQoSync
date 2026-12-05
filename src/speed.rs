@@ -56,7 +56,8 @@ fn to_mbps(number: f64, unit: &str) -> f64 {
 }
 
 /// Parse "A/B" values with an optional unit. Returns the two values in text order.
-fn parse_pair(token: &str) -> Option<(f64, f64)> {
+/// A number with no unit is divided by `unitless` (units in one Mbps).
+fn parse_pair(token: &str, unitless: f64) -> Option<(f64, f64)> {
     let (a, b) = token.split_once('/')?;
     let one = |t: &str| -> Option<f64> {
         let t = t.trim();
@@ -65,14 +66,15 @@ fn parse_pair(token: &str) -> Option<(f64, f64)> {
         if num.is_empty() || unit.len() > 1 || !unit.chars().all(|c| "kKmMgG".contains(c)) {
             return None;
         }
-        Some(to_mbps(num.parse().ok()?, unit))
+        let n: f64 = num.parse().ok()?;
+        Some(if unit.is_empty() { n / unitless } else { to_mbps(n, unit) })
     };
     Some((one(a)?, one(b)?))
 }
 
 /// `A/B` in download/upload order. A number with no unit is Mbps.
 pub fn parse_rate(s: &str) -> Option<Rate> {
-    let (down, up) = parse_pair(s.trim())?;
+    let (down, up) = parse_pair(s.trim(), 1.0)?;
     usable(Rate { down, up })
 }
 
@@ -151,8 +153,9 @@ impl SpeedParser {
     }
 
     /// Speed from a RouterOS `rate-limit` value. Only the first rate pair counts.
+    /// A number with no unit is bps, as in lqosync3.
     pub fn rate_limit(&self, s: &str) -> Option<Rate> {
-        let (a, b) = parse_pair(s.split_whitespace().next()?)?;
+        let (a, b) = parse_pair(s.split_whitespace().next()?, 1_000_000.0)?;
         usable(if self.routeros_rx_tx { Rate { down: b, up: a } } else { Rate { down: a, up: b } })
     }
 
@@ -209,6 +212,9 @@ mod tests {
         // rx = upload of the client.
         assert_eq!(p.rate_limit("5M/15M"), Some(r(15.0, 5.0)));
         assert_eq!(p.rate_limit("2M/10M 4M/20M 1M/8M 10/10"), Some(r(10.0, 2.0)));
+        // A number with no unit is bps, as RouterOS writes it.
+        assert_eq!(p.rate_limit("50000000/25000000"), Some(r(25.0, 50.0)));
+        assert_eq!(p.rate_limit("512k/2000000"), Some(r(2.0, 0.512)));
         assert_eq!(p.rate_limit("10M"), None);
         assert_eq!(p.rate_limit("0/0"), None);
         assert_eq!(legacy().rate_limit("10M/2M"), Some(r(10.0, 2.0)));
