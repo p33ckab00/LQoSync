@@ -257,7 +257,7 @@ All commands need root.
 | `lqosync start` / `stop` / `restart` | Same, for the running service |
 | `lqosync status` | Detailed status (below) |
 | `lqosync check` | One read and render. Shows `changed: yes` or `no`, the node table, and the changes. For each updated circuit, it shows the changed columns (old -> new for rates). Writes nothing. |
-| `lqosync validate` | Checks `settings.toml`, file mode, router logins |
+| `lqosync validate` | Checks `settings.toml`, file mode, router logins, and one read of `/system/identity` on each router (a user without read rights fails) |
 | `lqosync nodes` | Table of `network.json`: node, ID, type, down, up, client count |
 | `lqosync devices [TEXT] [--type ppp\|dhcp\|hotspot] [--node NAME]` | Table of `ShapedDevices.csv`. TEXT matches part of the name, IP or MAC. |
 

@@ -276,9 +276,25 @@ pub fn load(path: &Path) -> Result<Settings> {
     let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     check_mode(meta.uid(), meta.mode(), path)?;
     let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let s: Settings = toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+    let s = parse(&text, path)?;
     validate(&s)?;
     Ok(s)
+}
+
+/// Parse the settings text. The error shows only the kind of error, the line and the column:
+/// the toml crate shows the source line, and that line can be the password line.
+fn parse(text: &str, path: &Path) -> Result<Settings> {
+    toml::from_str(text).map_err(|e| {
+        let at = e.span().map_or(String::new(), |r| {
+            let before = &text[..r.start.min(text.len())];
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            format!(" at line {line}, column {column}")
+        });
+        // A serde message can hold the value after the first colon ("invalid type: integer `1`").
+        let kind = e.message().lines().next().unwrap_or("").split(':').next().unwrap_or("");
+        anyhow::anyhow!("cannot parse {}{at}: {}", path.display(), kind.trim())
+    })
 }
 
 pub fn require_root() -> Result<()> {
@@ -421,6 +437,21 @@ mod tests {
         // The test user is normally not root, so the owner check fires.
         if unsafe { libc::geteuid() } != 0 {
             assert!(load(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_error_does_not_show_the_password() {
+        let path = Path::new("/x/settings.toml");
+        for (bad, at) in [
+            ("password = \"s3cret-a", "line 54"),
+            ("password = 12345678", "line 54"),
+        ] {
+            let text = EX.replacen("password = \"CHANGE-ME\"", bad, 1);
+            let e = parse(&text, path).unwrap_err().to_string();
+            assert!(!e.contains("s3cret") && !e.contains("12345678"), "{e}");
+            assert!(e.contains(at) && e.contains("column"), "{e}");
+            assert!(e.starts_with("cannot parse /x/settings.toml"), "{e}");
         }
     }
 }

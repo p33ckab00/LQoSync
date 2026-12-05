@@ -337,6 +337,17 @@ pub fn render_check(rep: &CycleReport) -> String {
     out
 }
 
+/// Log in and read `/system/identity`: a user without read rights fails here. Time limit: 10 s.
+async fn check_login<C: Connector>(c: &C, r: &crate::settings::Router) -> String {
+    use crate::routeros::RouterSession;
+    let job = async { c.connect(r).await?.print("/system/identity", "name").await };
+    match tokio::time::timeout(Duration::from_secs(10), job).await {
+        Ok(Ok(_)) => "ok".into(),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "timeout: no answer in 10 s".into(),
+    }
+}
+
 async fn validate(s: &Settings) -> Result<i32> {
     let mut failed = false;
     let mut any = false;
@@ -344,12 +355,7 @@ async fn validate(s: &Settings) -> Result<i32> {
         let src = r.sources();
         src.pppoe || src.dhcp || src.hotspot || r.role == Role::Core
     }) {
-        let limit = Duration::from_secs(10);
-        let result = match tokio::time::timeout(limit, MikrotikConnector.connect(r)).await {
-            Ok(Ok(_)) => "ok".to_string(),
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => "timeout: no answer in 10 s".to_string(),
-        };
+        let result = check_login(&MikrotikConnector, r).await;
         any = true;
         failed |= result != "ok";
         println!("{}: {result}", r.name);
@@ -743,6 +749,32 @@ mod tests {
         assert!(out.contains("  pc1: Download Max Mbps 25 -> 35, Comment\n"), "{out}");
         r.changed = false;
         assert!(render_check(&r).contains("changed: no"));
+    }
+
+    struct Fake(Result<(), crate::routeros::ReadError>);
+    struct FakeSession(Result<(), crate::routeros::ReadError>);
+    impl crate::routeros::RouterSession for FakeSession {
+        async fn print(&mut self, path: &str, _p: &str) -> Result<Vec<crate::routeros::RosRow>, crate::routeros::ReadError> {
+            assert_eq!(path, "/system/identity");
+            self.0.clone().map(|_| vec![])
+        }
+    }
+    impl Connector for Fake {
+        type Session = FakeSession;
+        async fn connect(&self, _r: &crate::settings::Router) -> Result<FakeSession, crate::routeros::ReadError> {
+            Ok(FakeSession(self.0.clone()))
+        }
+    }
+
+    #[tokio::test]
+    async fn validate_needs_a_read_after_the_login() {
+        let s: Settings = toml::from_str(include_str!("../settings.example.toml")).unwrap();
+        assert_eq!(check_login(&Fake(Ok(())), &s.router[0]).await, "ok");
+        let denied = crate::routeros::ReadError::Trap("not enough permissions".into());
+        assert_eq!(
+            check_login(&Fake(Err(denied)), &s.router[0]).await,
+            "router error: not enough permissions"
+        );
     }
 
     #[test]
