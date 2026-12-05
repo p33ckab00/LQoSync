@@ -34,8 +34,8 @@
 
 - **Client sources:** PPPoE, DHCP and Hotspot, with speed sources in a set order (comments, profile `rate-limit`, profile name, defaults).
 - **Stable IDs:** circuit IDs stay the same over restarts and short outages. The first run takes them from the live `ShapedDevices.csv`.
-- **Proof of apply:** each write is checked in the LibreQoS import file and in the DPDK bridge.
-- **WAN control:** home WAN for each client, balance by capacity, failover from the PPPoE state and netwatch probes, failback after a stable period, and a removal hold.
+- **Proof of apply:** `lqosync` checks each write in the LibreQoS import file and in the DPDK bridge.
+- **WAN control:** each client has a home WAN, and the WANs stay in balance by capacity. Failover uses the PPPoE state and the netwatch probes. Failback waits for a stable period. A removal hold stops mass removals.
 - **Safe changes:** atomic file writes, backups, a dry run (`lqosync check`), and a writer switch for the core router.
 - **Operations:** a detailed `status` with DPDK facts, an activity journal, and Telegram messages.
 - **Security:** root only, a settings file with mode `0600`, and a dedicated router user with the smallest policy set.
