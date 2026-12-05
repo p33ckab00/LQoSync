@@ -26,7 +26,7 @@ It does not enable or start the service.
 `settings.toml` must have owner `root` and mode `0600`. Unknown keys are an error.
 `settings.example.toml` has all keys. The sections are:
 
-- `[runtime]`: cycle timing.
+- `[runtime]`: scan intervals, grace time, backup count.
 - `[libreqos]`: paths of the LibreQoS files.
 - `[speed]`: default speeds and speed sources.
 - `[capacity]`: node rate = sum of client maximum speeds x factor.
@@ -34,7 +34,7 @@ It does not enable or start the service.
 - `[telegram]`: alert messages.
 - `[[router]]`: one block for each MikroTik router.
 - `[[wan]]`, `[balance]`, `[failover]`: Phase 2 settings.
-- `[writer]`: writer switches.
+- `[writer]`: Phase 2 writer switch and removal limits.
 
 ## Commands
 
