@@ -1,7 +1,7 @@
-# lqosync troubleshooting
+# Troubleshooting
 
-Find the message or the symptom in this file. Each entry gives the cause and the fix.
-For normal operation, read [GUIDE.md](GUIDE.md).
+Find the message or the symptom on this page. Each entry gives the cause and the fix.
+For normal operation, read [Daily operation](Daily-Operation.md).
 
 ## Before you start
 
@@ -58,7 +58,7 @@ Cause: a value in `settings.toml` is not correct. The message names the key.
 | `settings: router name ...` | Make each router name unique. |
 | `settings: only one router can have the role core` | Set `role = "core"` on one router only. |
 | `settings: router "<name>" needs latitude (-90 to 90) and longitude (-180 to 180) together` | Write both `latitude` and `longitude`, or remove both. Check the ranges. |
-| `settings: speed.<name> has the unknown source ...` | Use only the source names in [GUIDE.md](GUIDE.md), section 6. |
+| `settings: speed.<name> has the unknown source ...` | Use only the source names in [Settings reference](Settings-Reference.md). |
 | `settings: the last entry of speed.<name> must be ...` | Put `"default"` at the end of the list. |
 | `settings: telegram.notify has the unknown event ...` | Use only `start`, `changes`, `errors`, `apply_failed`, `wan`. |
 | `settings: exclude.ips ...` | Write one IPv4 address or one IPv4 subnet, for example `10.0.5.0/24`. |
@@ -135,7 +135,7 @@ journalctl -u lqosync -n 50 --no-pager
 ### `lqosync3.service is active: stop it first (README step 2)`
 
 Cause: the old service still runs. Two services must not write the same files.
-Fix: do the cutover steps in [GUIDE.md](GUIDE.md), section 4.
+Fix: do the steps in [Cutover from lqosync3](Cutover-from-lqosync3.md).
 
 ### `another lqosync run is active`
 
@@ -177,7 +177,7 @@ Fix: no action is necessary. The next change starts a new check.
 ### The service restarts again and again
 
 Cause: `lqosync run` stops with an error. systemd starts it again after 10 seconds.
-Fix: read the first error in the log. Find the message in this file.
+Fix: read the first error in the log. Find the message on this page. A new version that refuses an old key in `settings.toml` gives this symptom: read section 9.
 
 ## 4. Warnings in `lqosync status`
 
@@ -209,7 +209,7 @@ Fix:
 ### `N clients use the default speed`
 
 Cause: these clients have no speed in any source. They get `pppoe_default`, `dhcp_default` or `hotspot_default`.
-Fix: give them a speed on the router. Read [GUIDE.md](GUIDE.md), section 6.
+Fix: give them a speed on the router. Read [Common changes](Common-Changes.md).
 
 ### `duplicate IPv4 <ip>: row <A> dropped, <B> owns it`
 
@@ -264,8 +264,12 @@ Fix:
 
 ### `cycle check: waiting since ...` and `runtime` is ready
 
-Cause: the bridge did not apply the same generation as LibreQoS, or a written circuit is not in the bridge. Extra bridge circuits are normal: `dynamic_circuits` adds circuits for unknown IPs.
-Fix: wait for two cycles. If the value stays, restart `lqosd` with the LibreQoS procedure.
+Cause: the bridge did not apply the same generation as LibreQoS, or a written circuit is not in the bridge.
+Fix:
+
+1. Compare the two generations in `Dataplane`. If they are the same, compare the circuit count of `bridge` with the device count of `Files`.
+2. The bridge can have more circuits, and the check can wait for a long time. Then the program is older than commit `0d3124e`. Older builds wait for an equal circuit list, but `dynamic_circuits` in `lqos.conf` adds circuits for unknown IPs. Install a new version (read [Install and upgrade](Install-and-Upgrade.md)).
+3. Else wait for two cycles. If the value stays, restart `lqosd` with the LibreQoS procedure.
 
 ## 6. A client or a speed is not correct
 
@@ -286,7 +290,7 @@ Find the cause in this order:
    sudo lqosync devices <name>
    ```
 
-2. Find the first source in the order of [GUIDE.md](GUIDE.md), section 6, that has a speed. That source sets the speed.
+2. Find the first source in the order of [Common changes](Common-Changes.md) that has a speed. That source sets the speed.
 3. A RouterOS `rate-limit` is `rx/tx` for the router. Thus `5M/15M` gives 15 Mbps download.
 4. A `rate-limit` value without a unit is in bits per second.
 5. A free-text comment with a number and `m` sets a speed. For example, `Room 5m` gives 5 Mbps.
@@ -336,25 +340,62 @@ sudo systemctl enable --now lqosync3.service lqosync3-web.service lqosync3-web-b
 
 ## 9. Phase 2: WAN lists
 
-### ``settings: ... unknown field `check_target` ``
+### The service restarts again and again after an install (old WAN keys)
 
-Cause: `settings.toml` has an old Phase 1 `[[wan]]` block or old `[failover]` keys.
-Fix: remove the `[[wan]]` blocks with `check_target` or `ether1-WAN1`. Remove `down_after` and `up_after` from `[failover]`. Add the new `[[wan]]` blocks from `settings.example.toml`. See [GUIDE.md](GUIDE.md), section 10.
+The log shows one of these messages:
+
+- ``cannot parse /opt/lqosync/settings.toml at line L, column C: missing field `ranges` ``
+- ``unknown field `check_target` ``
+- ``unknown field `up_after_seconds`, expected `tolerance_pct` or `max_moves_per_cycle` ``
+
+Cause: `settings.toml` has the old Phase 1 `[[wan]]` keys or `[failover]` keys. In the third message, the `[failover]` line is missing or is a comment (`#[failover]`), so `up_after_seconds` falls in `[balance]`.
+Fix:
+
+1. Show the Phase 2 part of the file (it has no passwords):
+
+   ```
+   sudo sed -n '/^# Phase 2/,$p' /opt/lqosync/settings.toml
+   ```
+
+2. Remove each `[[wan]]` block with `check_target` or `ether1-WAN1`, and the keys `down_after` and `up_after`.
+3. Make sure that the line `[failover]` (without `#`) comes before `up_after_seconds`.
+4. Compare the sections with `settings.example.toml`.
+5. Run `sudo lqosync validate`. When it shows `ok`, run `sudo lqosync restart`.
+
+While the service restarts again and again, LibreQoS keeps the last files but gets no updates.
 
 ### `writer: held: N removals (other changes written)`
 
 Cause: one write would remove more entries than `max_removed` or `max_removed_percent` allow. `lqosync` does not remove the entries. It writes the other changes (new entries and WAN moves).
-Fix: run `sudo lqosync check` and read the `WAN list changes`. If the removals are correct, increase the limits in `[writer]` and run `sudo lqosync restart`. The next cycle tries again.
+Fix: run `sudo lqosync check` and read the `WAN list changes`. If the removals are correct (for example after a power failure in one area), increase the limits in `[writer]` and run `sudo lqosync restart`.
 
 ### `writer: error: N of M writes not done; first error: router error: failure: already have such entry`
 
 Cause: a `via-` list has a manual entry with the address of a client. The router refuses the `lqosync` entry. `lqosync` writes the other entries.
-Fix: on the core router, find the manual entry: `/ip firewall address-list print where list~"^via-" and !(comment~"^lqosync: ")`. Remove it. The next cycle writes the entry.
+Fix: on the core router, find the manual entry and remove it. The next cycle writes the `lqosync` entry.
 
-### `writer: error: ...`
+```
+/ip firewall address-list print where list~"^via-" and !(comment~"^lqosync: ")
+```
 
-Cause: the write user cannot log in or cannot write. If the text says that the router refuses the login, the user or its policy is wrong.
-Fix: make sure that the user is in group `lqosync-write` (`read,write,api`) and that its address is the LibreQoS host. Make sure that the `[[router]]` block of the core router has this user and its password. Run `sudo lqosync validate`.
+### `writer: error: ...` with `not enough permissions` or `login refused`
+
+Cause: the user in the `[[router]]` block of the core router cannot log in or cannot write. A read-only user (group `lqosync-read`) gives this error at the first entry that must change.
+Fix: use the write user of [WAN lists (Phase 2)](WAN-Lists-Phase-2.md), step 2. Its group must be `lqosync-write` (`read,write,api`) and its address must be the LibreQoS host. Run `sudo lqosync validate` and `sudo lqosync restart`.
+
+NOTE: A read error of the core router also shows as `wan writer: ...` in the Telegram error message.
+
+### The `via-` lists have entries, but the clients follow the range lists
+
+Symptom: the packet counters of `PBR: via-WAN1` and `PBR: via-WAN2` do not increase. The counters of the `CUSTOMERS` rules increase.
+Cause: the two `via-` rules are after the `CUSTOMERS` rules. The range rules match first (`passthrough=no`). This happens when `place-before=<number>` refers to an old item number.
+Fix: move the two rules before the `WAN2-CUSTOMERS` rule. Read [WAN lists (Phase 2)](WAN-Lists-Phase-2.md), steps 7 and 8.
+
+### The log of the core router shows entries written by an admin user
+
+Symptom: `/log print where message~"address list entry"` shows `by api:FSE@...` or another admin user.
+Cause: `settings.toml` had the admin user in the `[[router]]` block of the core router.
+Fix: put the write user there. Then change the admin password on the router. Read [Security](Security.md).
 
 ### `WAN <name> unknown: netwatch "<comment>" not found`
 
@@ -363,10 +404,10 @@ Fix: add the netwatch entry, or correct `netwatch` in the `[[wan]]` block. While
 
 ### `WAN1 down` in the events
 
-Cause: a WAN interface or its probes are down. `lqosync` moves its clients to the other WAN in the same cycle. It moves them back after `up_after_seconds` of continuous up.
+Cause: the WAN interface is not running, or all its netwatch probes are `down`. `lqosync` moves its clients to the other WAN in the same cycle. It moves them back after `up_after_seconds` of continuous up.
 Fix: find the reason on the core router: `/interface print` and `/tool netwatch print`.
 
 ### A client uses the wrong WAN
 
 Cause: the client has no `via-` entry, or a mangle rule is in the wrong place.
-Fix: on the core router, run `/ip firewall address-list print where address=<client address>`. Then run `/ip firewall mangle print`. The two `(lqosync)` rules must come before the `WAN2-CUSTOMERS` rule. If the client has no entry, wait one cycle.
+Fix: on the core router, run `/ip firewall address-list print where address=<client address>`. Then run `/ip firewall mangle print where action=mark-routing chain=prerouting`. The two `(lqosync)` rules must come before the `WAN2-CUSTOMERS` rule. If the client has no entry, wait one cycle.
