@@ -109,7 +109,7 @@ pub fn plan(
         .map(|w| parse_rate(&w.capacity).map_or(0.0, |r| r.down))
         .collect();
 
-    // 1. Health (spec 10.4). Unknown changes no stored state: placement uses the stored flag.
+    // 1. Health (spec 10.4). Unknown keeps the stored up/down flag; it only ends a recovery.
     let stored_down =
         |st: &WanState, i: usize| st.health.get(&s.wan[i].name).is_some_and(|h| h.down);
     let was_down: Vec<bool> = (0..n).map(|i| stored_down(st, i)).collect();
@@ -151,6 +151,12 @@ pub fn plan(
                 out.warnings
                     .push(format!("WAN {}: health unknown: {why}", w.name));
                 unknown[i] = Some(why);
+                // Failback needs up "without a break": an unknown cycle is a break.
+                if let Some(h) = st.health.get_mut(&w.name)
+                    && h.down
+                {
+                    h.up_since = None;
+                }
                 continue;
             }
         };
@@ -929,6 +935,27 @@ mod tests {
             assert!(st.health["WAN1"].down);
             assert_eq!(st.health["WAN1"].up_since, None);
         }
+    }
+
+    #[test]
+    fn unknown_breaks_recovery() {
+        let mut st = WanState::default();
+        let c = on(1, 2);
+        let mut down = core();
+        down.running.insert("pppoe-out1".into(), false);
+        let mut unknown = core();
+        unknown.running.remove("pppoe-out1");
+        plan(&settings(), &down, &c, &mut st, 0, true);
+        plan(&settings(), &core(), &c, &mut st, 100, true);
+        assert_eq!(st.health["WAN1"].up_since, Some(100));
+        plan(&settings(), &unknown, &c, &mut st, 150, true);
+        assert_eq!(st.health["WAN1"].up_since, None);
+        assert!(st.health["WAN1"].down);
+        plan(&settings(), &core(), &c, &mut st, 200, true);
+        let p = plan(&settings(), &core(), &c, &mut st, 300, true);
+        assert!(p.events.is_empty(), "the up time starts again at 200");
+        let p = plan(&settings(), &core(), &c, &mut st, 320, true);
+        assert!(matches!(p.events[..], [Event::Up { .. }]));
     }
 
     #[test]
