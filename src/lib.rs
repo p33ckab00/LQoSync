@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod build;
+pub mod cli;
 pub mod collect;
 pub mod cycle;
 pub mod dpdk;
@@ -10,4 +11,5 @@ pub mod routeros;
 pub mod settings;
 pub mod speed;
 pub mod status;
+pub mod table;
 pub mod telegram;

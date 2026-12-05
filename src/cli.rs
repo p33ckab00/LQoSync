@@ -1,0 +1,655 @@
+//! The `lqosync` command line: parse the words, run one command, print plain text.
+use crate::build::Row;
+use crate::collect::Kind;
+use crate::cycle::{Check, CycleReport, Paths, run, run_cycle};
+use crate::dpdk::{Dpdk, dpdk_warnings, read_dpdk};
+use crate::mikrotik::MikrotikConnector;
+use crate::proof::read_dataplane;
+use crate::routeros::Connector;
+use crate::settings::{Role, STATE_DIR, SETTINGS_PATH, Settings, load};
+use crate::status::Status;
+use crate::table::render_table;
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SERVICE: &str = "lqosync.service";
+const BRIDGE_SERVICE: &str = "libreqos-bridge.service";
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Run,
+    Enable,
+    Disable,
+    Start,
+    Stop,
+    Restart,
+    Status,
+    Check,
+    Validate,
+    Nodes,
+    Devices {
+        text: Option<String>,
+        kind: Option<Kind>,
+        node: Option<String>,
+    },
+}
+
+pub const USAGE: &str = "usage: lqosync <command>
+
+  run                  run the service loop (systemd starts this)
+  enable | disable     enable or disable the service, and start or stop it now
+  start | stop | restart
+  status               service, routers, files, control plane, dataplane and DPDK
+  check                one dry cycle: show what would change, write nothing
+  validate             log in to each router once
+  nodes                list the group nodes in network.json
+  devices [TEXT] [--type ppp|dhcp|hotspot] [--node NAME]
+                       list the shaped devices";
+
+pub fn parse(args: &[String]) -> Result<Command, String> {
+    let usage = || USAGE.to_string();
+    let Some((word, rest)) = args.split_first() else {
+        return Err(usage());
+    };
+    let simple = match word.as_str() {
+        "run" => Command::Run,
+        "enable" => Command::Enable,
+        "disable" => Command::Disable,
+        "start" => Command::Start,
+        "stop" => Command::Stop,
+        "restart" => Command::Restart,
+        "status" => Command::Status,
+        "check" => Command::Check,
+        "validate" => Command::Validate,
+        "nodes" => Command::Nodes,
+        "devices" => return parse_devices(rest),
+        other => return Err(format!("unknown command '{other}'\n{}", usage())),
+    };
+    if rest.is_empty() {
+        Ok(simple)
+    } else {
+        Err(format!("'{word}' takes no arguments\n{}", usage()))
+    }
+}
+
+fn parse_devices(args: &[String]) -> Result<Command, String> {
+    let (mut text, mut kind, mut node) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--type" | "--node" => {
+                let v = it.next().ok_or(format!("{a} needs a value"))?;
+                if a == "--node" {
+                    node = Some(v.clone());
+                } else {
+                    kind = Some(match v.as_str() {
+                        "ppp" => Kind::Ppp,
+                        "dhcp" => Kind::Dhcp,
+                        "hotspot" => Kind::Hotspot,
+                        _ => return Err(format!("--type must be ppp, dhcp or hotspot, not '{v}'")),
+                    });
+                }
+            }
+            f if f.starts_with("--") => return Err(format!("unknown option '{f}'")),
+            t if text.is_none() => text = Some(t.to_string()),
+            _ => return Err("devices takes one TEXT only".into()),
+        }
+    }
+    Ok(Command::Devices { text, kind, node })
+}
+
+/// The kind of a device, from its parent node name.
+fn kind_of(node: &str) -> Kind {
+    if node.starts_with("DHCP-") {
+        Kind::Dhcp
+    } else if node.starts_with("HS-") {
+        Kind::Hotspot
+    } else {
+        Kind::Ppp
+    }
+}
+
+pub fn filter_rows<'a>(
+    rows: &'a [Row],
+    text: Option<&str>,
+    kind: Option<Kind>,
+    node: Option<&str>,
+) -> Vec<&'a Row> {
+    let text = text.map(str::to_lowercase);
+    rows.iter()
+        .filter(|r| kind.is_none_or(|k| kind_of(&r.parent_node) == k))
+        .filter(|r| node.is_none_or(|n| r.parent_node == n))
+        .filter(|r| {
+            text.as_ref().is_none_or(|t| {
+                [&r.circuit_name, &r.device_name, &r.ipv4, &r.mac]
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(t.as_str()))
+            })
+        })
+        .collect()
+}
+
+pub fn paths(s: &Settings) -> Paths {
+    Paths {
+        state: STATE_DIR.into(),
+        lqos_dir: (&s.libreqos.directory).into(),
+        lqos_state: (&s.libreqos.state_directory).into(),
+        socket: (&s.libreqos.analytics_socket).into(),
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Run one command line. Returns the exit code.
+pub async fn dispatch(args: &[String]) -> i32 {
+    if args.first().is_some_and(|a| a == "help") {
+        println!("{USAGE}");
+        return 0;
+    }
+    let cmd = match parse(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    match exec(cmd).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("lqosync: {e:#}");
+            1
+        }
+    }
+}
+
+async fn exec(cmd: Command) -> Result<i32> {
+    let settings = || load(Path::new(SETTINGS_PATH));
+    match cmd {
+        Command::Run => {
+            let s = settings()?;
+            let p = paths(&s);
+            run(s, p).await?;
+            Ok(0)
+        }
+        Command::Enable => systemctl(&["enable", "--now", SERVICE]),
+        Command::Disable => systemctl(&["disable", "--now", SERVICE]),
+        Command::Start => systemctl(&["start", SERVICE]),
+        Command::Stop => systemctl(&["stop", SERVICE]),
+        Command::Restart => systemctl(&["restart", SERVICE]),
+        Command::Status => {
+            let s = settings()?;
+            print!("{}", status(&s).await);
+            Ok(0)
+        }
+        Command::Check => check(&settings()?).await,
+        Command::Validate => validate(&settings()?).await,
+        Command::Nodes => {
+            let s = settings()?;
+            let net = read_network(&paths(&s).lqos_dir)?;
+            let rows = read_rows(&paths(&s).lqos_dir)?;
+            print!("{}", nodes_table(&net, &rows));
+            Ok(0)
+        }
+        Command::Devices { text, kind, node } => {
+            let s = settings()?;
+            let rows = read_rows(&paths(&s).lqos_dir)?;
+            let shown = filter_rows(&rows, text.as_deref(), kind, node.as_deref());
+            let cells: Vec<Vec<String>> = shown
+                .iter()
+                .map(|r| {
+                    [
+                        &r.circuit_name, &r.device_name, &r.parent_node, &r.ipv4, &r.mac,
+                        &r.down_max, &r.up_max,
+                    ]
+                    .map(|c| c.to_string())
+                    .to_vec()
+                })
+                .collect();
+            let head = ["Circuit", "Device", "Parent", "IP", "MAC", "Down Max", "Up Max"];
+            print!("{}", render_table(&head, &cells));
+            println!("{} of {} devices", shown.len(), rows.len());
+            Ok(0)
+        }
+    }
+}
+
+fn systemctl(args: &[&str]) -> Result<i32> {
+    let out = std::process::Command::new("systemctl")
+        .args(args)
+        .output()
+        .context("cannot run systemctl")?;
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    if !out.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(out.status.code().unwrap_or(1))
+}
+
+fn read_rows(lqos_dir: &Path) -> Result<Vec<Row>> {
+    let path = lqos_dir.join("ShapedDevices.csv");
+    let mut rd = csv::Reader::from_path(&path).with_context(|| format!("read {}", path.display()))?;
+    rd.deserialize()
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("parse {}", path.display()))
+}
+
+fn read_network(lqos_dir: &Path) -> Result<serde_json::Value> {
+    let path = lqos_dir.join("network.json");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
+}
+
+pub fn nodes_table(network: &serde_json::Value, rows: &[Row]) -> String {
+    let mut cells: Vec<Vec<String>> = network
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, n)| {
+            let num = |k: &str| n[k].as_f64().map_or("?".into(), |v| v.to_string());
+            vec![
+                name.clone(),
+                n["type"].as_str().unwrap_or("?").into(),
+                num("downloadBandwidthMbps"),
+                num("uploadBandwidthMbps"),
+                rows.iter().filter(|r| &r.parent_node == name).count().to_string(),
+            ]
+        })
+        .collect();
+    cells.sort();
+    render_table(&["Node", "Type", "Down", "Up", "Clients"], &cells)
+}
+
+fn role_name(r: Role) -> &'static str {
+    match r {
+        Role::Distribution => "distribution",
+        Role::AccessConcentrator => "access_concentrator",
+        Role::Core => "core",
+    }
+}
+
+fn router_state(r: &crate::cycle::RouterReport) -> String {
+    match (r.read, r.online, &r.error) {
+        (false, ..) => "not read".into(),
+        (_, true, _) => "online".into(),
+        (_, false, Some(e)) => format!("offline: {e}"),
+        (_, false, None) => "offline".into(),
+    }
+}
+
+fn router_table(rep: &CycleReport) -> String {
+    let cells: Vec<Vec<String>> = rep
+        .routers
+        .iter()
+        .map(|r| {
+            vec![
+                r.name.clone(),
+                role_name(r.role).into(),
+                router_state(r),
+                r.ppp.to_string(),
+                r.dhcp.to_string(),
+                r.hotspot.to_string(),
+            ]
+        })
+        .collect();
+    render_table(&["Router", "Role", "State", "PPP", "DHCP", "Hotspot"], &cells)
+}
+
+async fn check(s: &Settings) -> Result<i32> {
+    let mut sessions = BTreeMap::new();
+    let rep = run_cycle(s, &MikrotikConnector, &mut sessions, &paths(s), unix_now(), false).await;
+    print!("{}", render_check(&rep));
+    Ok(i32::from(rep.error.is_some()))
+}
+
+pub fn render_check(rep: &CycleReport) -> String {
+    let mut out = router_table(rep);
+    for (title, names) in [
+        ("Added", &rep.summary.added),
+        ("Updated", &rep.summary.updated),
+        ("Removed", &rep.summary.removed),
+    ] {
+        out.push_str(&format!("\n{title} ({})\n", names.len()));
+        for n in names {
+            out.push_str(&format!("  {n}\n"));
+        }
+    }
+    if !rep.warnings.is_empty() {
+        out.push_str("\nWarnings\n");
+        for w in &rep.warnings {
+            out.push_str(&format!("  {w}\n"));
+        }
+    }
+    if let Some(e) = &rep.error {
+        out.push_str(&format!("\nError: {e}\n"));
+    }
+    out
+}
+
+async fn validate(s: &Settings) -> Result<i32> {
+    let mut failed = false;
+    for r in s.router.iter().filter(|r| {
+        let src = r.sources();
+        src.pppoe || src.dhcp || src.hotspot || r.role == Role::Core
+    }) {
+        let limit = Duration::from_secs(10);
+        let result = match tokio::time::timeout(limit, MikrotikConnector.connect(r)).await {
+            Ok(Ok(_)) => "ok".to_string(),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "timeout: no answer in 10 s".to_string(),
+        };
+        failed |= result != "ok";
+        println!("{}: {result}", r.name);
+    }
+    Ok(i32::from(failed))
+}
+
+pub struct ServiceInfo {
+    pub name: String,
+    pub active: String,
+    pub since: String,
+    pub restarts: String,
+}
+
+/// The live parts of the status: what the command reads now.
+pub struct Live {
+    pub services: Vec<ServiceInfo>,
+    pub dpdk: Dpdk,
+    pub dataplane: String,
+    pub nodes: Option<usize>,
+    pub devices: Option<usize>,
+    pub csv_mtime: Option<u64>,
+}
+
+fn service_info(name: &str) -> ServiceInfo {
+    let out = std::process::Command::new("systemctl")
+        .args(["show", "-p", "ActiveState,ActiveEnterTimestamp,NRestarts", name])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .filter(|v| !v.is_empty())
+            .unwrap_or("?")
+            .to_string()
+    };
+    ServiceInfo {
+        name: name.into(),
+        active: get("ActiveState"),
+        since: get("ActiveEnterTimestamp"),
+        restarts: get("NRestarts"),
+    }
+}
+
+async fn status(s: &Settings) -> String {
+    let p = paths(s);
+    let bridge_env = Path::new(&s.libreqos.bridge_env);
+    let env_d = bridge_env.parent().unwrap_or(Path::new("/")).join("bridge.env.d");
+    let dataplane = match read_dataplane(&p.socket).await {
+        Ok(Some(d)) => format!(
+            "generation {}, {} circuits, capacity {}",
+            d.generation,
+            d.circuits.len(),
+            d.capacity.map_or("unknown".into(), |c| c.to_string())
+        ),
+        Ok(None) => "no report yet".into(),
+        Err(e) => format!("{e:#}"),
+    };
+    let csv = p.lqos_dir.join("ShapedDevices.csv");
+    let live = Live {
+        services: vec![service_info(SERVICE), service_info(BRIDGE_SERVICE)],
+        dpdk: read_dpdk(
+            bridge_env,
+            &env_d,
+            Path::new("/proc/meminfo"),
+            Path::new("/sys/bus/pci/devices"),
+        ),
+        dataplane,
+        nodes: read_network(&p.lqos_dir).ok().and_then(|n| n.as_object().map(|o| o.len())),
+        devices: read_rows(&p.lqos_dir).ok().map(|r| r.len()),
+        csv_mtime: std::fs::metadata(csv)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()),
+    };
+    let st = Status::load(&p.state).ok();
+    render_status(st.as_ref(), &live, unix_now(), s.runtime.scan_interval_idle)
+}
+
+/// `12 s ago` or `in 8 s`.
+fn rel(now: u64, t: u64) -> String {
+    if t <= now {
+        format!("{} s ago", now - t)
+    } else {
+        format!("in {} s", t - now)
+    }
+}
+
+fn check_text(c: &Check, now: u64) -> String {
+    match c {
+        Check::Ok => "ok".into(),
+        Check::Waiting { since } => format!("waiting since {}", rel(now, *since)),
+        Check::Failed(e) => format!("failed: {e}"),
+        Check::NotNeeded => "not needed".into(),
+    }
+}
+
+fn section(out: &mut String, title: &str) {
+    out.push_str(&format!("\n{title}\n"));
+}
+
+pub fn render_status(st: Option<&Status>, live: &Live, now: u64, idle_interval: u64) -> String {
+    let mut warnings = dpdk_warnings(&live.dpdk);
+    if let Some(st) = st {
+        if !st.report.warnings.is_empty() {
+            warnings.push(format!("{} build warnings in the last cycle", st.report.warnings.len()));
+        }
+        if now > st.next_cycle + 2 * idle_interval {
+            warnings.push(format!(
+                "status is stale: the next cycle was due {}",
+                rel(now, st.next_cycle)
+            ));
+        }
+    }
+    let mut out = String::new();
+    if !warnings.is_empty() {
+        out.push_str("WARNINGS\n");
+        for w in &warnings {
+            out.push_str(&format!("  {}\n", w.to_uppercase()));
+        }
+        out.push('\n');
+    }
+    out.push_str("Service\n");
+    for sv in &live.services {
+        out.push_str(&format!(
+            "  {}: {} since {}, restarts {}\n",
+            sv.name, sv.active, sv.since, sv.restarts
+        ));
+    }
+    let Some(st) = st else {
+        out.push_str("  the service has not run a cycle yet (no status.json)\n");
+        live_tail(&mut out, live, now);
+        return out;
+    };
+    out.push_str(&format!(
+        "  pid {}, started {}, last cycle {}, next cycle {}\n",
+        st.pid,
+        rel(now, st.started),
+        rel(now, st.last_cycle),
+        rel(now, st.next_cycle)
+    ));
+    section(&mut out, "Routers");
+    out.push_str(&router_table(&st.report));
+    live_tail(&mut out, live, now);
+    section(&mut out, "Exclusions");
+    if st.report.excluded.is_empty() {
+        out.push_str("  none\n");
+    }
+    for (k, n) in &st.report.excluded {
+        out.push_str(&format!("  {k}: {n}\n"));
+    }
+    section(&mut out, "Control plane");
+    out.push_str(&format!("  {}\n", check_text(&st.report.control_plane, now)));
+    section(&mut out, "Dataplane");
+    out.push_str(&format!("  cycle check: {}\n", check_text(&st.report.dataplane, now)));
+    out.push_str(&format!("  bridge: {}\n", live.dataplane));
+    dpdk_text(&mut out, &live.dpdk);
+    section(&mut out, "Last error");
+    out.push_str(&format!("  {}\n", st.report.error.as_deref().unwrap_or("none")));
+    out
+}
+
+// shortcut: without status.json the sections after Files are skipped; add them when a first run needs them.
+fn live_tail(out: &mut String, live: &Live, now: u64) {
+    section(out, "Files");
+    let n = |v: Option<usize>| v.map_or("unreadable".into(), |v| v.to_string());
+    out.push_str(&format!(
+        "  nodes {}, devices {}, ShapedDevices.csv changed {}\n",
+        n(live.nodes),
+        n(live.devices),
+        live.csv_mtime.map_or("never".into(), |t| rel(now, t))
+    ));
+}
+
+fn dpdk_text(out: &mut String, d: &Dpdk) {
+    out.push_str(&format!(
+        "  DPDK: engine {}, queue mode {}, hugepages {} free of {} ({} kB each)\n",
+        d.engine, d.queue_mode, d.huge_free, d.huge_total, d.huge_size_kb
+    ));
+    for (role, bdf, driver) in &d.nics {
+        let driver = if driver.is_empty() { "no driver" } else { driver };
+        out.push_str(&format!("  {role} {bdf}: {driver}\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cycle::RouterReport;
+    fn a(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+    fn row(circuit: &str, device: &str, node: &str, ip: &str, mac: &str) -> Row {
+        Row {
+            circuit_id: "1".into(), circuit_name: circuit.into(), device_id: "1".into(),
+            device_name: device.into(), parent_node: node.into(), parent_node_id: String::new(),
+            anchor_node_id: String::new(), mac: mac.into(), ipv4: ip.into(), ipv6: String::new(),
+            down_min: "1".into(), up_min: "1".into(), down_max: "2".into(), up_max: "2".into(),
+            comment: String::new(), kind: None,
+        }
+    }
+    #[test]
+    fn parse_devices_filters() {
+        assert_eq!(
+            parse(&a(&["devices", "juan", "--type", "dhcp"])),
+            Ok(Command::Devices { text: Some("juan".into()), kind: Some(Kind::Dhcp), node: None })
+        );
+    }
+    #[test]
+    fn unknown_command_shows_usage() {
+        assert!(parse(&a(&["frobnicate"])).unwrap_err().contains("usage"));
+    }
+    #[test]
+    fn filter_by_kind_and_text() {
+        let rows = vec![
+            row("Juan Pérez", "d1", "DHCP-A", "10.0.0.1", "AA:BB"),
+            row("Juan", "d2", "PPP-1", "10.0.0.2", "CC:DD"),
+            row("Ana", "d3", "HS-X", "10.0.0.3", "EE:FF"),
+        ];
+        assert_eq!(filter_rows(&rows, Some("JUAN"), Some(Kind::Dhcp), None).len(), 1);
+        assert_eq!(filter_rows(&rows, Some("cc:dd"), None, None)[0].device_name, "d2");
+        assert_eq!(filter_rows(&rows, None, Some(Kind::Hotspot), None).len(), 1);
+        assert_eq!(filter_rows(&rows, None, None, Some("PPP-1")).len(), 1);
+        assert_eq!(filter_rows(&rows, Some("10.0.0.3"), None, None).len(), 1);
+    }
+
+    #[test]
+    fn parse_all_commands_and_errors() {
+        for (w, c) in [
+            ("run", Command::Run), ("enable", Command::Enable), ("disable", Command::Disable),
+            ("start", Command::Start), ("stop", Command::Stop), ("restart", Command::Restart),
+            ("status", Command::Status), ("check", Command::Check),
+            ("validate", Command::Validate), ("nodes", Command::Nodes),
+        ] {
+            assert_eq!(parse(&a(&[w])), Ok(c));
+        }
+        assert!(parse(&a(&[])).unwrap_err().contains("usage"));
+        assert!(parse(&a(&["status", "x"])).is_err());
+        assert!(parse(&a(&["devices", "--type", "bad"])).is_err());
+        assert!(parse(&a(&["devices", "--type"])).is_err());
+        assert!(parse(&a(&["devices", "a", "b"])).is_err());
+        assert!(parse(&a(&["devices", "--nope"])).is_err());
+        assert_eq!(
+            parse(&a(&["devices", "--node", "HS-X"])),
+            Ok(Command::Devices { text: None, kind: None, node: Some("HS-X".into()) })
+        );
+    }
+
+    fn report() -> CycleReport {
+        let mut r = CycleReport::default();
+        r.routers.push(RouterReport {
+            name: "R1".into(), role: Role::Distribution, read: true, online: true,
+            ppp: 3, dhcp: 2, hotspot: 1, error: None,
+        });
+        r.routers.push(RouterReport {
+            name: "C1".into(), role: Role::Core, read: false, online: false,
+            ppp: 0, dhcp: 0, hotspot: 0, error: None,
+        });
+        r.nodes = 4;
+        r.devices = 6;
+        r.warnings = vec!["w1".into()];
+        r.excluded.insert("names".into(), 2);
+        r.control_plane = Check::Ok;
+        r.dataplane = Check::Waiting { since: 90 };
+        r.error = Some("boom".into());
+        r
+    }
+
+    #[test]
+    fn status_renders_sections_in_order() {
+        let st = Status { pid: 7, started: 0, last_cycle: 88, next_cycle: 108, report: report() };
+        let live = Live {
+            services: vec![ServiceInfo {
+                name: "lqosync.service".into(), active: "active".into(),
+                since: "Fri 2026-12-05 09:00:00 UTC".into(), restarts: "0".into(),
+            }],
+            dpdk: Dpdk {
+                engine: "af_packet".into(), queue_mode: "single".into(),
+                huge_total: 8, huge_free: 0, huge_size_kb: 2048, nics: vec![],
+            },
+            dataplane: "no report yet".into(),
+            nodes: Some(4), devices: Some(6), csv_mtime: Some(80),
+        };
+        let out = render_status(Some(&st), &live, 100, 120);
+        let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("missing {s}\n{out}"));
+        assert!(at("WARNINGS") < at("Service"));
+        assert!(at("Service") < at("Routers"));
+        assert!(at("Routers") < at("Files"));
+        assert!(at("Files") < at("Exclusions"));
+        assert!(at("Exclusions") < at("Control plane"));
+        assert!(at("Control plane") < at("Dataplane"));
+        assert!(at("Dataplane") < at("Last error"));
+        assert!(out.contains("12 s ago"));
+        assert!(out.contains("in 8 s"));
+        assert!(out.contains("not read"));
+        assert!(out.contains("boom"));
+        assert!(!out.contains("STALE"));
+        let stale = render_status(Some(&st), &live, 108 + 241, 120);
+        assert!(stale.contains("STATUS IS STALE"));
+        assert!(render_status(None, &live, 100, 120).contains("has not run a cycle yet"));
+    }
+
+    #[test]
+    fn nodes_table_counts_clients() {
+        let net = serde_json::json!({
+            "B": {"type": "site", "downloadBandwidthMbps": 620.0, "uploadBandwidthMbps": 9.675, "children": {}},
+            "A": {"type": "site", "downloadBandwidthMbps": 10.0, "uploadBandwidthMbps": 5.0, "children": {}},
+        });
+        let rows = vec![row("c", "d", "A", "1.1.1.1", "m"), row("c2", "d2", "A", "1.1.1.2", "m2")];
+        let t = nodes_table(&net, &rows);
+        assert_eq!(t, "Node  Type  Down  Up     Clients\nA     site  10    5      2\nB     site  620   9.675  0\n");
+    }
+}
