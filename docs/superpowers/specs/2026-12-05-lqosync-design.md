@@ -150,18 +150,26 @@ password = "..."
 # Phase 2
 [[wan]]
 name      = "WAN1"
-list      = "via-WAN1"
-capacity  = "500M/500M"
-interface = "ether1-WAN1"       # the ping goes out of this interface
-check_target = "1.1.1.1"
+list      = "via-WAN1"                          # lqosync writes this list
+ranges    = "WAN1-CUSTOMERS"                    # owner range list: first home WAN
+interface = "pppoe-out1"                        # down when this interface is not running
+netwatch  = ["lqosync wan1 a", "lqosync wan1 b"] # netwatch comments of the probes
+capacity  = "320M/320M"
+
+[[wan]]
+name      = "WAN2"
+list      = "via-WAN2"
+ranges    = "WAN2-CUSTOMERS"
+interface = "pppoe-out2"
+netwatch  = ["lqosync wan2 a", "lqosync wan2 b"]
+capacity  = "320M/320M"
 
 [balance]
 tolerance_pct = 10
 max_moves_per_cycle = 5
 
 [failover]
-down_after = 3                  # failed checks in a row
-up_after   = 10                 # good checks in a row
+up_after_seconds = 120          # a WAN must stay up this long before failback
 
 [writer]
 enabled = false                 # Phase 2 switch
@@ -278,29 +286,73 @@ All commands need root.
 
 ## 10. Phase 2: core writer
 
+Updated 2026-12-05 after a read of `FSE-CORE` (RouterOS 7.25, RB5009). Owner decisions are marked.
+
+### 10.0 Core router today
+
+| Item | Value |
+|---|---|
+| WANs | WAN1 = `pppoe-out1`, WAN2 = `pppoe-out2`. Both 320M/320M, two accounts of the same upstream ISP (owner). |
+| Routing tables | `wan1-rt`, `wan2-rt`. Each has a default route on its own PPPoE (`distance=1`) and a fallback on the other PPPoE (`distance=2`, `check-gateway=ping`). `main` is the same, WAN1 first. |
+| PBR | Mangle `prerouting`, `passthrough=no`: rule 0 accepts `dst LOCAL-NETS`. Rule 5 marks `src WAN2-CUSTOMERS` to `wan2-rt`. Rule 6 marks `src WAN1-CUSTOMERS` to `wan1-rt`. Both have `in-interface-list=DOWNSTREAM`, `dst-address-type=!local`. Rule 5 comes first, so WAN2 wins for an address in both lists. |
+| Range lists | Static split by range. WAN2: AccessLAN `10.17.0.0/24`, Wifi5Soft `10.0.22.0/24`, PPPoE pool `.222-.232` and `.244-.254`. WAN1: IPoE `10.15.0.0/24`, Pastdues `10.100.100.0/24`, PPPoE pool `.211-.221` and `.233-.243`. |
+| Probes | Netwatch `lqosync wan1 a/b`, `lqosync wan2 a/b` (ICMP, 10 s). A `/32` route without fallback pins each probe host to its WAN. |
+| Users | Group `lqosync-read` (`read,test,api`). No write group yet. |
+| NAT | Masquerade on each PPPoE. |
+
+Routing is chosen for each packet by source address. A client that changes WAN loses all its open connections.
+
 ### 10.1 Address lists
 
-- Each client IPv4 address is in one list on the core router: the `list` of its WAN (`via-WAN1`, `via-WAN2`).
-- `lqosync` changes only entries with a comment that starts with `lqosync: ` in lists that start with `via-`. Operations: add, remove, change address.
-- `lqosync` never changes mangle rules, routes or other lists. The owner makes the mangle rules one time (see `lqosync3` guide `docs/operations/WAN_ROUTING_LISTS.md`, steps 1 and 6).
-- Safety hold: if one write would remove more than `max_removed` entries or more than `max_removed_percent` of the owned entries, nothing is written. The status shows "held" and the next cycle tries again.
-- The core user needs the policies `read,write,api,test` and an `address=<lqosync host>/32` limit.
+- `lqosync` writes one `/32` entry for each online client IPv4 address in the `list` of its current WAN (`via-WAN1`, `via-WAN2`).
+- Each entry has the comment `lqosync: <circuit id>`. `lqosync` changes only entries with this comment, and only in the lists of `[[wan]]`. Operations: add, remove, change address.
+- Only online clients have an entry. When a client goes offline, its entry goes away. This prevents the next owner of the address from getting the WAN of the old client.
+- `lqosync` never changes mangle rules, routes, the range lists or other lists.
+- Safety hold: if one write would remove more than `max_removed` entries or more than `max_removed_percent` of the owned entries, nothing is written. The status shows "held". The next cycle tries again. A WAN failover is not held.
+- The owner adds the mangle rules one time, before rule 5 (one rule for each WAN):
 
-### 10.2 Balance
+  ```
+  /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=wan1-rt passthrough=no \
+      src-address-list=via-WAN1 dst-address-list=!LOCAL-NETS dst-address-type=!local \
+      in-interface-list=DOWNSTREAM comment="PBR: via-WAN1 -> wan1-rt (lqosync)" place-before=5
+  ```
 
-- Basis: the sum of the Max download rates of the clients on each WAN, against the WAN capacity. The node of a client does not matter.
+- The range lists and rules 5 and 6 stay. They are the safety net for an address that has no `via-` entry (a new connection before the next cycle, an excluded client, or `lqosync` stopped).
+- The owner adds a write user, limited to the LibreQoS host address: group policies `read,write,api`. The `[[router]]` block of the core router uses this user.
+
+### 10.2 Home WAN
+
+- The home WAN belongs to the client key (PPP user name, DHCP MAC, Hotspot user), not to its address. `/var/lib/lqosync/wan.json` keeps it.
+- First home WAN of a client, in this order:
+  1. an existing `via-` entry with the `lqosync: ` comment for its circuit;
+  2. the WAN whose `ranges` list holds the client address (range `a-b` or CIDR);
+  3. the up WAN with the largest gap below its target share.
+- Thus the first run keeps the WAN that each client uses today. No connection drops at the start of Phase 2.
+- Owner decision: when the address of a client changes (for example a PPPoE reconnect), the client stays on its home WAN. `lqosync` changes the address of its entry. Until the next cycle, the new address follows the range lists. If the range gives the other WAN, the client changes WAN two times and loses those new connections. A cycle with an address change counts as active (`scan_interval_active`) to keep this time short.
+- A client that is offline for more than `grace_seconds` loses its home WAN.
+
+### 10.3 Balance
+
+- Basis: the sum of the Max download rates of the online clients on each WAN, against the WAN capacity. The node of a client does not matter. With two WANs of 320M, the target is 50/50.
 - A new client goes to the up WAN with the largest gap below its target share.
-- A client stays on its WAN while each WAN is within `tolerance_pct` of its target. Outside the tolerance, move up to `max_moves_per_cycle` clients each cycle, smallest plan first.
-- First run: adopt the current WAN of each client from existing `via-` entries with the `lqosync: ` comment. A client without an entry starts on the WAN with the largest gap. The balance then moves clients slowly (the move limit applies).
-- `/var/lib/lqosync/wan.json` keeps the home WAN of each client.
+- A client stays on its home WAN while each WAN is within `tolerance_pct` of its target. Outside the tolerance, move up to `max_moves_per_cycle` clients each cycle, smallest plan first. A move changes the home WAN.
 
-### 10.3 Failover and failback
+### 10.4 Failover and failback
 
-- Each cycle, for each WAN: read the interface state (`/interface`) and run `/ping address=<check_target> interface=<interface> count=3` on the core router.
-- Down after `down_after` failed checks in a row. Up after `up_after` good checks in a row.
-- WAN down: move all its clients at once to the up WANs, by capacity. The move limit does not apply. Keep their home WAN. Telegram `wan`.
+- Owner decision: `lqosync` makes the failover decisions.
+- Each cycle, read `/interface` (the `running` flag of each WAN `interface`) and `/tool netwatch` (`status` of the entries whose comment is in `netwatch`).
+- A WAN is down when its interface is not running, or when all its netwatch entries are `down`. The move starts in the same cycle.
+- A WAN is up again when its interface is running and at least one netwatch entry is `up`, for `up_after_seconds` without a break.
+- WAN down: move all clients on that WAN at once to the up WANs, by capacity. The move limit does not apply. Keep their home WAN. Telegram `wan`: `WAN1 down: N clients moved to WAN2`.
 - WAN up again: move its home clients back at once. Telegram `wan`.
-- All WANs down: no client moves.
+- All WANs down: no client moves. Telegram `wan`. (Both WANs use the same upstream ISP, so an ISP failure takes both down.)
+- Owner decision: the `distance=2` fallback routes stay as a safety net. They move traffic in seconds when a PPPoE goes down, before `lqosync` acts, and also when `lqosync` is stopped. The `via-` entries keep each client on the WAN that `lqosync` chose.
+
+### 10.5 Status and CLI
+
+- `lqosync status` adds a `WANs` section: each WAN up or down (and why), capacity, target %, actual %, client count, and the writer state (`written`, `held`, `off`, or the error).
+- `lqosync check` also shows the list changes that the next cycle would write, and writes nothing.
+- `[writer] enabled = false` reads and plans, and writes no list entry. The owner turns it on after a check.
 
 ## 11. Cutover (end of Phase 1)
 
@@ -333,7 +385,10 @@ Dependencies: the same versions as `lqosync3` (`mikrotik-rs = 0.9.0`, `tokio`, `
 - Caps (`pppoe_cap 620M`, `dhcp_cap 250M`) and `pppoe_factor 0.215`, `min_pct 0.10`, from `lqosync3` production.
 - Circuit IDs are kept from the current CSV at the first run.
 - A router that does not answer keeps its clients (grace rule).
-- WAN ping uses the WAN interface, the same as `lqosync3`.
+- Phase 2 reads the netwatch status and the PPPoE `running` flag instead of its own ping (replaces the earlier "WAN ping uses the WAN interface" call). The router probes are correct (`/32` routes) and the write user needs no `test` policy.
+- Phase 2 failback waits `up_after_seconds = 120`. A WAN failover starts in the same cycle.
+- Phase 2 `via-` entries exist only for online clients.
+- Phase 2 first home WAN comes from the owner range lists, so the start of Phase 2 moves no client.
 - Two clients with the same IP: the first router wins.
 - `settings.toml` is not in git (it has passwords).
 - The example sets `hotspot = false` on `FSEHub-Distro`, the same as today.
