@@ -15,6 +15,7 @@ pub struct Owned {
     pub list: String,
     pub address: Ipv4Addr,
     pub circuit: String,
+    pub disabled: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct CoreSnapshot {
     /// Range list name to inclusive u32 ranges.
     pub ranges: BTreeMap<String, Vec<(u32, u32)>>,
     pub owned: Vec<Owned>,
+    pub warnings: Vec<String>,
 }
 
 /// `a.b.c.d`, `a.b.c.d/n` or `a.b.c.d-e.f.g.h` as an inclusive u32 range.
@@ -77,13 +79,24 @@ pub async fn read_core<S: RouterSession>(
             snap.netwatch.insert(c, get(&r, "status"));
         }
     }
-    let props = ".id,list,address,comment,disabled";
+    let props = ".id,list,address,comment,disabled,dynamic";
     for r in limited(ADDRESS_LIST, s.print(ADDRESS_LIST, props)).await? {
         let list = get(&r, "list");
-        let disabled = matches!(get(&r, "disabled").as_str(), "true" | "yes");
+        let flag = |k: &str| matches!(get(&r, k).as_str(), "true" | "yes");
+        let disabled = flag("disabled");
+        if flag("dynamic") {
+            continue;
+        }
         if wans.iter().any(|w| w.ranges == list) {
-            if let (false, Some(range)) = (disabled, parse_range(&get(&r, "address"))) {
-                snap.ranges.entry(list).or_default().push(range);
+            if disabled {
+                continue;
+            }
+            match parse_range(&get(&r, "address")) {
+                Some(range) => snap.ranges.entry(list).or_default().push(range),
+                None => snap.warnings.push(format!(
+                    "range list {list}: cannot parse {}",
+                    get(&r, "address")
+                )),
             }
         } else if wans.iter().any(|w| w.list == list) {
             let comment = get(&r, "comment");
@@ -96,6 +109,7 @@ pub async fn read_core<S: RouterSession>(
                     list,
                     address,
                     circuit: circuit.to_string(),
+                    disabled,
                 });
             }
         }
@@ -128,7 +142,7 @@ pub async fn add<S: RouterSession>(
 }
 
 pub async fn remove<S: RouterSession>(s: &mut S, id: &str) -> Result<(), ReadError> {
-    run(s, "remove", &[("numbers", id)]).await
+    run(s, "remove", &[(".id", id)]).await
 }
 
 pub async fn set<S: RouterSession>(
@@ -136,14 +150,18 @@ pub async fn set<S: RouterSession>(
     id: &str,
     list: Option<&str>,
     address: Option<Ipv4Addr>,
+    enable: bool,
 ) -> Result<(), ReadError> {
     let address = address.map(|a| a.to_string());
-    let mut attrs = vec![("numbers", id)];
+    let mut attrs = vec![(".id", id)];
     if let Some(l) = list {
         attrs.push(("list", l));
     }
     if let Some(a) = &address {
         attrs.push(("address", a));
+    }
+    if enable {
+        attrs.push(("disabled", "no"));
     }
     run(s, "set", &attrs).await
 }
@@ -262,6 +280,18 @@ mod tests {
                     ("disabled", "false"),
                 ]),
                 row(&[
+                    (".id", "*6"),
+                    ("list", "via-WAN2"),
+                    ("address", "10.17.0.12"),
+                    ("comment", "lqosync: C-3"),
+                    ("dynamic", "true"),
+                ]),
+                row(&[
+                    (".id", "*7"),
+                    ("list", "WAN2-CUSTOMERS"),
+                    ("address", "bad"),
+                ]),
+                row(&[
                     (".id", "*4"),
                     ("list", "via-WAN2"),
                     ("address", "10.17.0.10"),
@@ -292,12 +322,17 @@ mod tests {
             )])
         );
         assert_eq!(
+            s.warnings,
+            vec!["range list WAN2-CUSTOMERS: cannot parse bad"]
+        );
+        assert_eq!(
             s.owned,
             vec![Owned {
                 id: "*3".into(),
                 list: "via-WAN2".into(),
                 address: "10.17.0.9".parse().unwrap(),
-                circuit: "C-1".into()
+                circuit: "C-1".into(),
+                disabled: false
             }]
         );
     }
@@ -314,8 +349,10 @@ mod tests {
         .await
         .unwrap();
         remove(&mut f, "*1").await.unwrap();
-        set(&mut f, "*1", Some("via-WAN2"), None).await.unwrap();
-        set(&mut f, "*1", None, Some("10.0.0.2".parse().unwrap()))
+        set(&mut f, "*1", Some("via-WAN2"), None, false)
+            .await
+            .unwrap();
+        set(&mut f, "*1", None, Some("10.0.0.2".parse().unwrap()), true)
             .await
             .unwrap();
         let w = |p: &str, a: &[(&str, &str)]| -> Call {
@@ -337,14 +374,14 @@ mod tests {
                         ("comment", "lqosync: C-1")
                     ]
                 ),
-                w("/ip/firewall/address-list/remove", &[("numbers", "*1")]),
+                w("/ip/firewall/address-list/remove", &[(".id", "*1")]),
                 w(
                     "/ip/firewall/address-list/set",
-                    &[("numbers", "*1"), ("list", "via-WAN2")]
+                    &[(".id", "*1"), ("list", "via-WAN2")]
                 ),
                 w(
                     "/ip/firewall/address-list/set",
-                    &[("numbers", "*1"), ("address", "10.0.0.2")]
+                    &[(".id", "*1"), ("address", "10.0.0.2"), ("disabled", "no")]
                 ),
             ]
         );
