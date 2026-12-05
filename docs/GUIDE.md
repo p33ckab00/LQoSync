@@ -168,7 +168,7 @@ The output has these sections:
 - **WARNINGS.** This section shows only when there is a warning. Read it first.
 - **Service.** The systemd state, the time of the last cycle and the time of the next cycle.
 - **Routers.** The state of each router and its client counts.
-- **WANs.** One line for each WAN: state, capacity, target share, actual share and client count. The `writer:` line shows `off`, `written N`, `held: N removals` or `error: ...`. Below it are the WAN events of the last cycle. Section 10 tells how to set it up.
+- **WANs.** One line for each WAN: state, capacity, target share, actual share and client count. The `balance moves:` line shows the number of clients that the last cycle moved to balance the WANs. The `writer:` line shows `off`, `written N`, `held: N removals (other changes written)` or `error: ...`. Below it are the WAN events of the last cycle. If the writer did not write the change, an event ends with `(writer <state>)`. Section 10 tells how to set it up.
 - **Exclusions.** The number of clients that each `[exclude]` rule removed.
 - **Control plane.** `ok` means that LibreQoS imported the files that `lqosync` wrote.
 - **Last error.** The error of the last cycle, if there is one.
@@ -345,7 +345,7 @@ All commands need root. Put `sudo` before each command.
 | `lqosync stop` | Stops the service after the current cycle. The files stay as they are. | `sudo lqosync stop` |
 | `lqosync restart` | Stops and starts the service. Use it after each change to `settings.toml`. | `sudo lqosync restart` |
 | `lqosync status` | Shows the warnings, the service, the routers, the WANs (table and `writer:` line, or `WANs: not configured`), the exclusions, the control plane, the last error, the dataplane, DPDK and the files. It reads `status.json` and the live system. It changes nothing. | `sudo lqosync status` |
-| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the node table, the circuits that change and the `WAN list changes` with the `writer:` line. Use it before a restart and before the cutover. | `sudo lqosync check` |
+| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the node table, the circuits that change and the `WAN list changes` with the `balance moves:` and `writer:` lines. Use it before a restart and before the cutover. | `sudo lqosync check` |
 | `lqosync validate` | Reads `settings.toml` and checks its owner and mode. Logs in to each router and reads `/system/identity` one time. | `sudo lqosync validate` |
 | `lqosync nodes` | Shows the group nodes in `network.json`: name, ID, type, rates and client count. | `sudo lqosync nodes` |
 | `lqosync devices` | Shows all rows of `ShapedDevices.csv`. | `sudo lqosync devices` |
@@ -417,8 +417,14 @@ The last line shows the number of rows that agree with the filters, and the numb
 
 `lqosync` writes one address-list entry for each online client on the core router. The entry shows the WAN of the client. Two mangle rules that you add one time use these lists.
 
-CAUTION: BEFORE YOU INSTALL A PHASE 2 BUILD, REMOVE THE OLD PHASE 1 EXAMPLE KEYS FROM `/opt/lqosync/settings.toml`. THESE ARE THE `[[wan]]` BLOCKS WITH `check_target` OR `ether1-WAN1`, AND `down_after` AND `up_after` IN `[failover]`. THE SERVICE STOPS BECAUSE OF THEM. THEN ADD THE NEW `[[wan]]` BLOCKS FROM `settings.example.toml`.
+CAUTION: Old Phase 1 example keys in `/opt/lqosync/settings.toml` stop the Phase 2 service. Remove them before you install a Phase 2 build:
 
+1. Remove the `[[wan]]` blocks that have `check_target` or `ether1-WAN1`.
+2. Remove `down_after` and `up_after` from `[failover]`.
+
+Procedure:
+
+0. Install the Phase 2 build (section 7) with `enabled = false` in `[writer]`. Run `sudo lqosync restart`. Then monitor `sudo lqosync status` and `sudo lqosync check`. Before step 6, the `balance moves:` line must show 0.
 1. Make the write group and the write user on the core router:
 
    ```
@@ -428,7 +434,7 @@ CAUTION: BEFORE YOU INSTALL A PHASE 2 BUILD, REMOVE THE OLD PHASE 1 EXAMPLE KEYS
 
 2. Put this user and its password in the `[[router]]` block of the core router in `settings.toml`.
 3. Add the `[[wan]]` blocks (`WAN1` and `WAN2`) from `settings.example.toml` to `settings.toml`.
-4. Run `sudo lqosync validate`. Then run `sudo lqosync check`. Read the `WAN list changes` and the `writer:` line. `check` writes nothing.
+4. Run `sudo lqosync validate`. Then run `sudo lqosync check`. Read the `WAN list changes`, the `balance moves:` line and the `writer:` line. `check` writes nothing.
 5. Add the two mangle rules on the core router. Each rule goes before the `WAN2-CUSTOMERS` rule.
    1. Find the number of that rule:
 
@@ -451,13 +457,13 @@ CAUTION: BEFORE YOU INSTALL A PHASE 2 BUILD, REMOVE THE OLD PHASE 1 EXAMPLE KEYS
 7. On the core router, run:
 
    ```
-   /ip firewall address-list print count-only where list~"^via-"
+   :put [/ip firewall address-list print count-only where comment~"^lqosync: "]
    ```
 
-   The number must be equal to the number of online clients.
+   The number must be equal to the sum of the `Clients` column in the `WANs` section of `sudo lqosync status`.
 
 Rollback:
 
 1. Set `enabled = false` in `[writer]`. Run `sudo lqosync restart`.
-2. On the core router, run `/ip firewall mangle disable [find comment~"(lqosync)"]`.
+2. On the core router, run `/ip firewall mangle disable [find comment~"^PBR: via-WAN"]`.
 3. Optional: remove the entries with `/ip firewall address-list remove [find comment~"^lqosync: "]`.
