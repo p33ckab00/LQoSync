@@ -54,7 +54,9 @@ pub async fn wan_step<C: Connector>(
     };
     let path = p.state.join("wan.json");
     let mut st = load(&path, &mut r.warnings);
-    let planned = plan(s, &snap, &clients(s, mem, offline, now), &mut st, now);
+    // A balance move changes a home; with no write it would pile up in wan.json.
+    let balance = write && s.writer.enabled;
+    let planned = plan(s, &snap, &clients(s, mem, offline, now), &mut st, now, balance);
     let lp = list_plan(&snap.owned, &planned.entries);
     r.changes = describe(&lp, &snap.owned);
     r.events = planned.events.iter().map(|e| e.text()).collect();
@@ -445,6 +447,39 @@ mod tests {
         assert!(all.iter().all(|x| x.contains("/add ")), "{all:?}");
         assert!(r.busy, "the adds were written");
         assert!(p.state.join("wan.json").exists());
+    }
+
+    /// 12 clients of 50 Mbps, all in the WAN2 range.
+    fn unbalanced() -> Memory {
+        let mut m = Memory::default();
+        for i in 0..12 {
+            let ip = format!("10.0.2.{}", i + 10);
+            m.entries
+                .insert(format!("dhcp|{R}|U{i}"), entry(&format!("U{i}"), &ip, NOW));
+        }
+        m
+    }
+
+    fn homes_on(p: &Paths, wan: &str) -> usize {
+        let t = std::fs::read_to_string(p.state.join("wan.json")).unwrap();
+        let st: crate::wan::WanState = serde_json::from_str(&t).unwrap();
+        st.home.values().filter(|h| h.wan == wan).count()
+    }
+
+    #[tokio::test]
+    async fn writer_off_makes_no_balance_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let c = core(true);
+        let m = unbalanced();
+        for _ in 0..5 {
+            step(&settings(false), &c, &p, &m, true).await;
+            assert_eq!(homes_on(&p, "WAN1"), 0);
+        }
+        step(&settings(true), &c, &p, &m, true).await;
+        let moved = homes_on(&p, "WAN1");
+        let max = settings(true).balance.max_moves_per_cycle;
+        assert!(moved > 0 && moved <= max, "{moved}");
     }
 
     #[tokio::test]

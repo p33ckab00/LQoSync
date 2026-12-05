@@ -88,12 +88,14 @@ pub struct Planned {
 }
 
 /// One cycle of WAN decisions (spec 10.2-10.4). Updates `st`; the caller saves it.
+/// `balance`: allow balance moves (only in a cycle that writes the lists).
 pub fn plan(
     s: &Settings,
     core: &CoreSnapshot,
     clients: &[WanClient],
     st: &mut WanState,
     now: u64,
+    balance: bool,
 ) -> Planned {
     let mut out = Planned {
         warnings: core.warnings.clone(),
@@ -231,7 +233,7 @@ pub fn plan(
     }
 
     // 4. Balance among WANs that are not down. Not in a cycle with a WAN event.
-    if out.events.is_empty() {
+    if balance && out.events.is_empty() {
         let sumcap: f64 = (0..n).filter(|&i| ok[i]).map(|i| cap[i]).sum();
         while out.moves < s.balance.max_moves_per_cycle {
             let mut load = vec![0.0; n];
@@ -438,7 +440,7 @@ mod tests {
     fn first_run_adopts_range_wan() {
         let mut st = WanState::default();
         let c = vec![client("a", "10.2.0.5", 10.0), client("b", "10.1.0.5", 10.0)];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(list_of(&p, "10.2.0.5"), "via-WAN2");
         assert_eq!(list_of(&p, "10.1.0.5"), "via-WAN1");
         assert_eq!(p.entries[&c[0].ip].1, "C-a");
@@ -460,7 +462,7 @@ mod tests {
             disabled: false,
         });
         let c = vec![client("a", "10.2.0.5", 10.0), client("b", "10.2.0.6", 10.0)];
-        let p = plan(&settings(), &core, &c, &mut st, 1000);
+        let p = plan(&settings(), &core, &c, &mut st, 1000, true);
         assert_eq!(list_of(&p, "10.2.0.5"), "via-WAN1");
         assert_eq!(list_of(&p, "10.2.0.6"), "via-WAN2");
         assert_eq!(home(&st, "a"), "WAN1");
@@ -481,7 +483,7 @@ mod tests {
             client("a", "10.2.0.77", 10.0),
             client("b", "10.2.0.6", 10.0),
         ];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(list_of(&p, "10.2.0.77"), "via-WAN1");
         assert_eq!(home(&st, "a"), "WAN1");
         assert_eq!(st.home["a"].last_seen, 1000);
@@ -495,7 +497,7 @@ mod tests {
             .iter()
             .map(|&d| client(&format!("c{d}"), &format!("10.2.0.{d}"), d as f64))
             .collect();
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(p.moves, 5);
         for d in 1..=10 {
             let want = if d <= 5 { "WAN1" } else { "WAN2" };
@@ -503,11 +505,11 @@ mod tests {
             assert_eq!(list_of(&p, &format!("10.2.0.{d}")), format!("via-{want}"));
         }
         // Next cycle continues; it stops when the WANs are within tolerance.
-        let p = plan(&settings(), &core(), &c, &mut st, 1020);
+        let p = plan(&settings(), &core(), &c, &mut st, 1020, true);
         assert_eq!(p.moves, 2);
         assert_eq!(home(&st, "c6"), "WAN1");
         assert_eq!(home(&st, "c7"), "WAN1");
-        let p = plan(&settings(), &core(), &c, &mut st, 1040);
+        let p = plan(&settings(), &core(), &c, &mut st, 1040, true);
         assert_eq!(p.moves, 0);
     }
 
@@ -516,7 +518,7 @@ mod tests {
         let mut st = WanState::default();
         // 59/41: WAN1 is 9 points above its target of 50.
         let c = vec![client("a", "10.1.0.1", 59.0), client("b", "10.2.0.1", 41.0)];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(p.moves, 0);
         assert_eq!(home(&st, "a"), "WAN1");
         assert_eq!(home(&st, "b"), "WAN2");
@@ -529,7 +531,7 @@ mod tests {
         let mut st = WanState::default();
         // Moving the only client makes WAN1 100 %: no better, so no move.
         let c = vec![client("a", "10.2.0.1", 100.0)];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(p.moves, 0);
         assert_eq!(home(&st, "a"), "WAN2");
     }
@@ -538,10 +540,10 @@ mod tests {
     fn down_moves_all_at_once_and_keeps_home() {
         let mut st = WanState::default();
         let c: Vec<_> = on(1, 7).into_iter().chain(on(2, 7)).collect();
-        plan(&settings(), &core(), &c, &mut st, 1000);
+        plan(&settings(), &core(), &c, &mut st, 1000, true);
         let mut core = core();
         core.running.insert("pppoe-out1".into(), false);
-        let p = plan(&settings(), &core, &c, &mut st, 1020);
+        let p = plan(&settings(), &core, &c, &mut st, 1020, true);
         assert!(p.entries.values().all(|(l, _)| l == "via-WAN2"));
         assert!(c[..7].iter().all(|x| home(&st, &x.key) == "WAN1"));
         assert_eq!(
@@ -558,7 +560,7 @@ mod tests {
         assert_eq!(p.lines[0].state, "down");
         assert_eq!(p.lines[1].actual_pct, 100.0);
         // Next cycle: no new event, still on WAN2, no balance back.
-        let p = plan(&settings(), &core, &c, &mut st, 1040);
+        let p = plan(&settings(), &core, &c, &mut st, 1040, true);
         assert!(p.events.is_empty());
         assert!(p.entries.values().all(|(l, _)| l == "via-WAN2"));
         assert_eq!(p.moves, 0);
@@ -571,17 +573,17 @@ mod tests {
         let mut down = core();
         down.netwatch.insert("lqosync wan1 a".into(), "down".into());
         down.netwatch.insert("lqosync wan1 b".into(), "down".into());
-        let p = plan(&settings(), &down, &c, &mut st, 0);
+        let p = plan(&settings(), &down, &c, &mut st, 0, true);
         assert_eq!(p.events.len(), 1);
         let t = 1000;
-        let p = plan(&settings(), &core(), &c, &mut st, t);
+        let p = plan(&settings(), &core(), &c, &mut st, t, true);
         assert!(p.events.is_empty());
         assert_eq!(st.health["WAN1"].up_since, Some(t));
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
-        let p = plan(&settings(), &core(), &c, &mut st, t + 119);
+        let p = plan(&settings(), &core(), &c, &mut st, t + 119, true);
         assert!(p.events.is_empty());
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
-        let p = plan(&settings(), &core(), &c, &mut st, t + 120);
+        let p = plan(&settings(), &core(), &c, &mut st, t + 120, true);
         assert_eq!(
             p.events,
             vec![Event::Up {
@@ -602,20 +604,20 @@ mod tests {
         let c = on(1, 2);
         let mut down = core();
         down.running.insert("pppoe-out1".into(), false);
-        plan(&settings(), &down, &c, &mut st, 0);
-        plan(&settings(), &core(), &c, &mut st, 100);
+        plan(&settings(), &down, &c, &mut st, 0, true);
+        plan(&settings(), &core(), &c, &mut st, 100, true);
         assert_eq!(st.health["WAN1"].up_since, Some(100));
-        let p = plan(&settings(), &down, &c, &mut st, 150);
+        let p = plan(&settings(), &down, &c, &mut st, 150, true);
         assert!(p.events.is_empty(), "already down: no second Down");
         assert_eq!(st.health["WAN1"].up_since, None);
-        plan(&settings(), &core(), &c, &mut st, 200);
-        let p = plan(&settings(), &core(), &c, &mut st, 220);
+        plan(&settings(), &core(), &c, &mut st, 200, true);
+        let p = plan(&settings(), &core(), &c, &mut st, 220, true);
         assert!(
             p.events.is_empty(),
             "120 s after the first up is not enough"
         );
         assert!(st.health["WAN1"].down);
-        let p = plan(&settings(), &core(), &c, &mut st, 320);
+        let p = plan(&settings(), &core(), &c, &mut st, 320, true);
         assert!(matches!(p.events[..], [Event::Up { .. }]));
     }
 
@@ -623,11 +625,11 @@ mod tests {
     fn all_down_moves_nobody() {
         let mut st = WanState::default();
         let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
-        plan(&settings(), &core(), &c, &mut st, 0);
+        plan(&settings(), &core(), &c, &mut st, 0, true);
         let mut down = core();
         down.running.insert("pppoe-out1".into(), false);
         down.running.insert("pppoe-out2".into(), false);
-        let p = plan(&settings(), &down, &c, &mut st, 20);
+        let p = plan(&settings(), &down, &c, &mut st, 20, true);
         let all: Vec<_> = p.events.iter().filter(|e| **e == Event::AllDown).collect();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].text(), "all WANs down: no client moved");
@@ -637,7 +639,7 @@ mod tests {
             assert_eq!(p.entries[&x.ip].0, want);
         }
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN1");
-        let p = plan(&settings(), &down, &c, &mut st, 40);
+        let p = plan(&settings(), &down, &c, &mut st, 40, true);
         assert!(p.events.is_empty(), "AllDown only once");
         assert_eq!(list_of(&p, "10.2.0.1"), "via-WAN2");
     }
@@ -651,7 +653,7 @@ mod tests {
         core.running.insert("pppoe-out1".into(), false);
         core.warnings.push("from core".into());
         let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
-        let p = plan(&settings(), &core, &c, &mut st, 1000);
+        let p = plan(&settings(), &core, &c, &mut st, 1000, true);
         assert!(p.events.is_empty());
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN1");
         assert!(p.lines[0].state.starts_with("unknown: "));
@@ -669,7 +671,7 @@ mod tests {
             },
         );
         core.running.remove("pppoe-out1");
-        let p = plan(&settings(), &core, &c, &mut st, 1020);
+        let p = plan(&settings(), &core, &c, &mut st, 1020, true);
         assert!(p.events.is_empty());
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
         assert!(st.health["WAN1"].down);
@@ -680,7 +682,7 @@ mod tests {
     fn one_entry_per_address() {
         let mut st = WanState::default();
         let c = vec![client("a", "10.1.0.1", 10.0), client("b", "10.1.0.1", 10.0)];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(p.entries.len(), 1);
         assert_eq!(p.entries[&c[0].ip].1, "C-a");
         assert!(p.warnings.iter().any(|w| w.contains("C-b")));
@@ -699,7 +701,7 @@ mod tests {
                 },
             );
         }
-        plan(&settings(), &core(), &[], &mut st, 1000);
+        plan(&settings(), &core(), &[], &mut st, 1000, true);
         assert!(!st.home.contains_key("gone"));
         assert!(st.home.contains_key("kept"));
     }
@@ -712,7 +714,7 @@ mod tests {
             client("b", "192.168.9.1", 10.0),
             client("c", "192.168.9.2", 10.0),
         ];
-        let p = plan(&settings(), &core(), &c, &mut st, 1000);
+        let p = plan(&settings(), &core(), &c, &mut st, 1000, true);
         assert_eq!(list_of(&p, "192.168.9.1"), "via-WAN2");
         assert_eq!(list_of(&p, "192.168.9.2"), "via-WAN2");
     }
@@ -744,9 +746,9 @@ mod tests {
             client("x", "10.9.0.1", 40.0),
             client("y", "10.2.0.1", 40.0),
         ];
-        plan(&s, &core, &c, &mut st, 0);
+        plan(&s, &core, &c, &mut st, 0, true);
         core.running.insert("pppoe-out1".into(), false);
-        let p = plan(&s, &core, &c, &mut st, 20);
+        let p = plan(&s, &core, &c, &mut st, 20, true);
         // a (40) to WAN2 (first of two equal gaps), then b (20) to WAN3.
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
         assert_eq!(list_of(&p, "10.1.0.2"), "via-WAN3");
@@ -766,10 +768,10 @@ mod tests {
         let mut down = core();
         down.running.insert("pppoe-out1".into(), false);
         down.running.insert("pppoe-out2".into(), false);
-        plan(&settings(), &down, &c, &mut st, 0);
+        plan(&settings(), &down, &c, &mut st, 0, true);
         down.running.insert("pppoe-out1".into(), true);
-        plan(&settings(), &down, &c, &mut st, 10);
-        let p = plan(&settings(), &down, &c, &mut st, 130);
+        plan(&settings(), &down, &c, &mut st, 10, true);
+        let p = plan(&settings(), &down, &c, &mut st, 130, true);
         assert_eq!(
             p.events,
             vec![Event::Up {
@@ -785,14 +787,14 @@ mod tests {
     fn wan1_probes(probes: [&str; 2]) {
         let mut st = WanState::default();
         let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
-        let first = plan(&settings(), &core(), &c, &mut st, 0);
+        let first = plan(&settings(), &core(), &c, &mut st, 0, true);
         let before = st.health.get("WAN1").cloned().unwrap_or_default();
         let mut core = core();
         core.netwatch
             .insert("lqosync wan1 a".into(), probes[0].into());
         core.netwatch
             .insert("lqosync wan1 b".into(), probes[1].into());
-        let p = plan(&settings(), &core, &c, &mut st, 20);
+        let p = plan(&settings(), &core, &c, &mut st, 20, true);
         assert!(p.events.is_empty());
         let after = st.health.get("WAN1").cloned().unwrap_or_default();
         assert_eq!((after.down, after.up_since), (before.down, before.up_since));
@@ -817,14 +819,14 @@ mod tests {
         let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
         let mut core = core();
         core.running.insert("pppoe-out1".into(), false);
-        plan(&settings(), &core, &c, &mut st, 0);
+        plan(&settings(), &core, &c, &mut st, 0, true);
         core.running.insert("pppoe-out1".into(), true);
         core.netwatch
             .insert("lqosync wan1 a".into(), "unknown".into());
         core.netwatch
             .insert("lqosync wan1 b".into(), "unknown".into());
         for t in [100, 300, 1000] {
-            let p = plan(&settings(), &core, &c, &mut st, t);
+            let p = plan(&settings(), &core, &c, &mut st, t, true);
             assert!(p.events.is_empty());
             assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
             assert!(st.health["WAN1"].down);
@@ -837,7 +839,7 @@ mod tests {
         let mut st = WanState::default();
         let mut core = core();
         core.running.insert("pppoe-out1".into(), false);
-        plan(&settings(), &core, &[], &mut st, 0);
+        plan(&settings(), &core, &[], &mut st, 0, true);
         // The failover entry puts the client in via-WAN2; its range says WAN1.
         core.owned.push(Owned {
             id: "*1".into(),
@@ -847,7 +849,7 @@ mod tests {
             disabled: false,
         });
         let c = vec![client("a", "10.1.0.5", 10.0)];
-        let p = plan(&settings(), &core, &c, &mut st, 20);
+        let p = plan(&settings(), &core, &c, &mut st, 20, true);
         assert_eq!(home(&st, "a"), "WAN1");
         assert_eq!(list_of(&p, "10.1.0.5"), "via-WAN2");
     }
