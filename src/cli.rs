@@ -355,6 +355,7 @@ pub fn render_check(rep: &CycleReport) -> String {
         for c in &rep.wans.changes {
             out.push_str(&format!("  {c}\n"));
         }
+        out.push_str(&format!("balance moves: {}\n", rep.wans.moves));
         out.push_str(&format!("writer: {}\n", rep.wans.writer));
     }
     if !rep.warnings.is_empty() {
@@ -661,6 +662,7 @@ fn wans_section(out: &mut String, w: &crate::wanstep::WanReport) {
         ],
         &rows,
     ));
+    out.push_str(&format!("balance moves: {}\n", w.moves));
     out.push_str(&format!("writer: {}\n", w.writer));
     for e in &w.events {
         out.push_str(&format!("  {e}\n"));
@@ -944,6 +946,7 @@ mod tests {
             clients: 7,
         }];
         r.wans.events = vec!["WAN2 down".into()];
+        r.wans.moves = 3;
         r.wans.warnings = vec!["wan warn".into()];
         let out = render_status(Ok(&st_with(r)), &live0(), 100, 120);
         let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("missing {s}\n{out}"));
@@ -958,7 +961,10 @@ mod tests {
             out.contains("WAN1  up     320       50.0      48.5      7\n"),
             "{out}"
         );
-        assert!(out.contains("writer: written 2\n  WAN2 down\n"), "{out}");
+        assert!(
+            out.contains("balance moves: 3\nwriter: written 2\n  WAN2 down\n"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -978,7 +984,7 @@ mod tests {
         let out = render_check(&r);
         assert!(
             out.contains(
-                "WAN list changes (1)\n  add 10.0.0.5 via-WAN1\nwriter: planned (check)\n"
+                "WAN list changes (1)\n  add 10.0.0.5 via-WAN1\nbalance moves: 0\nwriter: planned (check)\n"
             ),
             "{out}"
         );

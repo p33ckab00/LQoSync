@@ -23,6 +23,9 @@ pub struct WanReport {
     pub changes: Vec<String>,
     pub events: Vec<String>,
     pub warnings: Vec<String>,
+    /// Balance moves in this cycle (home WAN changes).
+    #[serde(default)]
+    pub moves: usize,
     /// A WAN event or a written new address: the next cycle comes after the active interval.
     pub busy: bool,
 }
@@ -55,7 +58,8 @@ pub async fn wan_step<C: Connector>(
     let path = p.state.join("wan.json");
     let mut st = load(&path, &mut r.warnings);
     // A balance move changes a home; with no write it would pile up in wan.json.
-    let balance = write && s.writer.enabled;
+    // No balance in the first run: it adopts the WAN that each client uses today.
+    let balance = write && s.writer.enabled && !st.home.is_empty();
     let planned = plan(s, &snap, &clients(s, mem, offline, now), &mut st, now, balance);
     let lp = list_plan(&snap.owned, &planned.entries);
     r.changes = describe(&lp, &snap.owned);
@@ -63,6 +67,7 @@ pub async fn wan_step<C: Connector>(
     r.busy = !r.events.is_empty();
     r.warnings.extend(planned.warnings);
     r.lines = planned.lines;
+    r.moves = planned.moves;
     if !write {
         r.writer = "planned (check)".into();
         return r;
@@ -480,6 +485,19 @@ mod tests {
         let moved = homes_on(&p, "WAN1");
         let max = settings(true).balance.max_moves_per_cycle;
         assert!(moved > 0 && moved <= max, "{moved}");
+    }
+
+    #[tokio::test]
+    async fn first_run_makes_no_balance_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let c = core(true);
+        let m = unbalanced();
+        let r = step(&settings(true), &c, &p, &m, true).await;
+        assert_eq!((r.moves, homes_on(&p, "WAN1")), (0, 0));
+        let r = step(&settings(true), &c, &p, &m, true).await;
+        assert!(r.moves > 0);
+        assert_eq!(r.moves, homes_on(&p, "WAN1"));
     }
 
     #[tokio::test]
