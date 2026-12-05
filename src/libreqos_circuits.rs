@@ -187,11 +187,8 @@ impl Tracker {
 pub(crate) struct Poller {
     tracker: Tracker,
     version: Option<String>,
-    /// The package version was read at least once.
-    checked: bool,
-    failed: bool,
-    /// The last read started an outage: read the version once on the next tick.
-    outage_started: bool,
+    /// The dpkg status modification time at the last version read. `None`: not read yet.
+    dpkg_seen: Option<Option<std::time::SystemTime>>,
     pub(crate) warned: bool,
     pub(crate) version_reads: u32,
 }
@@ -201,10 +198,13 @@ impl Poller {
         if !s.v3 {
             return;
         }
-        // An upgrade can change the bus: read the package version (about 1 MB of dpkg status) at
-        // start and once after each outage starts, not on every failed poll.
-        if !self.checked || self.outage_started {
-            self.checked = true;
+        // An upgrade can change the bus: read the package version (about 1 MB of dpkg status)
+        // only when dpkg rewrote its status file. A fast lqosd restart shows no outage.
+        let mtime = std::fs::metadata(&s.dpkg_status)
+            .and_then(|m| m.modified())
+            .ok();
+        if self.dpkg_seen != Some(mtime) {
+            self.dpkg_seen = Some(mtime);
             self.version_reads += 1;
             self.version = std::fs::read_to_string(&s.dpkg_status)
                 .ok()
@@ -225,8 +225,6 @@ impl Poller {
             .and_then(parse_bridge);
         let result = responses.and_then(|r| parse(&r));
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
-        self.outage_started = error.is_some() && !self.failed;
-        self.failed = error.is_some();
         let read = result.is_ok();
         self.tracker.record(result, now, self.version.clone());
         if read {
@@ -496,9 +494,11 @@ mod tests {
         assert_eq!(unparsed, 0);
     }
 
+    /// 2026-12-05: an upgrade with a 9 s lqosd restart between two polls left the old version.
     #[tokio::test]
-    async fn the_package_version_is_read_at_start_and_once_per_outage() {
+    async fn the_package_version_is_read_again_only_when_the_dpkg_status_changes() {
         let dir = tempfile::tempdir().unwrap();
+        let dpkg = dir.path().join("dpkg");
         let settings = crate::worker_util::Settings {
             v3: true,
             socket: String::new(),
@@ -506,16 +506,40 @@ mod tests {
             nic_config: String::new(),
             state: dir.path().display().to_string(),
             bus_socket: dir.path().join("missing").display().to_string(),
-            dpkg_status: dir.path().join("dpkg").display().to_string(),
+            dpkg_status: dpkg.display().to_string(),
         };
+        let install = |version: &str, at: u64| {
+            std::fs::write(
+                &dpkg,
+                format!("Package: libreqos\nStatus: install ok installed\nVersion: {version}\n"),
+            )
+            .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&dpkg)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
+        };
+        let version = |dir: &tempfile::TempDir| {
+            serde_json::from_slice::<Report>(&std::fs::read(dir.path().join(CACHE)).unwrap())
+                .unwrap()
+                .libreqos_version
+        };
+        install("3.0.10.202612040427", 1000);
         let mut p = Poller::default();
-        for now in [100, 102, 104, 106, 108] {
+        for now in [100, 102, 104] {
             p.tick(&settings, now).await;
         }
         assert_eq!(
-            p.version_reads, 2,
-            "at start, and once after the outage starts"
+            p.version_reads, 1,
+            "an outage alone does not read dpkg again"
         );
+        assert_eq!(version(&dir).as_deref(), Some("3.0.10.202612040427"));
+        install("3.0.10.202612042016", 2000);
+        p.tick(&settings, 106).await;
+        assert_eq!(p.version_reads, 2);
+        assert_eq!(version(&dir).as_deref(), Some("3.0.10.202612042016"));
     }
 
     #[tokio::test]

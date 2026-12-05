@@ -123,7 +123,9 @@ load on the router.
   sets `stale: true` and `reason` to a short safe text, for example
   `"LibreQoS bus format not recognized"`. The task continues to retry each 2 s.
 - The cache also records the installed LibreQoS package version, so that a reader can see
-  which build gave the data.
+  which build gave the data. The reader reads the version again only when the modification
+  time of the dpkg status file changes. An lqosd restart can be shorter than the poll gap,
+  so an outage does not show each upgrade.
 
 ### 2. Gateway: use the new source
 
@@ -174,3 +176,35 @@ load on the router.
    WinBox) to within the normal 10 s average difference.
 4. Stop the bus reader (or point it at a missing socket in a test). The Sankey shows "stale"
    for LibreQoS values, not 0, and the WAN values stay live.
+
+### Live results, 2026-12-05
+
+Installed: LQoSync 3.0.639+g56d54b6, LibreQoS 3.0.10.202612042016 (installed at 08:29:07,
+lqosd restarted at 08:29:16). All checks were read-only.
+
+- Bus reader: the ignored test `reads_the_live_bus` passed on LibreQoS 3.0.10. It read 30
+  circuit addresses, with 0 unparsed rows.
+- Check 2 passed. Three samples at 2 s intervals (09:28:28 to 09:28:32). In each sample, each
+  of the 4 sites agreed exactly with the sum of its circuits from the same bus reply. All 30
+  circuits had a site. Sample at 09:28:32, Mbps down/up:
+
+  | Site | `GetNetworkMap` | Sum of circuits | Circuits |
+  |---|---|---|---|
+  | Tier-15M-WAN1-FSEHub-Distro | 24.19 / 2.18 | 24.19 / 2.18 | 23 |
+  | DHCP-LAN-FSEHub-Distro | 8.83 / 0.91 | 8.83 / 0.91 | 5 |
+  | DHCP-Wifi5Soft-FSEHub-Distro | 0.42 / 0.06 | 0.42 / 0.06 | 1 |
+  | DHCP-LibreQoEMgt-FSEHub-Distro | 0.03 / 0.36 | 0.03 / 0.36 | 1 |
+
+- Cache `libreqos-circuits.json` at 09:29:04: `stale: false`, no reason, 30 addresses.
+- Cache `wan-rates.json`: two WANs, each read at 09:28:58 (6 s old at 09:29:04). Rates, Mbps
+  down/up: `tm-node-…1f` 25.6 / 1.6, `tm-node-…21` 23.0 / 1.2. FSE-CORE
+  `/interface/monitor-traffic … once`, read some minutes later: `pppoe-out1` 27.3 / 2.9,
+  `pppoe-out2` 15.0 / 1.3. The values have the same magnitude. Check 3 is not complete: the
+  router samples were not read at the same time, and the WAN-to-interface map was not read.
+- Defect found and fixed: the cache showed `libreqos_version` 3.0.10.202612040427, which is
+  the version before the upgrade. The lqosd restart was shorter than the poll gap, so the
+  outage rule did not read the version again. The reader now reads the version when the dpkg
+  status file changes (test
+  `the_package_version_is_read_again_only_when_the_dpkg_status_changes`).
+- Not done: the side-by-side visual check of the Studio Sankey and the LibreQoS Tree page, and
+  check 4 on the live host (the unit tests cover it).
