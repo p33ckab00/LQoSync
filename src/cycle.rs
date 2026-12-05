@@ -1146,13 +1146,13 @@ mod tests {
     fn wan_writer_errors_are_sent_once() {
         let mut last = BTreeSet::new();
         let mut r = CycleReport::default();
-        r.wans.writer = "error: after 0 of 2 writes: timeout: x".into();
+        r.wans.writer = "error: 2 of 2 writes failed; first: timeout: x".into();
         let n = notices(&r, &mut last);
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].0, Event::Errors);
         assert_eq!(
             n[0].1.errors,
-            ["wan writer: after 0 of 2 writes: timeout: x"]
+            ["wan writer: 2 of 2 writes failed; first: timeout: x"]
         );
         assert!(notices(&r, &mut last).is_empty());
     }

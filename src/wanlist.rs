@@ -1,7 +1,7 @@
 //! Minimal write plan between owned and wanted address-list entries.
 
 use crate::corerouter::{self, Owned};
-use crate::routeros::RouterSession;
+use crate::routeros::{ReadError, RouterSession};
 use crate::settings::Writer;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -88,33 +88,55 @@ pub fn held(p: &ListPlan, owned: usize, w: &Writer) -> bool {
             || p.remove.len() as f64 * 100.0 > owned as f64 * w.max_removed_percent)
 }
 
-/// Order set, remove (with replace olds), add (with replace news).
+/// Order set, remove (with replace olds), add (with replace news). A RouterOS refusal of one
+/// entry (`!trap`, e.g. a manual entry with the same address) does not stop the other writes;
+/// any other error stops them. Error: `N of M writes failed; first: <error>` (N counts the
+/// writes not done).
 pub async fn apply<S: RouterSession>(s: &mut S, p: &ListPlan) -> Result<usize, String> {
     let total = p.set.len() + p.add.len() + p.remove.len() + 2 * p.replace.len();
-    let mut done = 0;
-    let fail =
-        |done: usize, e: crate::routeros::ReadError| format!("after {done} of {total} writes: {e}");
-    for (id, list, addr, en, circuit) in &p.set {
-        let comment = circuit.as_ref().map(|c| format!("lqosync: {c}"));
-        corerouter::set(s, id, list.as_deref(), *addr, *en, comment.as_deref())
-            .await
-            .map_err(|e| fail(done, e))?;
-        done += 1;
+    let (mut done, mut first) = (0, None);
+    // True: stop.
+    let mut note = |r: Result<(), ReadError>| match r {
+        Ok(()) => {
+            done += 1;
+            false
+        }
+        Err(e) => {
+            let stop = !matches!(e, ReadError::Trap(_));
+            first.get_or_insert(e);
+            stop
+        }
+    };
+    'writes: {
+        for (id, list, addr, en, circuit) in &p.set {
+            let comment = circuit.as_ref().map(|c| format!("lqosync: {c}"));
+            let r = corerouter::set(s, id, list.as_deref(), *addr, *en, comment.as_deref());
+            if note(r.await) {
+                break 'writes;
+            }
+        }
+        let olds = (p.remove.iter().map(|r| &r.0)).chain(p.replace.iter().map(|r| &r.0));
+        for id in olds {
+            if note(corerouter::remove(s, id).await) {
+                break 'writes;
+            }
+        }
+        let news = (p.add.iter().map(|(a, l, c)| (a, l, c)))
+            .chain(p.replace.iter().map(|(_, a, l, c)| (a, l, c)));
+        for (addr, list, circuit) in news {
+            let comment = format!("lqosync: {circuit}");
+            if note(corerouter::add(s, list, *addr, &comment).await) {
+                break 'writes;
+            }
+        }
     }
-    let olds = (p.remove.iter().map(|r| &r.0)).chain(p.replace.iter().map(|r| &r.0));
-    for id in olds {
-        corerouter::remove(s, id).await.map_err(|e| fail(done, e))?;
-        done += 1;
+    match first {
+        None => Ok(done),
+        Some(e) => Err(format!(
+            "{} of {total} writes failed; first: {e}",
+            total - done
+        )),
     }
-    let news = (p.add.iter().map(|(a, l, c)| (a, l, c)))
-        .chain(p.replace.iter().map(|(_, a, l, c)| (a, l, c)));
-    for (addr, list, circuit) in news {
-        corerouter::add(s, list, *addr, &format!("lqosync: {circuit}"))
-            .await
-            .map_err(|e| fail(done, e))?;
-        done += 1;
-    }
-    Ok(done)
 }
 
 /// `owned` supplies the address and circuit of each `set` id.
@@ -309,6 +331,8 @@ mod tests {
     struct Fake {
         calls: Vec<String>,
         fail_at: Option<usize>,
+        /// This write gets a RouterOS refusal (`!trap`).
+        trap_at: Option<usize>,
     }
     impl RouterSession for Fake {
         async fn print(&mut self, _: &str, _: &str) -> Result<Vec<RosRow>, ReadError> {
@@ -322,7 +346,11 @@ mod tests {
             if self.fail_at == Some(self.calls.len()) {
                 return Err(ReadError::Timeout("x".into()));
             }
+            let at = self.calls.len();
             self.calls.push(path.rsplit('/').next().unwrap().into());
+            if self.trap_at == Some(at) {
+                return Err(ReadError::Trap("failure: already have such entry".into()));
+            }
             Ok(vec![])
         }
     }
@@ -420,7 +448,23 @@ mod tests {
             ..Fake::default()
         };
         let e = apply(&mut f, &mixed()).await.unwrap_err();
-        assert!(e.starts_with("after 1 of 3 writes: "), "{e}");
+        assert_eq!(e, "2 of 3 writes failed; first: timeout: x");
         assert_eq!(f.calls, ["set"]);
+    }
+
+    #[tokio::test]
+    async fn apply_continues_after_a_refusal() {
+        let mut p = mixed();
+        p.add.push((ip("10.0.0.3"), "via-WAN2".into(), "C3".into()));
+        let mut f = Fake {
+            trap_at: Some(2),
+            ..Fake::default()
+        };
+        let e = apply(&mut f, &p).await.unwrap_err();
+        assert_eq!(
+            e,
+            "1 of 4 writes failed; first: router error: failure: already have such entry"
+        );
+        assert_eq!(f.calls, ["set", "remove", "add", "add"]);
     }
 }
