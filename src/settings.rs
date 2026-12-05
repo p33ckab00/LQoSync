@@ -203,7 +203,7 @@ impl Router {
     }
 }
 
-/// Task 2 adds the rate checks.
+/// Settings checks: routers, then rates.
 pub fn validate(s: &Settings) -> Result<()> {
     if s.router.is_empty() {
         bail!("settings: at least one [[router]] is needed");
@@ -220,6 +220,20 @@ pub fn validate(s: &Settings) -> Result<()> {
     if s.router.iter().filter(|r| r.role == Role::Core).count() > 1 {
         bail!("settings: only one router can have the role core");
     }
+    for (name, v, can_be_empty) in [
+        ("speed.pppoe_default", &s.speed.pppoe_default, false),
+        ("speed.dhcp_default", &s.speed.dhcp_default, false),
+        ("speed.hotspot_default", &s.speed.hotspot_default, false),
+        ("capacity.pppoe_cap", &s.capacity.pppoe_cap, true),
+        ("capacity.dhcp_cap", &s.capacity.dhcp_cap, true),
+        ("capacity.hotspot_cap", &s.capacity.hotspot_cap, true),
+    ] {
+        if !(can_be_empty && v.is_empty()) && crate::speed::parse_rate(v).is_none() {
+            bail!("settings: {name} \"{v}\" is not a rate like 10M/10M");
+        }
+    }
+    // Builds the parser: this checks rate_limit_order and the regex.
+    crate::speed::SpeedParser::new(&s.speed)?;
     Ok(())
 }
 
@@ -321,6 +335,22 @@ mod tests {
         s.router.push(router(Role::Distribution, None));
         assert!(validate(&s).unwrap_err().to_string().contains("twice"));
         s.router.clear();
+        assert!(validate(&s).is_err());
+    }
+
+    #[test]
+    fn bad_default_rate_is_an_error() {
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.speed.pppoe_default = "fast".into();
+        assert!(validate(&s).unwrap_err().to_string().contains("pppoe_default"));
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.capacity.dhcp_cap = "x".into();
+        assert!(validate(&s).is_err());
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.speed.rate_limit_order = "x".into();
+        assert!(validate(&s).is_err());
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.speed.profile_name_regex = "(".into();
         assert!(validate(&s).is_err());
     }
 
