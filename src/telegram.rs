@@ -1,7 +1,6 @@
 //! Telegram notices: which events are sent, the message text, and the HTTPS send.
 use crate::settings::Telegram;
 use rustls::pki_types::ServerName;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -162,25 +161,6 @@ pub async fn post_json<S: AsyncRead + AsyncWrite + Unpin>(
     Err(format!("HTTP {code}: {desc}"))
 }
 
-/// rustls client config with the public CA roots. The certificate is always checked.
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    CFG.get_or_init(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // shortcut: the ring provider has no post-quantum key exchange; Telegram needs none. Move to aws-lc when it has.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let cfg = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("ring supports the default TLS versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Arc::new(cfg)
-    })
-    .clone()
-}
-
 async fn send_part(t: &Telegram, text: &str) -> Result<(), String> {
     let body = serde_json::json!({
         "chat_id": t.chat_id, "text": text,
@@ -192,10 +172,13 @@ async fn send_part(t: &Telegram, text: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot connect to Telegram: {e}"))?;
     let name = ServerName::try_from(HOST).map_err(|_| "bad Telegram host".to_string())?;
-    let tls = tokio_rustls::TlsConnector::from(tls_config())
-        .connect(name, tcp)
-        .await
-        .map_err(|e| format!("Telegram TLS failed: {e}"))?;
+    let tls = tokio_rustls::TlsConnector::from(
+        crate::mikrotik::tls_client_config(None)
+            .map_err(|e| format!("Telegram TLS setup failed: {e:?}"))?,
+    )
+    .connect(name, tcp)
+    .await
+    .map_err(|e| format!("Telegram TLS failed: {e}"))?;
     post_json(tls, HOST, &path, &body).await
 }
 
@@ -286,6 +269,15 @@ mod tests {
         let p = split(t, 8);
         assert!(p.iter().all(|x| x.chars().count() <= 8), "{p:?}");
         assert_eq!(p.concat().replace('\n', ""), t.replace('\n', ""));
+    }
+
+    #[test]
+    fn split_counts_multibyte_chars() {
+        let t = "é".repeat(5000);
+        let p = split(&t, MAX_CHARS);
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|x| x.chars().count() <= MAX_CHARS));
+        assert_eq!(p.concat(), t);
     }
 
     async fn server(answer: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
