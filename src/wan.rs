@@ -113,6 +113,13 @@ pub fn plan(
     let stored_down =
         |st: &WanState, i: usize| st.health.get(&s.wan[i].name).is_some_and(|h| h.down);
     let was_down: Vec<bool> = (0..n).map(|i| stored_down(st, i)).collect();
+    // Stored down, and up (not unknown) in each cycle since `up_since`.
+    let recovering = |st: &WanState| -> Vec<bool> {
+        (s.wan.iter())
+            .map(|w| (st.health.get(&w.name)).is_some_and(|h| h.down && h.up_since.is_some()))
+            .collect()
+    };
+    let was_rec = recovering(st);
     let mut unknown: Vec<Option<String>> = vec![None; n];
     for (i, w) in s.wan.iter().enumerate() {
         let mut missing: Vec<&str> = Vec::new();
@@ -281,8 +288,28 @@ pub fn plan(
         .retain(|_, h| now.saturating_sub(h.last_seen) <= grace);
 
     // 5. Current WAN, and the clients each event moved.
-    let pre = place(&home, &dl, &was_down, &cap);
-    let cur = place(&home, &dl, &down, &cap);
+    // A client whose home WAN recovers keeps its current list, if that WAN is up or also
+    // recovers: an uneven recovery after an all-down must not move it away and back.
+    let rec = recovering(st);
+    let now_on: Vec<Option<usize>> = (cl.iter())
+        .map(|c| {
+            (core.owned.iter())
+                .find(|o| o.circuit == c.circuit)
+                .and_then(|o| pos(&|w| w.list == o.list))
+        })
+        .collect();
+    let keep = |down: &[bool], rec: &[bool]| -> Vec<Option<usize>> {
+        (0..cl.len())
+            .map(|k| {
+                let h = home[k];
+                (down[h] && rec[h])
+                    .then(|| now_on[k].filter(|&j| !down[j] || rec[j]))
+                    .flatten()
+            })
+            .collect()
+    };
+    let pre = place(&home, &dl, &was_down, &cap, &keep(&was_down, &was_rec));
+    let cur = place(&home, &dl, &down, &cap, &keep(&down, &rec));
     for e in &mut out.events {
         match e {
             Event::Down { wan, moved, to } => {
@@ -299,7 +326,7 @@ pub fn plan(
             Event::Up { wan, moved } => {
                 let x = pos(&|w| &w.name == wan).unwrap_or(n);
                 *moved = (0..cl.len())
-                    .filter(|&k| pre[k] != x && cur[k] == x)
+                    .filter(|&k| home[k] == x && pre[k] != x && cur[k] == x)
                     .count();
             }
             Event::AllDown => {}
@@ -355,22 +382,35 @@ fn largest_gap(load: &[f64], ok: &[bool], cap: &[f64], total: f64) -> usize {
     best.map_or(0, |b| b.0)
 }
 
-/// Current WAN of each client: its home if not down, else the largest gap, largest client first.
-/// All WANs down: everyone stays on the home WAN.
-fn place(home: &[usize], dl: &[f64], down: &[bool], cap: &[f64]) -> Vec<usize> {
+/// Current WAN of each client: its home if not down, else `keep`, else the largest gap,
+/// largest client first. All WANs down: everyone stays on the home WAN.
+fn place(
+    home: &[usize],
+    dl: &[f64],
+    down: &[bool],
+    cap: &[f64],
+    keep: &[Option<usize>],
+) -> Vec<usize> {
     if down.iter().all(|d| *d) {
         return home.to_vec();
     }
     let ok: Vec<bool> = down.iter().map(|d| !d).collect();
     let mut cur = home.to_vec();
+    for (k, j) in keep.iter().enumerate() {
+        if let Some(j) = *j {
+            cur[k] = j;
+        }
+    }
     let mut load = vec![0.0; cap.len()];
-    for (k, &h) in home.iter().enumerate() {
-        if ok[h] {
-            load[h] += dl[k];
+    for (k, &w) in cur.iter().enumerate() {
+        if ok[w] {
+            load[w] += dl[k];
         }
     }
     let total: f64 = dl.iter().sum();
-    let mut out: Vec<usize> = (0..home.len()).filter(|&k| down[home[k]]).collect();
+    let mut out: Vec<usize> = (0..home.len())
+        .filter(|&k| down[home[k]] && keep[k].is_none())
+        .collect();
     out.sort_by(|a, b| dl[*b].total_cmp(&dl[*a]));
     for k in out {
         let i = largest_gap(&load, &ok, cap, total);
@@ -430,6 +470,19 @@ mod tests {
 
     fn list_of(p: &Planned, ip: &str) -> String {
         p.entries[&ip.parse::<Ipv4Addr>().unwrap()].0.clone()
+    }
+
+    /// The entries of `p` as owned entries: the core router after a written cycle.
+    fn owned_from(p: &Planned) -> Vec<Owned> {
+        (p.entries.iter().enumerate())
+            .map(|(i, (a, (l, c)))| Owned {
+                id: format!("*{i}"),
+                list: l.clone(),
+                address: *a,
+                circuit: c.clone(),
+                disabled: false,
+            })
+            .collect()
     }
 
     fn home(st: &WanState, key: &str) -> String {
@@ -576,14 +629,16 @@ mod tests {
         let p = plan(&settings(), &down, &c, &mut st, 0, true);
         assert_eq!(p.events.len(), 1);
         let t = 1000;
-        let p = plan(&settings(), &core(), &c, &mut st, t, true);
+        let mut up = core();
+        up.owned = owned_from(&p);
+        let p = plan(&settings(), &up, &c, &mut st, t, true);
         assert!(p.events.is_empty());
         assert_eq!(st.health["WAN1"].up_since, Some(t));
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
-        let p = plan(&settings(), &core(), &c, &mut st, t + 119, true);
+        let p = plan(&settings(), &up, &c, &mut st, t + 119, true);
         assert!(p.events.is_empty());
         assert_eq!(list_of(&p, "10.1.0.1"), "via-WAN2");
-        let p = plan(&settings(), &core(), &c, &mut st, t + 120, true);
+        let p = plan(&settings(), &up, &c, &mut st, t + 120, true);
         assert_eq!(
             p.events,
             vec![Event::Up {
@@ -762,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn up_after_all_down_counts_clients_moved_to_it() {
+    fn up_after_all_down_counts_only_clients_back_home() {
         let mut st = WanState::default();
         let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
         let mut down = core();
@@ -772,15 +827,57 @@ mod tests {
         down.running.insert("pppoe-out1".into(), true);
         plan(&settings(), &down, &c, &mut st, 10, true);
         let p = plan(&settings(), &down, &c, &mut st, 130, true);
+        // Only clients that go back to their home count: the WAN1 clients stayed on WAN1.
         assert_eq!(
             p.events,
             vec![Event::Up {
                 wan: "WAN1".into(),
-                moved: 2
+                moved: 0
             }]
         );
-        // WAN1 clients stayed on WAN1; the two WAN2 clients moved to WAN1.
+        // WAN2 is still down (not recovering): its two clients moved to WAN1.
         assert!(p.entries.values().all(|(l, _)| l == "via-WAN1"));
+    }
+
+    #[test]
+    fn uneven_recovery_keeps_current_list() {
+        let s = settings();
+        let mut st = WanState::default();
+        let c: Vec<_> = on(1, 2).into_iter().chain(on(2, 2)).collect();
+        let p = plan(&s, &core(), &c, &mut st, 0, true);
+        let with = |w1: bool, w2: bool, p: &Planned| {
+            let mut x = core();
+            x.running.insert("pppoe-out1".into(), w1);
+            x.running.insert("pppoe-out2".into(), w2);
+            x.owned = owned_from(p);
+            x
+        };
+        let p = plan(&s, &with(false, false, &p), &c, &mut st, 10, true);
+        assert!(p.events.contains(&Event::AllDown));
+        // WAN1 comes back first; WAN2 starts to recover 20 s later.
+        let p = plan(&s, &with(true, false, &p), &c, &mut st, 20, true);
+        let p = plan(&s, &with(true, true, &p), &c, &mut st, 40, true);
+        let before = p.entries.clone();
+        let p = plan(&s, &with(true, true, &p), &c, &mut st, 140, true);
+        assert_eq!(
+            p.events,
+            vec![Event::Up {
+                wan: "WAN1".into(),
+                moved: 0
+            }]
+        );
+        assert!(st.health["WAN2"].down);
+        assert_eq!(p.entries, before, "WAN2 clients stay on via-WAN2");
+        assert_eq!(list_of(&p, "10.2.0.1"), "via-WAN2");
+        let p = plan(&s, &with(true, true, &p), &c, &mut st, 160, true);
+        assert_eq!(
+            p.events,
+            vec![Event::Up {
+                wan: "WAN2".into(),
+                moved: 0
+            }]
+        );
+        assert_eq!(p.entries, before, "no extra move");
     }
 
     /// Cycle at 0 with all up, then WAN1 probes set to `probes`, interface running.
