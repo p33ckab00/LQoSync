@@ -235,7 +235,12 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
                 "profile_name" => prof.and_then(|_| p.profile_name(profile)),
                 _ => None,
             });
-            let mac = norm_mac(f(act, "caller-id")).unwrap_or_default();
+            // An empty active caller-id falls back to the secret caller-id, as in lqosync3.
+            let caller = match f(act, "caller-id") {
+                "" => sec.map_or("", |x| f(x, "caller-id")),
+                m => m,
+            };
+            let mac = norm_mac(caller).unwrap_or_default();
             let c = Client {
                 key: format!("ppp:{user}"),
                 kind: Kind::Ppp,
@@ -276,6 +281,9 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
                 continue;
             }
             let (server, host) = (f(l, "server"), f(l, "host-name"));
+            if servers.get(server).is_some_and(|x| flag_on(x, "disabled")) {
+                continue;
+            }
             let key = mac.replace(':', "");
             let (max, defaulted) = pick(&sp.dhcp_sources, &sp.dhcp_default, |n| match n {
                 "lease_comment" => cmt(f(l, "comment"), format!("DHCP lease {}", mac.as_str())),
@@ -322,7 +330,8 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
         for a in &snap.hotspot_active {
             let user = f(a, "user");
             let mac = norm_mac(f(a, "mac-address")).unwrap_or_default();
-            let who = if user.is_empty() { mac.as_str() } else { user };
+            let mac_key = mac.replace(':', "");
+            let who = if user.is_empty() { mac_key.as_str() } else { user };
             if who.is_empty() {
                 continue;
             }
@@ -511,6 +520,58 @@ mod tests {
         assert_eq!(c[0].max, rate(8.0, 2.0));
         assert_eq!(c[0].node, "HS-FSEHub-Distro");
         assert_eq!(c[0].node_id, node_id("hotspot", "FSEHub-Distro", ""));
+    }
+
+    #[test]
+    fn ppp_mac_falls_back_to_the_secret_caller_id() {
+        let snap = Snapshot {
+            ppp_secret: vec![row(&[("name", "m"), ("caller-id", "aa:bb:cc:00:00:01")])],
+            ppp_active: vec![row(&[("name", "m"), ("caller-id", "")])],
+            ..Snapshot::default()
+        };
+        assert_eq!(run(&settings(), &snap).clients[0].mac, "AA:BB:CC:00:00:01");
+    }
+
+    #[test]
+    fn leases_of_a_disabled_server_are_skipped() {
+        let lease = |server: &str, mac: &str| {
+            row(&[
+                ("server", server),
+                ("status", "bound"),
+                ("mac-address", mac),
+                ("address", "192.168.1.5"),
+            ])
+        };
+        let snap = Snapshot {
+            dhcp_server: vec![
+                row(&[("name", "OFF"), ("disabled", "true")]),
+                row(&[("name", "LAN"), ("disabled", "false")]),
+            ],
+            dhcp_lease: vec![
+                lease("OFF", "aa:bb:cc:00:00:01"),
+                lease("LAN", "aa:bb:cc:00:00:02"),
+            ],
+            ..Snapshot::default()
+        };
+        let c = run(&settings(), &snap).clients;
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "dhcp:AABBCC000002");
+    }
+
+    #[test]
+    fn hotspot_without_user_uses_the_mac_key() {
+        let snap = Snapshot {
+            hotspot_active: vec![row(&[
+                ("address", "10.5.0.3"),
+                ("mac-address", "aa:bb:cc:dd:ee:ff"),
+            ])],
+            ..Snapshot::default()
+        };
+        let c = run(&settings(), &snap).clients;
+        assert_eq!(c[0].key, "hs:AABBCCDDEEFF");
+        assert_eq!(c[0].circuit_name, "HS-AABBCCDDEEFF");
+        assert_eq!(c[0].device_name, "AABBCCDDEEFF");
+        assert_eq!(c[0].mac, "AA:BB:CC:DD:EE:FF");
     }
 
     #[test]

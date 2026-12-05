@@ -86,7 +86,7 @@ pub async fn read_snapshot<S: RouterSession>(
         (
             src.pppoe,
             "/ppp/secret",
-            "name,profile,comment,disabled,inactive",
+            "name,profile,comment,caller-id,disabled,inactive",
             &mut snap.ppp_secret,
         ),
         (
