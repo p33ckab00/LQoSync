@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+csv = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 libc = "0.2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

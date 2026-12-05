@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use regex::Regex;
 
 /// A download and upload rate in Mbps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rate {
     pub down: f64,
     pub up: f64,
