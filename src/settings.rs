@@ -250,6 +250,11 @@ pub fn validate(s: &Settings) -> Result<()> {
             bail!("settings: the last entry of speed.{name} must be \"default\"");
         }
     }
+    if let Some(bad) = s.telegram.notify.iter().find(|n| {
+        !["start", "changes", "errors", "apply_failed", "wan"].contains(&n.as_str())
+    }) {
+        bail!("settings: telegram.notify has the unknown event \"{bad}\"");
+    }
     // Builds the parser: this checks rate_limit_order and the regex.
     crate::speed::SpeedParser::new(&s.speed)?;
     Ok(())
@@ -310,6 +315,13 @@ mod tests {
     fn example_parses() {
         let s: Settings = toml::from_str(EX).unwrap();
         validate(&s).unwrap();
+    }
+
+    #[test]
+    fn unknown_notify_event_is_an_error() {
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.telegram.notify.push("bogus".into());
+        assert!(validate(&s).unwrap_err().to_string().contains("bogus"));
     }
 
     #[test]

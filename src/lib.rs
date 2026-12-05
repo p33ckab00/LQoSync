@@ -7,3 +7,4 @@ pub mod proof;
 pub mod routeros;
 pub mod settings;
 pub mod speed;
+pub mod telegram;
