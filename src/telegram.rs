@@ -174,7 +174,7 @@ async fn send_part(t: &Telegram, text: &str) -> Result<(), String> {
     let name = ServerName::try_from(HOST).map_err(|_| "bad Telegram host".to_string())?;
     let tls = tokio_rustls::TlsConnector::from(
         crate::mikrotik::tls_client_config(None)
-            .map_err(|e| format!("Telegram TLS setup failed: {e:?}"))?,
+            .map_err(|e| format!("Telegram TLS setup failed: {e}"))?,
     )
     .connect(name, tcp)
     .await
@@ -312,6 +312,7 @@ mod tests {
             req.starts_with("POST /botT/sendMessage HTTP/1.1\r\n"),
             "{req}"
         );
+        assert!(req.contains("Connection: close\r\n"), "{req}");
         assert!(
             req.contains("Host: api.telegram.org\r\n") && req.contains("Content-Length: 7\r\n")
         );
