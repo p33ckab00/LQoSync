@@ -17,7 +17,7 @@
 - Entry comment: exactly `lqosync: <Circuit ID>`. Entry address: one IPv4 address, no prefix.
 - Only online clients (the clients read in this cycle) have entries. IPv6 gets no entry.
 - Failover starts in the same cycle that sees the WAN down. Failback needs `up_after_seconds` (default 120) of continuous up.
-- A WAN with unknown health (core router not read, an interface or netwatch entry missing) is never treated as down.
+- A WAN with unknown health (core router not read, an interface or netwatch entry missing, or no probe up or down) never changes its stored health: a WAN that is up stays up, a WAN that is down stays down until a real Up after `up_after_seconds`.
 - The removal hold counts only removed entries. A list change of an entry (`set list=`) is not a removal and is never held.
 - `check` and `writer.enabled = false` write no entry. `check` also saves no state.
 - Two WANs today: `WAN1` (`pppoe-out1`, `via-WAN1`, ranges `WAN1-CUSTOMERS`, netwatch `lqosync wan1 a`/`b`, 320M/320M) and `WAN2` (`pppoe-out2`, `via-WAN2`, `WAN2-CUSTOMERS`, `lqosync wan2 a`/`b`, 320M/320M).
