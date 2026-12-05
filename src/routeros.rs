@@ -86,7 +86,7 @@ pub async fn read_snapshot<S: RouterSession>(
         (
             src.pppoe,
             "/ppp/secret",
-            "name,profile,comment,disabled",
+            "name,profile,comment,disabled,inactive",
             &mut snap.ppp_secret,
         ),
         (
@@ -122,7 +122,7 @@ pub async fn read_snapshot<S: RouterSession>(
         (
             src.hotspot,
             "/ip/hotspot/user",
-            "name,profile,comment,disabled",
+            "name,profile,comment,disabled,inactive",
             &mut snap.hotspot_user,
         ),
         (

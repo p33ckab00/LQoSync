@@ -88,6 +88,10 @@ fn norm_mac(s: &str) -> Option<String> {
     ok.then_some(s)
 }
 
+pub fn is_ipv4_net(s: &str) -> bool {
+    parse_net(s).is_some()
+}
+
 /// IPv4 network and mask from "a.b.c.d" or "a.b.c.d/n". Other text gives None.
 fn parse_net(s: &str) -> Option<(u32, u32)> {
     let (ip, bits) = s.trim().split_once('/').unwrap_or((s.trim(), "32"));
@@ -172,6 +176,7 @@ fn by_name(rows: &[RosRow]) -> BTreeMap<&str, &RosRow> {
 }
 
 pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Collected {
+    let router = r.name.as_str();
     let src = r.sources();
     let sp = &s.speed;
     let mut out = Collected {
@@ -180,6 +185,17 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
         warnings: Vec::new(),
     };
     let mut seen = HashSet::new();
+    let warns = std::cell::RefCell::new(Vec::<String>::new());
+    // A comment with a zero speed gives a warning; then the next source applies.
+    let cmt = |text: &str, at: String| {
+        let r = p.comment(text);
+        if r.is_none() && p.zero_rate(text) {
+            warns.borrow_mut().push(format!(
+                "router {router}: {at}: comment \"{text}\" has a zero speed; the next speed source is used"
+            ));
+        }
+        r
+    };
     let mut push = |out: &mut Collected, c: Client, facts: Facts| {
         if !seen.insert(c.key.clone()) {
             return;
@@ -189,7 +205,6 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             None => out.clients.push(c),
         }
     };
-    let router = r.name.as_str();
 
     if src.pppoe {
         let secrets = by_name(&snap.ppp_secret);
@@ -200,7 +215,7 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
                 continue;
             }
             let sec = secrets.get(user).copied();
-            if sec.is_some_and(|x| flag_on(x, "disabled")) {
+            if sec.is_some_and(|x| flag_on(x, "disabled") || flag_on(x, "inactive")) {
                 continue;
             }
             let profile = sec.map_or("default", |x| match f(x, "profile") {
@@ -209,11 +224,15 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             });
             let prof = profiles.get(profile).copied();
             let (max, defaulted) = pick(&sp.pppoe_sources, &sp.pppoe_default, |n| match n {
-                "secret_comment" => sec.and_then(|x| p.comment(f(x, "comment"))),
-                "active_comment" => p.comment(f(act, "comment")),
-                "profile_comment" => prof.and_then(|x| p.comment(f(x, "comment"))),
+                "secret_comment" => {
+                    sec.and_then(|x| cmt(f(x, "comment"), format!("PPP user {user} secret")))
+                }
+                "active_comment" => cmt(f(act, "comment"), format!("PPP user {user} active")),
+                "profile_comment" => {
+                    prof.and_then(|x| cmt(f(x, "comment"), format!("PPP profile {profile}")))
+                }
                 "profile_rate_limit" => prof.and_then(|x| p.rate_limit(f(x, "rate-limit"))),
-                "profile_name" => p.profile_name(profile),
+                "profile_name" => prof.and_then(|_| p.profile_name(profile)),
                 _ => None,
             });
             let mac = norm_mac(f(act, "caller-id")).unwrap_or_default();
@@ -225,7 +244,7 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
                 device_name: user.into(),
                 mac: mac.clone(),
                 ipv4: f(act, "address").into(),
-                comment: "PPPoE".into(),
+                comment: "PPP".into(),
                 node: format!("{profile}-{router}"),
                 node_id: node_id("ppp_plan", router, profile),
                 max,
@@ -259,8 +278,10 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             let (server, host) = (f(l, "server"), f(l, "host-name"));
             let key = mac.replace(':', "");
             let (max, defaulted) = pick(&sp.dhcp_sources, &sp.dhcp_default, |n| match n {
-                "lease_comment" => p.comment(f(l, "comment")),
-                "server_comment" => servers.get(server).and_then(|x| p.comment(f(x, "comment"))),
+                "lease_comment" => cmt(f(l, "comment"), format!("DHCP lease {}", mac.as_str())),
+                "server_comment" => servers
+                    .get(server)
+                    .and_then(|x| cmt(f(x, "comment"), format!("DHCP server {server}"))),
                 _ => None,
             });
             let dev = if host.is_empty() { key.as_str() } else { host };
@@ -308,9 +329,12 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             let u = users.get(user).copied();
             let profile = u.map_or("", |x| f(x, "profile"));
             let (max, defaulted) = pick(&sp.hotspot_sources, &sp.hotspot_default, |n| match n {
-                "user_comment" => u.and_then(|x| p.comment(f(x, "comment"))),
+                "user_comment" => {
+                    u.and_then(|x| cmt(f(x, "comment"), format!("Hotspot user {user}")))
+                }
                 "user_profile_rate_limit" => profiles
                     .get(profile)
+                    .filter(|_| !profile.is_empty())
                     .and_then(|x| p.rate_limit(f(x, "rate-limit"))),
                 _ => None,
             });
@@ -332,7 +356,7 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             let facts = Facts {
                 server: None,
                 ppp_profile: None,
-                hotspot_profile: Some(profile),
+                hotspot_profile: (!profile.is_empty()).then_some(profile),
                 names: [&circuit, who],
                 ip: f(a, "address"),
                 mac: &mac,
@@ -340,6 +364,10 @@ pub fn collect(s: &Settings, r: &Router, snap: &Snapshot, p: &SpeedParser) -> Co
             push(&mut out, c, facts);
         }
     }
+    let mut w = warns.into_inner();
+    w.sort();
+    w.dedup();
+    out.warnings = w;
     out
 }
 
@@ -519,5 +547,120 @@ mod tests {
             ..Snapshot::default()
         };
         assert!(run(&settings(), &snap).clients.is_empty());
+    }
+
+    fn one_ppp(sec: &[(&str, &str)], prof: Vec<RosRow>) -> Snapshot {
+        Snapshot {
+            ppp_secret: vec![row(sec)],
+            ppp_active: vec![row(&[("name", "u")])],
+            ppp_profile: prof,
+            ..Snapshot::default()
+        }
+    }
+    fn dhcp_one(host: &str) -> Snapshot {
+        Snapshot {
+            dhcp_lease: vec![row(&[
+                ("server", "LAN"),
+                ("status", "bound"),
+                ("mac-address", "aa:bb:cc:00:00:01"),
+                ("address", "1.1.1.1"),
+                ("host-name", host),
+            ])],
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn comments_follow_lqosync3() {
+        let s = settings();
+        assert_eq!(
+            run(&s, &one_ppp(&[("name", "u")], vec![])).clients[0].comment,
+            "PPP"
+        );
+        assert_eq!(run(&s, &dhcp_one("pc1")).clients[0].comment, "pc1");
+        assert_eq!(run(&s, &dhcp_one("")).clients[0].comment, "DHCP");
+        let hs = Snapshot {
+            hotspot_active: vec![row(&[("user", "a")])],
+            ..Snapshot::default()
+        };
+        assert_eq!(run(&s, &hs).clients[0].comment, "HS");
+    }
+
+    #[test]
+    fn profile_name_needs_a_profile_row() {
+        let s = settings();
+        let sec = [("name", "u"), ("profile", "Tier-15M")];
+        let c = run(&s, &one_ppp(&sec, vec![])).clients;
+        assert!(c[0].defaulted);
+        let c = run(&s, &one_ppp(&sec, vec![row(&[("name", "Tier-15M")])])).clients;
+        assert_eq!(c[0].max, rate(15.0, 15.0));
+    }
+
+    #[test]
+    fn inactive_secret_is_skipped() {
+        let snap = one_ppp(&[("name", "u"), ("inactive", "true")], vec![]);
+        assert!(run(&settings(), &snap).clients.is_empty());
+    }
+
+    #[test]
+    fn zero_speed_comment_gives_a_warning() {
+        let snap = one_ppp(&[("name", "u"), ("comment", "10M/0M")], vec![]);
+        let out = run(&settings(), &snap);
+        assert_eq!(out.clients.len(), 1);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("zero speed"), "{:?}", out.warnings);
+    }
+
+    fn ex(f: impl Fn(&mut Exclude)) -> Settings {
+        let mut s = settings();
+        f(&mut s.exclude);
+        s
+    }
+
+    #[test]
+    fn name_hotspot_profile_and_order() {
+        let hs = Snapshot {
+            hotspot_active: vec![row(&[("user", "ana")]), row(&[("user", "bob")])],
+            hotspot_user: vec![
+                row(&[("name", "ana"), ("profile", "Gold")]),
+                row(&[("name", "bob")]),
+            ],
+            // A blank-name row must not match a user without a profile.
+            hotspot_profile: vec![row(&[("name", ""), ("rate-limit", "2M/8M")])],
+            ..Snapshot::default()
+        };
+        let s = ex(|x| x.hotspot_profiles = vec!["gold".into()]);
+        let out = run(&s, &hs);
+        assert_eq!(out.excluded["hotspot_profile"], 1);
+        assert!(out.clients[0].defaulted && out.clients.len() == 1);
+        let s = ex(|x| x.names = vec!["HS-b*".into()]);
+        assert_eq!(run(&s, &hs).excluded["name"], 1);
+        // Two rules match: only the first in order counts.
+        let s = ex(|x| {
+            x.hotspot_profiles = vec!["Gold".into()];
+            x.names = vec!["ana".into()];
+        });
+        let out = run(&s, &hs);
+        assert_eq!(out.excluded.get("name"), None);
+        assert_eq!(out.excluded["hotspot_profile"], 1);
+    }
+
+    #[test]
+    fn glob_and_nets() {
+        assert!(
+            glob("a*c*e", "ABcXXE") && !glob("a*c*e", "abde") && glob("*", "") && glob("Ab", "aB")
+        );
+        let ip = |n: &str, a: &str| {
+            parse_net(n).is_some_and(|(net, m)| {
+                u32::from(a.parse::<std::net::Ipv4Addr>().unwrap()) & m == net
+            })
+        };
+        assert!(
+            ip("0.0.0.0/0", "9.9.9.9")
+                && ip("1.2.3.4/32", "1.2.3.4")
+                && !ip("1.2.3.4/32", "1.2.3.5")
+                && ip("1.2.3.4", "1.2.3.4")
+        );
+        assert!(parse_net("::1").is_none() && parse_net("1.2.3.4/33").is_none());
     }
 }

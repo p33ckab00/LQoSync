@@ -232,6 +232,11 @@ pub fn validate(s: &Settings) -> Result<()> {
             bail!("settings: {name} \"{v}\" is not a rate like 10M/10M");
         }
     }
+    for ip in &s.exclude.ips {
+        if !crate::collect::is_ipv4_net(ip) {
+            bail!("settings: exclude.ips \"{ip}\" is not an IPv4 address or network");
+        }
+    }
     let c = &s.speed;
     for (name, list, allowed) in [
         ("pppoe_sources", &c.pppoe_sources, &["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"][..]),
@@ -375,6 +380,18 @@ mod tests {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.pppoe_sources.pop();
         assert!(validate(&s).unwrap_err().to_string().contains("must be"));
+    }
+
+    #[test]
+    fn bad_exclude_ip_is_an_error() {
+        for bad in ["fe80::1", "10.0.0.0/33", "x"] {
+            let mut s: Settings = toml::from_str(EX).unwrap();
+            s.exclude.ips = vec![bad.into()];
+            assert!(validate(&s).is_err(), "{bad}");
+        }
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.exclude.ips = vec!["10.0.0.1".into(), "10.0.5.0/24".into()];
+        validate(&s).unwrap();
     }
 
     #[test]
