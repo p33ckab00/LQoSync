@@ -25,12 +25,80 @@ pub struct Settings {
     pub telegram: Telegram,
     #[serde(default)]
     pub router: Vec<Router>,
-    // Phase 2 sections: parsed, not used.
     #[serde(default)]
-    pub wan: Vec<toml::Table>,
-    pub balance: Option<toml::Table>,
-    pub failover: Option<toml::Table>,
-    pub writer: Option<toml::Table>,
+    pub wan: Vec<Wan>,
+    #[serde(default)]
+    pub balance: Balance,
+    #[serde(default)]
+    pub failover: Failover,
+    #[serde(default)]
+    pub writer: Writer,
+}
+
+impl Settings {
+    /// The router with the role `core`.
+    pub fn core(&self) -> Option<&Router> {
+        self.router.iter().find(|r| r.role == Role::Core)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wan {
+    pub name: String,
+    /// The address list that lqosync writes.
+    pub list: String,
+    /// Owner range list: first home WAN.
+    pub ranges: String,
+    pub interface: String,
+    /// Netwatch comments of the probes.
+    pub netwatch: Vec<String>,
+    pub capacity: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Balance {
+    pub tolerance_pct: f64,
+    pub max_moves_per_cycle: usize,
+}
+impl Default for Balance {
+    fn default() -> Self {
+        Self {
+            tolerance_pct: 10.0,
+            max_moves_per_cycle: 5,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Failover {
+    pub up_after_seconds: u64,
+}
+impl Default for Failover {
+    fn default() -> Self {
+        Self {
+            up_after_seconds: 120,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Writer {
+    pub enabled: bool,
+    pub max_removed: usize,
+    pub max_removed_percent: f64,
+}
+impl Default for Writer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_removed: 50,
+            max_removed_percent: 20.0,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +319,7 @@ pub fn validate(s: &Settings) -> Result<()> {
     if s.router.iter().filter(|r| r.role == Role::Core).count() > 1 {
         bail!("settings: only one router can have the role core");
     }
+    validate_wan(s)?;
     for (name, v, can_be_empty) in [
         ("speed.pppoe_default", &s.speed.pppoe_default, false),
         ("speed.dhcp_default", &s.speed.dhcp_default, false),
@@ -291,6 +360,50 @@ pub fn validate(s: &Settings) -> Result<()> {
     }
     // Builds the parser: this checks rate_limit_order and the regex.
     crate::speed::SpeedParser::new(&s.speed)?;
+    Ok(())
+}
+
+/// WAN checks. They run only when `[[wan]]` is present.
+fn validate_wan(s: &Settings) -> Result<()> {
+    if s.wan.is_empty() {
+        return Ok(());
+    }
+    if s.core().is_none() {
+        bail!("settings: [[wan]] needs a router with the role core");
+    }
+    if s.wan.len() < 2 {
+        bail!("settings: at least two [[wan]] are needed");
+    }
+    let (mut names, mut lists) = (HashSet::new(), HashSet::new());
+    for w in &s.wan {
+        let n = &w.name;
+        if n.is_empty() || !names.insert(n.as_str()) {
+            bail!("settings: wan name \"{n}\" is empty or used twice");
+        }
+        if !w.list.starts_with("via-") || !lists.insert(w.list.as_str()) {
+            bail!(
+                "settings: wan \"{n}\" list \"{}\" must start with via- and be unique",
+                w.list
+            );
+        }
+        if w.ranges.is_empty() || w.interface.is_empty() || w.netwatch.is_empty() {
+            bail!("settings: wan \"{n}\" needs ranges, interface and netwatch");
+        }
+        if crate::speed::parse_rate(&w.capacity).is_none() {
+            bail!(
+                "settings: wan \"{n}\" capacity \"{}\" is not a rate above zero like 320M/320M",
+                w.capacity
+            );
+        }
+    }
+    for (name, v) in [
+        ("balance.tolerance_pct", s.balance.tolerance_pct),
+        ("writer.max_removed_percent", s.writer.max_removed_percent),
+    ] {
+        if !(0.0..=100.0).contains(&v) {
+            bail!("settings: {name} must be from 0 to 100");
+        }
+    }
     Ok(())
 }
 
@@ -505,6 +618,60 @@ mod tests {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.exclude.ips = vec!["10.0.0.1".into(), "10.0.5.0/24".into()];
         validate(&s).unwrap();
+    }
+
+    fn with_wan(f: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        f(&mut s);
+        validate(&s)
+    }
+
+    #[test]
+    fn example_wans_parse() {
+        let s: Settings = toml::from_str(EX).unwrap();
+        validate(&s).unwrap();
+        assert_eq!(s.wan.len(), 2);
+        assert_eq!(s.wan[1].netwatch, ["lqosync wan2 a", "lqosync wan2 b"]);
+        assert_eq!(s.core().unwrap().name, "FSE-CORE");
+        assert_eq!(s.failover.up_after_seconds, 120);
+        assert!(!s.writer.enabled);
+    }
+
+    #[test]
+    fn wan_needs_core_router() {
+        let e = with_wan(|s| s.router.retain(|r| r.role != Role::Core)).unwrap_err();
+        assert!(e.to_string().contains("core"), "{e}");
+    }
+
+    #[test]
+    fn wan_list_must_start_with_via() {
+        let e = with_wan(|s| s.wan[0].list = "WAN1".into()).unwrap_err();
+        assert!(e.to_string().contains("via-"), "{e}");
+    }
+
+    #[test]
+    fn wan_names_and_lists_unique() {
+        assert!(with_wan(|s| s.wan[1].name = "WAN1".into()).is_err());
+        assert!(with_wan(|s| s.wan[1].list = "via-WAN1".into()).is_err());
+        assert!(with_wan(|s| s.wan.truncate(1)).is_err());
+    }
+
+    #[test]
+    fn wan_fields_are_checked() {
+        assert!(with_wan(|s| s.wan[0].capacity = "fast".into()).is_err());
+        assert!(with_wan(|s| s.wan[0].capacity = "0M/0M".into()).is_err());
+        assert!(with_wan(|s| s.wan[0].ranges.clear()).is_err());
+        assert!(with_wan(|s| s.wan[0].interface.clear()).is_err());
+        assert!(with_wan(|s| s.wan[0].netwatch.clear()).is_err());
+        assert!(with_wan(|s| s.balance.tolerance_pct = 101.0).is_err());
+        assert!(with_wan(|s| s.writer.max_removed_percent = -1.0).is_err());
+    }
+
+    #[test]
+    fn old_wan_keys_are_an_error() {
+        let old = "[[wan]]\nname='W'\nlist='via-W'\ncheck_target='1.1.1.1'\n";
+        assert!(toml::from_str::<Settings>(old).is_err());
+        assert!(toml::from_str::<Settings>("[failover]\ndown_after = 3\n").is_err());
     }
 
     #[test]

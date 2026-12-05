@@ -71,18 +71,26 @@ longitude = 122.02419129509887
 # Phase 2
 [[wan]]
 name      = "WAN1"
-list      = "via-WAN1"
-capacity  = "500M/500M"
-interface = "ether1-WAN1"       # the ping goes out of this interface
-check_target = "1.1.1.1"
+list      = "via-WAN1"                          # lqosync writes this list
+ranges    = "WAN1-CUSTOMERS"                    # owner range list: first home WAN
+interface = "pppoe-out1"                        # down when this interface is not running
+netwatch  = ["lqosync wan1 a", "lqosync wan1 b"] # netwatch comments of the probes
+capacity  = "320M/320M"
+
+[[wan]]
+name      = "WAN2"
+list      = "via-WAN2"
+ranges    = "WAN2-CUSTOMERS"
+interface = "pppoe-out2"
+netwatch  = ["lqosync wan2 a", "lqosync wan2 b"]
+capacity  = "320M/320M"
 
 [balance]
 tolerance_pct = 10
 max_moves_per_cycle = 5
 
 [failover]
-down_after = 3                  # failed checks in a row
-up_after   = 10                 # good checks in a row
+up_after_seconds = 120          # a WAN must stay up this long before failback
 
 [writer]
 enabled = false                 # Phase 2 switch
