@@ -101,7 +101,7 @@ sudo lqosync devices
 
 The node names, the node IDs and the rates must agree with your plan.
 
-NOTE: `lqosync` does not write the `latitude` and `longitude` keys in `network.json`. Thus the first write after `lqosync3` shows `changed: yes` with zero changed circuits. This is correct.
+NOTE: Each node gets the `latitude` and `longitude` of its router. If a `[[router]]` block has no coordinates, its nodes have no coordinates. Then the first write after `lqosync3` shows `changed: yes` with zero changed circuits.
 
 ## 4. Change from lqosync3 to lqosync (cutover)
 
@@ -249,7 +249,11 @@ port     = 8728
 tls      = false
 username = "libreqos"
 password = "..."
+latitude  = 12.2362
+longitude = 122.0242
 ```
+
+`latitude` and `longitude` are optional. They set the position of the nodes of this router on the LibreQoS site map. Write both values or no value. The latitude must be from -90 to 90. The longitude must be from -180 to 180.
 
 | Role | PPPoE | DHCP | Hotspot |
 |---|---|---|---|

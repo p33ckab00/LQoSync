@@ -53,6 +53,8 @@ tls      = false
 username = "libreqos"
 password = "CHANGE-ME"
 hotspot  = false                # Hotspot is off on this router; the role default is on
+latitude  = 12.236199459585354   # optional: site map position of the nodes of this router
+longitude = 122.02419129509887
 
 [[router]]
 name     = "FSE-CORE"
@@ -63,6 +65,8 @@ tls      = true
 tls_ca_file = "/opt/lqosync/FSE-CORE-ca.pem"
 username = "lqosync-writer"
 password = "CHANGE-ME"
+latitude  = 12.236199459585354
+longitude = 122.02419129509887
 
 # Phase 2
 [[wan]]

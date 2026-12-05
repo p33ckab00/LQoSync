@@ -148,7 +148,7 @@ fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Res
 
     // Rows and node sums from every entry that has a row.
     let mut rows = Vec::new();
-    let mut nodes: BTreeMap<String, (String, Kind, Rate)> = BTreeMap::new();
+    let mut nodes: BTreeMap<String, (String, Kind, Rate, &str)> = BTreeMap::new();
     // One owner per address: the newest last_seen (a live client has `now`),
     // then the first router in settings, then key order.
     let router_rank = |k: &str| {
@@ -186,6 +186,7 @@ fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Res
             e.node_id.clone(),
             e.kind,
             Rate { down: 0.0, up: 0.0 },
+            k.split('|').nth(1).unwrap_or(""),
         ));
         if n.0 != e.node_id {
             bail!("node name collision: {}", e.node);
@@ -197,7 +198,7 @@ fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Res
     rows.sort_by(|a, b| (&a.parent_node, &a.circuit_name).cmp(&(&b.parent_node, &b.circuit_name)));
 
     let mut network = serde_json::Map::new();
-    for (name, (id, kind, sum)) in nodes {
+    for (name, (id, kind, sum, router)) in nodes {
         let (factor, cap) = match kind {
             Kind::Ppp => (s.capacity.pppoe_factor, &s.capacity.pppoe_cap),
             Kind::Dhcp => (s.capacity.dhcp_factor, &s.capacity.dhcp_cap),
@@ -208,16 +209,20 @@ fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Res
             let v = v * factor;
             round3(c.map_or(v, |c| v.min(c))).max(NODE_FLOOR)
         };
-        network.insert(
-            name,
-            json!({
-                "children": {},
-                "downloadBandwidthMbps": rate(sum.down, cap.map(|c| c.down)),
-                "id": id,
-                "type": "site",
-                "uploadBandwidthMbps": rate(sum.up, cap.map(|c| c.up)),
-            }),
-        );
+        let mut node = json!({
+            "children": {},
+            "downloadBandwidthMbps": rate(sum.down, cap.map(|c| c.down)),
+            "id": id,
+            "type": "site",
+            "uploadBandwidthMbps": rate(sum.up, cap.map(|c| c.up)),
+        });
+        if let Some(r) = s.router.iter().find(|r| r.name == router)
+            && let (Some(lat), Some(lon)) = (r.latitude, r.longitude)
+        {
+            node["latitude"] = json!(lat);
+            node["longitude"] = json!(lon);
+        }
+        network.insert(name, node);
     }
     Ok(Output {
         network: Value::Object(network),
@@ -306,6 +311,26 @@ mod tests {
             },
             defaulted: false,
         }
+    }
+
+    #[test]
+    fn nodes_get_the_coordinates_of_their_router() {
+        let mut s = settings();
+        s.router[0].latitude = Some(12.236199459585354);
+        s.router[0].longitude = Some(122.02419129509887);
+        s.router[1].latitude = None;
+        s.router[1].longitude = None;
+        let r0 = s.router[0].name.clone();
+        let r1 = s.router[1].name.clone();
+        let cs = vec![
+            client(&r0, "a", Kind::Dhcp, "N0", "10.0.0.1", 5.0),
+            client(&r1, "b", Kind::Dhcp, "N1", "10.0.0.2", 5.0),
+        ];
+        let o = build(&s, &cs, &mut Memory::default(), 100).unwrap();
+        assert_eq!(o.network["N0"]["latitude"], 12.236199459585354);
+        assert_eq!(o.network["N0"]["longitude"], 122.02419129509887);
+        assert!(o.network["N1"].get("latitude").is_none());
+        assert!(o.network["N1"].get("longitude").is_none());
     }
 
     #[test]

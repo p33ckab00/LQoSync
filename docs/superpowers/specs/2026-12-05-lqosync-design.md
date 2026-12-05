@@ -134,6 +134,8 @@ tls      = false
 username = "libreqos"
 password = "..."
 hotspot  = false                # Hotspot is off on this router today; the role default is on
+latitude  = 12.236199459585354   # optional: site map position of the nodes of this router
+longitude = 122.02419129509887
 
 [[router]]
 name     = "FSE-CORE"
@@ -214,7 +216,8 @@ The node hierarchy is fixed in code. There is one level. Each group node is a to
 - Node rate: (sum of the Max rates of its clients) × factor of its source, then the cap. Not below 0.2.
 - `type = "site"`.
 - Two groups with the same name (for example a PPP profile `DHCP-LAN`): the cycle stops, writes nothing, and reports the collision.
-- `lqosync` owns all of `network.json`. Keys that `lqosync3` added (`latitude`, `longitude`) go away.
+- `lqosync` owns all of `network.json`.
+- Each node gets `latitude` and `longitude` from the optional keys of its `[[router]]` block (owner decision, 2026-12-05). The LibreQoS site map uses them. A router without coordinates gives nodes without coordinates. `validate` requires both keys or none, latitude from -90 to 90, longitude from -180 to 180.
 
 ### 8.5 `ShapedDevices.csv`
 

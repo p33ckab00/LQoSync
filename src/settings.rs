@@ -193,6 +193,9 @@ pub struct Router {
     pub pppoe: Option<bool>,
     pub dhcp: Option<bool>,
     pub hotspot: Option<bool>,
+    /// Site map position of the nodes of this router (LibreQoS map).
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
 }
 
 fn default_port() -> u16 {
@@ -234,6 +237,15 @@ pub fn validate(s: &Settings) -> Result<()> {
         }
         if !names.insert(r.name.as_str()) {
             bail!("settings: router name \"{}\" is used twice", r.name);
+        }
+        match (r.latitude, r.longitude) {
+            (None, None) => {}
+            (Some(lat), Some(lon))
+                if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => {}
+            _ => bail!(
+                "settings: router \"{}\" needs latitude (-90 to 90) and longitude (-180 to 180) together",
+                r.name
+            ),
         }
     }
     if s.router.iter().filter(|r| r.role == Role::Core).count() > 1 {
@@ -358,6 +370,8 @@ mod tests {
             pppoe: None,
             dhcp: None,
             hotspot,
+            latitude: None,
+            longitude: None,
         }
     }
 
@@ -458,6 +472,27 @@ mod tests {
         let mut s: Settings = toml::from_str(EX).unwrap();
         s.speed.pppoe_sources.pop();
         assert!(validate(&s).unwrap_err().to_string().contains("must be"));
+    }
+
+    #[test]
+    fn bad_coordinates_are_an_error() {
+        for (lat, lon) in [
+            (Some(91.0), Some(0.0)),
+            (Some(0.0), Some(181.0)),
+            (Some(1.0), None),
+        ] {
+            let mut s: Settings = toml::from_str(EX).unwrap();
+            s.router[0].latitude = lat;
+            s.router[0].longitude = lon;
+            assert!(
+                validate(&s).unwrap_err().to_string().contains("latitude"),
+                "{lat:?} {lon:?}"
+            );
+        }
+        let mut s: Settings = toml::from_str(EX).unwrap();
+        s.router[0].latitude = None;
+        s.router[0].longitude = None;
+        validate(&s).unwrap();
     }
 
     #[test]

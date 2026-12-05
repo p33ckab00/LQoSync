@@ -57,6 +57,7 @@ Cause: a value in `settings.toml` is not correct. The message names the key.
 | `settings: a router has an empty name` | Give each router a `name`. |
 | `settings: router name ...` | Make each router name unique. |
 | `settings: only one router can have the role core` | Set `role = "core"` on one router only. |
+| `settings: router "<name>" needs latitude (-90 to 90) and longitude (-180 to 180) together` | Write both `latitude` and `longitude`, or remove both. Check the ranges. |
 | `settings: speed.<name> has the unknown source ...` | Use only the source names in [GUIDE.md](GUIDE.md), section 6. |
 | `settings: the last entry of speed.<name> must be ...` | Put `"default"` at the end of the list. |
 | `settings: telegram.notify has the unknown event ...` | Use only `start`, `changes`, `errors`, `apply_failed`, `wan`. |

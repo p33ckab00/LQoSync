@@ -266,6 +266,8 @@ mod tests {
             pppoe: Some(false),
             dhcp: Some(true),
             hotspot: Some(false),
+            latitude: None,
+            longitude: None,
         }
     }
 
