@@ -7,7 +7,7 @@ use crate::memory::Memory;
 use crate::routeros::{CONNECT_TIMEOUT, Connector, PRINT_TIMEOUT, ReadError};
 use crate::settings::{Router, Settings};
 use crate::wan::{WanClient, WanLine, WanState, plan};
-use crate::wanlist::{apply, describe, held, list_plan};
+use crate::wanlist::{ListPlan, apply, describe, held, list_plan};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,7 +17,8 @@ use std::path::Path;
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct WanReport {
     pub lines: Vec<WanLine>,
-    /// `off`, `written N`, `held: N removals`, `planned (check)`, `error: <text>` or `not configured`.
+    /// `off`, `written N`, `held: N removals (other changes written)`, `planned (check)`,
+    /// `error: <text>` or `not configured`.
     pub writer: String,
     pub changes: Vec<String>,
     pub events: Vec<String>,
@@ -66,9 +67,16 @@ pub async fn wan_step<C: Connector>(
     }
     r.writer = if !s.writer.enabled {
         "off".into()
-    } else if held(&lp, snap.owned.len(), &s.writer) {
-        format!("held: {} removals", lp.remove.len())
     } else {
+        // Spec 10.1: the hold stops only removals; a failover (`set list=`) is never held.
+        let hold = held(&lp, snap.owned.len(), &s.writer).then_some(lp.remove.len());
+        let lp = match hold {
+            Some(_) => ListPlan {
+                remove: vec![],
+                ..lp
+            },
+            None => lp,
+        };
         // A new client or a reconnect. Only a written change counts: an unwritten one stays
         // in the plan, and the loop would never go back to the idle interval.
         let moved =
@@ -78,6 +86,7 @@ pub async fn wan_step<C: Connector>(
             || lp.replace.iter().any(|(id, a, _, _)| moved(id, a));
         let sess = session.as_mut().expect("the read above set the session");
         match apply(sess, &lp).await {
+            Ok(_) if let Some(n) = hold => format!("held: {n} removals (other changes written)"),
             Ok(n) => format!("written {n}"),
             Err(e) => {
                 // A failed command can leave a late reply in the session.
@@ -413,7 +422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_writes_nothing() {
+    async fn hold_skips_only_removals() {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(&dir);
         let c = core(true);
@@ -429,9 +438,12 @@ mod tests {
                 ("comment", "lqosync: GONE"),
             ]));
         let r = step(&settings(true), &c, &p, &memory(), true).await;
-        assert_eq!(r.writer, "held: 1 removals");
+        assert_eq!(r.writer, "held: 1 removals (other changes written)");
         assert!(r.changes.iter().any(|x| x.contains("10.0.1.99")));
-        assert!(calls(&c).is_empty());
+        let all = calls(&c);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.iter().all(|x| x.contains("/add ")), "{all:?}");
+        assert!(r.busy, "the adds were written");
         assert!(p.state.join("wan.json").exists());
     }
 
