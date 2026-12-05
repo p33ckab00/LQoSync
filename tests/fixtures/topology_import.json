@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "imported": {
+    "compatibility_network_json": {"P": {"downloadBandwidthMbps": 20.0}},
+    "shaped_devices": [
+      {"circuit_id": "C", "device_id": "D", "circuit_name": "Client", "device_name": "Device",
+       "parent_node": "P", "parent_node_id": "node-id", "mac": "aa:bb:cc:dd:ee:ff",
+       "ipv4": [["100.64.0.1", 24], ["100.64.0.2", 32]], "ipv6": [["2001:db8:0::1", 128]],
+       "download_min_mbps": 1, "upload_min_mbps": 2, "download_max_mbps": 20, "upload_max_mbps": 10}
+    ]
+  }
+}
