@@ -60,7 +60,14 @@ pub async fn wan_step<C: Connector>(
     // A balance move changes a home; with no write it would pile up in wan.json.
     // No balance in the first run: it adopts the WAN that each client uses today.
     let balance = write && s.writer.enabled && !st.home.is_empty();
-    let planned = plan(s, &snap, &clients(s, mem, offline, now), &mut st, now, balance);
+    let planned = plan(
+        s,
+        &snap,
+        &clients(s, mem, offline, now),
+        &mut st,
+        now,
+        balance,
+    );
     let lp = list_plan(&snap.owned, &planned.entries);
     r.changes = describe(&lp, &snap.owned);
     r.events = planned.events.iter().map(|e| e.text()).collect();
@@ -534,7 +541,11 @@ mod tests {
         assert!(r.changes.is_empty() && r.lines.is_empty() && !r.busy);
         assert!(!p.state.exists());
         assert!(calls(&c).is_empty());
-        assert_eq!(*c.connects.lock().unwrap(), 1, "no session: one attempt only");
+        assert_eq!(
+            *c.connects.lock().unwrap(),
+            1,
+            "no session: one attempt only"
+        );
     }
 
     #[tokio::test]
@@ -544,7 +555,17 @@ mod tests {
         let c = core(true);
         let core_name = settings(false).core().unwrap().name.clone();
         let mut sessions = BTreeMap::from([(core_name, Some(Session(c.clone(), true)))]);
-        let r = wan_step(&settings(false), &c, &mut sessions, &p, &memory(), &[], NOW, true).await;
+        let r = wan_step(
+            &settings(false),
+            &c,
+            &mut sessions,
+            &p,
+            &memory(),
+            &[],
+            NOW,
+            true,
+        )
+        .await;
         assert_eq!(r.writer, "off");
         assert_eq!(*c.connects.lock().unwrap(), 1);
     }
@@ -567,7 +588,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(&dir);
         let r = step(&settings(false), &core(false), &p, &memory(), true).await;
-        assert_eq!(r.events, ["WAN1 down: 1 clients moved to WAN2 (writer off)"]);
+        assert_eq!(
+            r.events,
+            ["WAN1 down: 1 clients moved to WAN2 (writer off)"]
+        );
         let dir = tempfile::tempdir().unwrap();
         let p = paths(&dir);
         let c = Core {
@@ -578,7 +602,10 @@ mod tests {
         assert!(r.writer.starts_with("error: "), "{}", r.writer);
         assert_eq!(
             r.events,
-            [format!("WAN1 down: 1 clients moved to WAN2 (writer {})", r.writer)]
+            [format!(
+                "WAN1 down: 1 clients moved to WAN2 (writer {})",
+                r.writer
+            )]
         );
     }
 

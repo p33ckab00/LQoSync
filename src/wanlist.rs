@@ -7,7 +7,13 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 /// Id, new list, new address, enable, new circuit.
-pub type SetOp = (String, Option<String>, Option<Ipv4Addr>, bool, Option<String>);
+pub type SetOp = (
+    String,
+    Option<String>,
+    Option<Ipv4Addr>,
+    bool,
+    Option<String>,
+);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ListPlan {
@@ -235,7 +241,13 @@ mod tests {
             p.set,
             vec![
                 ("*1".into(), None, None, false, Some("NEW".into())),
-                ("*2".into(), Some("via-WAN2".into()), None, false, Some("NEW2".into())),
+                (
+                    "*2".into(),
+                    Some("via-WAN2".into()),
+                    None,
+                    false,
+                    Some("NEW2".into())
+                ),
             ]
         );
         assert_eq!(

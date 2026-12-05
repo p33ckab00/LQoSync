@@ -356,9 +356,16 @@ mod tests {
         set(&mut f, "*1", Some("via-WAN2"), None, false, None)
             .await
             .unwrap();
-        set(&mut f, "*1", None, Some("10.0.0.2".parse().unwrap()), true, None)
-            .await
-            .unwrap();
+        set(
+            &mut f,
+            "*1",
+            None,
+            Some("10.0.0.2".parse().unwrap()),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         set(&mut f, "*1", None, None, false, Some("lqosync: C-9"))
             .await
             .unwrap();
