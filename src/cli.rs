@@ -244,6 +244,7 @@ fn read_network(lqos_dir: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn nodes_table(network: &serde_json::Value, rows: &[Row]) -> String {
+    // network.json has one level of top-level nodes (spec 8.4), and lqosync owns the file.
     let mut cells: Vec<Vec<String>> = network
         .as_object()
         .into_iter()
@@ -331,6 +332,7 @@ pub fn render_check(rep: &CycleReport) -> String {
 
 async fn validate(s: &Settings) -> Result<i32> {
     let mut failed = false;
+    let mut any = false;
     for r in s.router.iter().filter(|r| {
         let src = r.sources();
         src.pppoe || src.dhcp || src.hotspot || r.role == Role::Core
@@ -341,8 +343,13 @@ async fn validate(s: &Settings) -> Result<i32> {
             Ok(Err(e)) => e.to_string(),
             Err(_) => "timeout: no answer in 10 s".to_string(),
         };
+        any = true;
         failed |= result != "ok";
         println!("{}: {result}", r.name);
+    }
+    if !any {
+        println!("no routers to check");
+        return Ok(1);
     }
     Ok(i32::from(failed))
 }
@@ -364,12 +371,19 @@ pub struct Live {
     pub csv_mtime: Option<u64>,
 }
 
-fn service_info(name: &str) -> ServiceInfo {
-    let out = std::process::Command::new("systemctl")
-        .args(["show", "-p", "ActiveState,ActiveEnterTimestamp,NRestarts", name])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+async fn service_info(name: &str) -> ServiceInfo {
+    let unit = name.to_string();
+    let job = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("systemctl")
+            .args(["show", "-p", "ActiveState,ActiveEnterTimestamp,NRestarts", &unit])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    });
+    // A hung systemctl is left behind; main exits right after the command.
+    let out = tokio::time::timeout(Duration::from_secs(5), job)
+        .await
+        .map_or_else(|_| String::new(), Result::unwrap_or_default); // "?" on timeout
     let get = |k: &str| {
         out.lines()
             .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
@@ -401,7 +415,7 @@ async fn status(s: &Settings) -> String {
     };
     let csv = p.lqos_dir.join("ShapedDevices.csv");
     let live = Live {
-        services: vec![service_info(SERVICE), service_info(BRIDGE_SERVICE)],
+        services: vec![service_info(SERVICE).await, service_info(BRIDGE_SERVICE).await],
         dpdk: read_dpdk(
             bridge_env,
             &env_d,
@@ -474,6 +488,7 @@ pub fn render_status(st: Option<&Status>, live: &Live, now: u64, idle_interval: 
     let Some(st) = st else {
         out.push_str("  the service has not run a cycle yet (no status.json)\n");
         live_tail(&mut out, live, now);
+        dataplane_section(&mut out, None, live, now);
         return out;
     };
     out.push_str(&format!(
@@ -495,16 +510,21 @@ pub fn render_status(st: Option<&Status>, live: &Live, now: u64, idle_interval: 
     }
     section(&mut out, "Control plane");
     out.push_str(&format!("  {}\n", check_text(&st.report.control_plane, now)));
-    section(&mut out, "Dataplane");
-    out.push_str(&format!("  cycle check: {}\n", check_text(&st.report.dataplane, now)));
-    out.push_str(&format!("  bridge: {}\n", live.dataplane));
-    dpdk_text(&mut out, &live.dpdk);
+    dataplane_section(&mut out, Some(&st.report.dataplane), live, now);
     section(&mut out, "Last error");
     out.push_str(&format!("  {}\n", st.report.error.as_deref().unwrap_or("none")));
     out
 }
 
-// shortcut: without status.json the sections after Files are skipped; add them when a first run needs them.
+fn dataplane_section(out: &mut String, cycle: Option<&Check>, live: &Live, now: u64) {
+    section(out, "Dataplane");
+    if let Some(c) = cycle {
+        out.push_str(&format!("  cycle check: {}\n", check_text(c, now)));
+    }
+    out.push_str(&format!("  bridge: {}\n", live.dataplane));
+    dpdk_text(out, &live.dpdk);
+}
+
 fn live_tail(out: &mut String, live: &Live, now: u64) {
     section(out, "Files");
     let n = |v: Option<usize>| v.map_or("unreadable".into(), |v| v.to_string());
@@ -639,7 +659,10 @@ mod tests {
         assert!(!out.contains("STALE"));
         let stale = render_status(Some(&st), &live, 108 + 241, 120);
         assert!(stale.contains("STATUS IS STALE"));
-        assert!(render_status(None, &live, 100, 120).contains("has not run a cycle yet"));
+        let first = render_status(None, &live, 100, 120);
+        assert!(first.contains("has not run a cycle yet"));
+        assert!(first.contains("DPDK"));
+        assert!(first.contains("bridge: no report yet"));
     }
 
     #[test]
