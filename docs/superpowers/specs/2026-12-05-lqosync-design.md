@@ -1,0 +1,342 @@
+# lqosync: design
+
+Date: 2026-12-05. Status: draft for owner approval.
+
+## 1. Intent
+
+`lqosync` is a small Rust service and CLI. It replaces `lqosync3` on the production shaper.
+
+- It reads clients from the MikroTik routers (PPPoE, DHCP, Hotspot).
+- It writes `network.json` and `ShapedDevices.csv` for LibreQoS v3.
+- It makes sure that LibreQoS applies the files (control plane and dataplane).
+- On the core router, it puts each client address in one WAN address list. It balances the clients over the WANs by capacity and moves them when a WAN fails.
+
+Why: `lqosync3` became too large (web UI, TUI, Topology Studio; `runner.rs` alone is 237 KB). The owner operates a small network alone. The owner wants a tool that has the simplicity of `updatecsv.py`, in Rust, with all configuration in one `settings.toml`.
+
+## 2. Goals, non-goals, anti-goals
+
+Goals:
+- One binary, one settings file, one systemd service.
+- The same shaping result as `lqosync3` for the same routers (same node names, same node IDs, same circuit IDs at cutover).
+- A change on the router shows in the LibreQoS dataplane in less than one minute, and `lqosync status` shows the proof.
+
+Non-goals:
+- No web UI, no TUI, no Topology Studio, no canvas.
+- No WAN level in `network.json`. Group nodes are top-level roots.
+- No per-router speed order, no `speed_sources_off`, no DHCP per-plan mode, no template language for node names.
+- No IPv6 entries in the WAN address lists.
+
+Anti-goals (failure even if the code works):
+- Two writers on `network.json` and `ShapedDevices.csv` at the same time.
+- A client moves WAN without a reason (each move drops its open connections).
+- A mass removal of address-list entries because of one bad router read.
+- Files that are correct, but the bridge does not shape (for example `observe` mode), and the tool reports "OK".
+
+## 3. Constraints
+
+- Host: production LibreQoS v3 shaper. Services: `libreqos-lqosd`, `libreqos-scheduler`, `libreqos-bridge` (DPDK, engine `pci`).
+- LibreQoS directory: `/opt/libreqos/src`. LibreQoS state: `/opt/libreqos/state`.
+- LibreQoS rejects all of `network.json` if a node name is not unique (`LibreQoS.py`, "Non-unique Node name").
+- `ShapedDevices.csv` uses the v3 format: 15 columns, with `Parent Node ID` and `Anchor Node ID`.
+- In v3, `LibreQoS.py --updateonly` does nothing. The scheduler imports the file pair.
+- Root only. The settings file has router and Telegram passwords in plain text.
+- Routers today (from `/etc/lqosync3/lqosync3.toml`):
+  - `FSEHub-Distro`, 10.200.1.2:8728, plain API, user `libreqos`. PPPoE on (per-plan nodes), DHCP on (`require_bound`), Hotspot off.
+  - `FSE-CORE`, 10.200.1.1:8729, API-SSL with CA file, user `lqosync` (read). No subscriber sources.
+
+## 4. Approaches
+
+| Approach | Trade-off | Result |
+|---|---|---|
+| A. New project. Port the tested parts of `lqosync3` into a simpler form. | Some copied code. `lqosync3` stops, so the copies do not drift. | **Selected by the owner.** |
+| B. Use `lqosync3` as a library (path dependency). | Almost no copy, but the build pulls all of `lqosync3` (ratatui, web crates, 237 KB runner) and ties the new tool to a retired project. | Rejected. |
+| C. Port `updatecsv.py` line by line. | Known flow, but it has no v3 apply, no dataplane check and no WAN writer. We would write again the parts that already work in Rust. | Rejected. |
+
+The owner said: "own project, not related to lqosync3, but port those lqosync3 parts into the simplest form."
+
+## 5. Phases
+
+- **Phase 1:** sync, files, apply and proof, CLI, status with DPDK, Telegram, exclusions. Cutover from `lqosync3` at the end of Phase 1.
+- **Phase 2:** core router writer: WAN address lists, balance by capacity, failover and failback.
+
+Phase 1 must run stable on production before Phase 2 goes live. A writer error can cut client internet.
+
+## 6. Layout and access
+
+| Item | Path |
+|---|---|
+| Source (git repo) | `/opt/lqosync` |
+| Settings | `/opt/lqosync/settings.toml`, `root:root 0600`. In `.gitignore`. The repo has `settings.example.toml` without secrets. |
+| Binary | `/usr/local/bin/lqosync` |
+| Service | `/etc/systemd/system/lqosync.service`, runs `lqosync run` as root |
+| State | `/var/lib/lqosync/` (circuit IDs, last seen, home WANs, last status, backups) |
+
+- The binary stops at once if `euid != 0`: `lqosync: run with sudo`.
+- The binary stops at once if `settings.toml` has a mode wider than `0600` or an owner other than root.
+
+## 7. Settings file
+
+All configuration is in `settings.toml`. Unknown keys are an error (`deny_unknown_fields`). Example:
+
+```toml
+[runtime]
+scan_interval_active = 20      # seconds, after a cycle with changes
+scan_interval_idle   = 120     # seconds, after a cycle without changes
+grace_seconds        = 600     # a client that goes offline stays this long (keeps its ID on a reconnect)
+keep_backups         = 20
+
+[libreqos]
+directory = "/opt/libreqos/src"
+state_directory = "/opt/libreqos/state"
+analytics_socket = "/dev/shm/libreqos-analytics.sock"
+bridge_env = "/etc/libreqos/bridge.env"
+
+[speed]
+pppoe_sources   = ["secret_comment", "active_comment", "profile_comment",
+                   "profile_rate_limit", "profile_name", "default"]
+dhcp_sources    = ["lease_comment", "server_comment", "default"]
+hotspot_sources = ["user_comment", "user_profile_rate_limit", "default"]
+pppoe_default   = "10M/10M"
+dhcp_default    = "50M/50M"
+hotspot_default = "10M/10M"
+min_pct         = 0.10         # Download/Upload Min = Max × min_pct
+rate_limit_order = "routeros_rx_tx"
+profile_name_regex = '(\d+(?:\.\d+)?)M'
+
+[capacity]                      # node = (sum of client max speeds) × factor, then the cap
+pppoe_factor   = 0.215
+dhcp_factor    = 1.0
+hotspot_factor = 1.0
+pppoe_cap   = "620M/620M"       # optional
+dhcp_cap    = "250M/250M"       # optional
+hotspot_cap = ""                # empty = no cap
+
+[exclude]
+dhcp_servers     = []
+ppp_profiles     = []
+hotspot_profiles = []
+names = []                      # client or device name, * wildcard
+ips   = []                      # address or CIDR
+macs  = []                      # * wildcard
+
+[telegram]
+enabled   = true
+bot_token = "..."
+chat_id   = "..."
+notify    = ["start", "changes", "errors", "apply_failed", "wan"]
+
+[[router]]
+name     = "FSEHub-Distro"
+role     = "distribution"       # distribution | access_concentrator | core
+address  = "10.200.1.2"
+port     = 8728
+tls      = false
+username = "libreqos"
+password = "..."
+hotspot  = false                # Hotspot is off on this router today; the role default is on
+
+[[router]]
+name     = "FSE-CORE"
+role     = "core"
+address  = "10.200.1.1"
+port     = 8729
+tls      = true
+tls_ca_file = "/opt/lqosync/FSE-CORE-ca.pem"
+username = "lqosync-writer"
+password = "..."
+
+# Phase 2
+[[wan]]
+name      = "WAN1"
+list      = "via-WAN1"
+capacity  = "500M/500M"
+interface = "ether1-WAN1"       # the ping goes out of this interface
+check_target = "1.1.1.1"
+
+[balance]
+tolerance_pct = 10
+max_moves_per_cycle = 5
+
+[failover]
+down_after = 3                  # failed checks in a row
+up_after   = 10                 # good checks in a row
+
+[writer]
+enabled = false                 # Phase 2 switch
+max_removed = 50
+max_removed_percent = 20
+```
+
+Role defaults:
+
+| Role | PPPoE | DHCP | Hotspot | Address-list writer |
+|---|---|---|---|---|
+| `distribution` | on | on | on | no |
+| `access_concentrator` | on | off | on | no |
+| `core` | off | off | off | yes (Phase 2) |
+
+A router switch (`pppoe`, `dhcp`, `hotspot`) overrides the role default. Only one router can have the role `core`.
+
+## 8. Phase 1 behavior
+
+### 8.1 Read
+
+Each cycle, for each router with a source on:
+- PPPoE: `/ppp/secret`, `/ppp/active`, `/ppp/profile`.
+- DHCP: `/ip/dhcp-server/lease` (bound leases only), `/ip/dhcp-server`.
+- Hotspot: `/ip/hotspot/active`, `/ip/hotspot/user`, `/ip/hotspot/user/profile`.
+
+A router that does not answer: keep its clients from the last good read (the grace rule applies). Report the router as offline. Do not remove its clients in that cycle.
+
+### 8.2 Speed
+
+Each client gets a rate from the first source in its list that gives a usable rate (both values above zero). The last source `default` always gives a rate. Port `speed.rs` from `lqosync3` (comment formats `|15M/15M`, `15M/15M`, `15M`; rate-limit order; profile-name regex; units k, M, G).
+
+Max = the rate. Min = Max × `min_pct`. LibreQoS rejects a max below 0.2 and a min below 0.1: clamp to these values.
+
+### 8.3 Exclusions
+
+A client is not written if one of these matches: its DHCP server, PPP profile, Hotspot profile, name (circuit or device), IP (address or CIDR), or MAC (`*` wildcard). The status shows the count of excluded clients for each rule.
+
+### 8.4 Groups and `network.json`
+
+The node hierarchy is fixed in code. There is one level. Each group node is a top-level root with `children: {}`.
+
+| Source | Node name | Node ID |
+|---|---|---|
+| PPPoE | `<ppp profile>-<router>` | `node_id("ppp_plan", router, profile)` |
+| DHCP | `DHCP-<server>-<router>` | `node_id("dhcp_site", router, server)` |
+| Hotspot | `HS-<router>` | `node_id("hotspot", router, "")` |
+
+- `node_id` is the `lqosync3` scheme: `lq3-` + FNV-1a 64 of `kind|router|key`, 16 hex digits. Thus the IDs stay the same at cutover.
+- The DHCP nodes come from the leases. Settings do not list DHCP servers.
+- A group with no written client has no node.
+- Node rate: (sum of the Max rates of its clients) × factor of its source, then the cap. Not below 0.2.
+- `type = "site"`.
+- Two groups with the same name (for example a PPP profile `DHCP-LAN`): the cycle stops, writes nothing, and reports the collision.
+- `lqosync` owns all of `network.json`. Keys that `lqosync3` added (`latitude`, `longitude`) go away.
+
+### 8.5 `ShapedDevices.csv`
+
+One row for each client. Columns: `Circuit ID, Circuit Name, Device ID, Device Name, Parent Node, Parent Node ID, Anchor Node ID, MAC, IPv4, IPv6, Download Min Mbps, Upload Min Mbps, Download Max Mbps, Upload Max Mbps, Comment`.
+
+- Client key: PPPoE = user name, DHCP = MAC, Hotspot = user name (else MAC).
+- Circuit ID and Device ID: 8 random characters `[0-9A-Z]`, kept in `/var/lib/lqosync/ids.json` for each client key.
+- First run: read the current `ShapedDevices.csv` and keep the existing IDs of the clients that match (by circuit name, then MAC, then IP). Thus LibreQoS history stays connected.
+- Circuit name: PPPoE = user name, DHCP = `DHCP-<host name or MAC>`, Hotspot = `HS-<user>`. (Same as `lqosync3` today.)
+- Two clients with the same IP: the first router in `settings.toml` wins; the other row is not written and the status shows a warning.
+- A client that goes offline stays for `grace_seconds`, then its row goes away.
+
+### 8.6 Write and apply
+
+When the rendered files differ from the files on disk:
+1. Copy the current files to `/var/lib/lqosync/backups/<unix seconds>/`. Keep `keep_backups` folders.
+2. Write `network.json`, then `ShapedDevices.csv`. Each write is a temporary file plus `rename` (atomic).
+3. Write `<state_directory>/scheduler/reload_request.json` with `{"requested_at", "nonce", "requested_by":"lqosync"}`. The scheduler imports the pair in about 1 second (the same request as the LibreQoS UI reload button).
+
+### 8.7 Proof that the change took effect
+
+In the next cycles, until both checks pass:
+- **Control plane:** `<state_directory>/topology/topology_import.json` matches the written files (nodes, circuits, addresses, all four rates). Port `import_evidence.rs`.
+- **Dataplane:** ask the bridge analytics socket for its applied state. The applied generation changed after the import, and the applied circuit IDs equal the written circuit IDs. Port `worker_util::ipc::request_with_peer` and `Applied::from_report`. Do not port the per-field compare of `take_effect.rs`.
+
+If a check does not pass in 3 cycles: Telegram `apply_failed`, and the status shows which check waits. A failed request is sent again with a new nonce.
+
+### 8.8 Telegram
+
+Send with the Bot API (HTTPS). Events: `start`, `changes` (added, updated, removed counts and up to 15 names), `errors`, `apply_failed`, `wan` (Phase 2). A send failure goes to the log only; it never stops a cycle.
+
+## 9. CLI
+
+All commands need root.
+
+| Command | Action |
+|---|---|
+| `lqosync run` | The service loop. systemd runs it. |
+| `lqosync enable` / `disable` | `systemctl enable --now` / `disable --now lqosync.service` |
+| `lqosync start` / `stop` / `restart` | Same, for the running service |
+| `lqosync status` | Detailed status (below) |
+| `lqosync check` | One read and render. Shows the changes. Writes nothing. |
+| `lqosync validate` | Checks `settings.toml`, file mode, router logins |
+| `lqosync nodes` | Table of `network.json`: node, type, down, up, client count |
+| `lqosync devices [TEXT] [--type ppp\|dhcp\|hotspot] [--node NAME]` | Table of `ShapedDevices.csv`. TEXT matches part of the name, IP or MAC. |
+
+`lqosync status` sections:
+- Service: state, uptime, last cycle, next cycle.
+- Routers: online or offline, role, PPPoE / DHCP / Hotspot counts.
+- Files: node count, device count, last change time.
+- Exclusions and warnings: counts for each rule; duplicate IPs; clients on the `default` speed.
+- Control plane: import matches (yes / waiting since).
+- Dataplane / DPDK: `libreqos-bridge` state and uptime; engine and queue mode from `bridge.env` (a large warning for `observe`: no shaping); hugepages total and free (`/proc/meminfo`); DPDK-bound NICs (PCI address and driver, from sysfs); applied generation; applied circuits / expected / capacity.
+- WANs (Phase 2): up or down, capacity, target %, actual %, clients.
+- Last error.
+
+`run` writes the status to `/var/lib/lqosync/status.json` after each cycle. `status` reads this file and the live system items (systemd, sysfs, `/proc/meminfo`, `bridge.env`).
+
+## 10. Phase 2: core writer
+
+### 10.1 Address lists
+
+- Each client IPv4 address is in one list on the core router: the `list` of its WAN (`via-WAN1`, `via-WAN2`).
+- `lqosync` changes only entries with a comment that starts with `lqosync: ` in lists that start with `via-`. Operations: add, remove, change address.
+- `lqosync` never changes mangle rules, routes or other lists. The owner makes the mangle rules one time (see `lqosync3` guide `docs/operations/WAN_ROUTING_LISTS.md`, steps 1 and 6).
+- Safety hold: if one write would remove more than `max_removed` entries or more than `max_removed_percent` of the owned entries, nothing is written. The status shows "held" and the next cycle tries again.
+- The core user needs the policies `read,write,api,test` and an `address=<lqosync host>/32` limit.
+
+### 10.2 Balance
+
+- Basis: the sum of the Max download rates of the clients on each WAN, against the WAN capacity. The node of a client does not matter.
+- A new client goes to the up WAN with the largest gap below its target share.
+- A client stays on its WAN while each WAN is within `tolerance_pct` of its target. Outside the tolerance, move up to `max_moves_per_cycle` clients each cycle, smallest plan first.
+- First run: adopt the current WAN of each client from existing `via-` entries with the `lqosync: ` comment. A client without an entry starts on the WAN with the largest gap. The balance then moves clients slowly (the move limit applies).
+- `/var/lib/lqosync/wan.json` keeps the home WAN of each client.
+
+### 10.3 Failover and failback
+
+- Each cycle, for each WAN: read the interface state (`/interface`) and run `/ping address=<check_target> interface=<interface> count=3` on the core router.
+- Down after `down_after` failed checks in a row. Up after `up_after` good checks in a row.
+- WAN down: move all its clients at once to the up WANs, by capacity. The move limit does not apply. Keep their home WAN. Telegram `wan`.
+- WAN up again: move its home clients back at once. Telegram `wan`.
+- All WANs down: no client moves.
+
+## 11. Cutover (end of Phase 1)
+
+0. On `FSEHub-Distro`, put the speed of each DHCP server in its comment (owner decision, 2026-12-05). Today `lqosync3` sets these speeds in its settings: LAN 50M, Wifi5Soft 100M, LibreQoEMgt 25M, ipoevlan10 50M. Example: `/ip dhcp-server set Wifi5Soft comment="100M/100M"`. The `server_comment` source reads them. Without this step, the DHCP clients without a lease comment get `dhcp_default`.
+1. Run `lqosync check` beside `lqosync3`. Compare the output with the current files: the node names, node IDs and circuit IDs must be the same.
+2. Stop and disable `lqosync3.service`, `lqosync3-web.service`, `lqosync3-web-broker.service`. Owner gives the go.
+3. `sudo lqosync enable`. Watch `lqosync status` until the control plane and the dataplane checks pass.
+4. Rollback: `sudo lqosync disable`, then start `lqosync3` again. The backups are in `/var/lib/lqosync/backups/`.
+
+## 12. Parts to port from `lqosync3`
+
+| Part | Source |
+|---|---|
+| Speed parser | `src/speed.rs` |
+| PPPoE / DHCP / Hotspot reads and comment rates | `src/sources.rs`, `src/mikrotik.rs`, `src/routeros.rs` |
+| Node ID | `src/topology.rs` (`node_id`, `fnv1a64`) |
+| CSV v3 columns | `src/model.rs` |
+| Write if changed, backup | `src/files.rs` |
+| Scheduler import request and import check | `src/files.rs`, `src/import_evidence.rs` |
+| Bridge applied state | `src/worker_util/ipc.rs`, `src/apply_evidence.rs` |
+| Telegram send | `src/notify.rs` (send only) |
+| Address-list writer and hold | `src/wan_writer.rs` |
+| WAN ping | `src/wan_monitor.rs` (probe only) |
+
+Dependencies: the same versions as `lqosync3` (`mikrotik-rs = 0.9.0`, `tokio`, `serde`, `toml`, `csv`, `regex`, `rustls`, `ciborium`, `anyhow`). Add `ureq` or use `tokio` + `rustls` for Telegram, whichever `lqosync3` uses.
+
+## 13. Calls made in this design (owner to check)
+
+- `grace_seconds = 600`, from `lqosync3` production (`subscriber_grace`).
+- Caps (`pppoe_cap 620M`, `dhcp_cap 250M`) and `pppoe_factor 0.215`, `min_pct 0.10`, from `lqosync3` production.
+- Circuit IDs are kept from the current CSV at the first run.
+- A router that does not answer keeps its clients (grace rule).
+- WAN ping uses the WAN interface, the same as `lqosync3`.
+- Two clients with the same IP: the first router wins.
+- `settings.toml` is not in git (it has passwords).
+- The example sets `hotspot = false` on `FSEHub-Distro`, the same as today.
+
+## 14. Left to the builder
+
+- Module layout inside the crate.
+- Table output format of `nodes`, `devices`, `status`.
+- Retry and timeout values for router connections.
