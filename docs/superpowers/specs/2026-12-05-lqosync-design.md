@@ -304,7 +304,7 @@ All commands need root.
 0. On `FSEHub-Distro`, put the speed of each DHCP server in its comment (owner decision, 2026-12-05). Today `lqosync3` sets these speeds in its settings: LAN 50M, Wifi5Soft 100M, LibreQoEMgt 25M, ipoevlan10 50M. Example: `/ip dhcp-server set Wifi5Soft comment="100M/100M"`. The `server_comment` source reads them. Without this step, the DHCP clients without a lease comment get `dhcp_default`.
 1. Run `lqosync check` beside `lqosync3`. Compare the output with the current files: the node names, node IDs and circuit IDs must be the same.
 2. Stop and disable `lqosync3.service`, `lqosync3-web.service`, `lqosync3-web-broker.service`. Owner gives the go.
-3. `sudo lqosync enable`. Watch `lqosync status` until the control plane and the dataplane checks pass.
+3. `sudo lqosync enable`. `lqosync run` stops when `systemctl is-active lqosync3.service` gives exit code 0 (time limit 5 s), so two writers cannot run. Watch `lqosync status` until the control plane and the dataplane checks pass.
 4. Rollback: `sudo lqosync disable`, then start `lqosync3` again. The backups are in `/var/lib/lqosync/backups/`.
 
 ## 12. Parts to port from `lqosync3`

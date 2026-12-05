@@ -69,6 +69,7 @@ Do these steps in order.
 2. Get the go from the owner.
    Run `sudo systemctl disable --now lqosync3.service lqosync3-web.service lqosync3-web-broker.service`.
 3. Run `sudo lqosync enable`.
+   `lqosync run` stops when `lqosync3.service` is active. Do step 2 first.
    Run `sudo lqosync status` until the control plane and dataplane checks pass.
 
 ## Rollback

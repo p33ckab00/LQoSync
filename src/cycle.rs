@@ -461,9 +461,31 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Stop when `lqosync3.service` is active: two writers of the same files must not run.
+/// Only exit code 0 of `systemctl is-active` stops. Time limit: 5 s.
+async fn old_service_stopped(systemctl: &str) -> Result<()> {
+    let program = systemctl.to_string();
+    let job = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(program)
+            .args(["is-active", "--quiet", "lqosync3.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let active = matches!(
+        tokio::time::timeout(Duration::from_secs(5), job).await,
+        Ok(Ok(true))
+    );
+    ensure!(
+        !active,
+        "lqosync3.service is active: stop it first (README step 2)"
+    );
+    Ok(())
+}
+
 /// The service loop. SIGTERM or SIGINT stops it after the current cycle.
 pub async fn run(s: Settings, p: Paths) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
+    old_service_stopped("systemctl").await?;
     let _lock = try_lock(&p.state)?.ok_or_else(|| anyhow!("another lqosync run is active"))?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -1027,6 +1049,18 @@ mod tests {
             events(&notices(&r, &mut last)),
             [Event::Changes, Event::Errors]
         );
+    }
+
+    #[tokio::test]
+    async fn active_lqosync3_stops_run() {
+        // `true` exits 0 as an active unit does; `false` exits 1 as a stopped unit does.
+        let e = old_service_stopped("true").await.unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "lqosync3.service is active: stop it first (README step 2)"
+        );
+        assert!(old_service_stopped("false").await.is_ok());
+        assert!(old_service_stopped("/nonexistent/systemctl").await.is_ok());
     }
 
     #[test]
