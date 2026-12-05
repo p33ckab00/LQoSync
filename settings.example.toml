@@ -1,0 +1,86 @@
+[runtime]
+scan_interval_active = 20      # seconds, after a cycle with changes
+scan_interval_idle   = 120     # seconds, after a cycle without changes
+grace_seconds        = 600     # an offline client keeps its ID for this time
+keep_backups         = 20
+
+[libreqos]
+directory = "/opt/libreqos/src"
+state_directory = "/opt/libreqos/state"
+analytics_socket = "/dev/shm/libreqos-analytics.sock"
+bridge_env = "/etc/libreqos/bridge.env"
+
+[speed]
+pppoe_sources   = ["secret_comment", "active_comment", "profile_comment",
+                   "profile_rate_limit", "profile_name", "default"]
+dhcp_sources    = ["lease_comment", "server_comment", "default"]
+hotspot_sources = ["user_comment", "user_profile_rate_limit", "default"]
+pppoe_default   = "10M/10M"
+dhcp_default    = "50M/50M"
+hotspot_default = "10M/10M"
+min_pct         = 0.10         # Download/Upload Min = Max x min_pct
+rate_limit_order = "routeros_rx_tx"
+profile_name_regex = '(\d+(?:\.\d+)?)M'
+
+[capacity]                      # node = (sum of client max speeds) x factor, then the cap
+pppoe_factor   = 0.215
+dhcp_factor    = 1.0
+hotspot_factor = 1.0
+pppoe_cap   = "620M/620M"       # optional
+dhcp_cap    = "250M/250M"       # optional
+hotspot_cap = ""                # empty = no cap
+
+[exclude]
+dhcp_servers     = []
+ppp_profiles     = []
+hotspot_profiles = []
+names = []                      # client or device name, * wildcard
+ips   = []                      # address or CIDR
+macs  = []                      # * wildcard
+
+[telegram]
+enabled   = false
+bot_token = ""
+chat_id   = ""
+notify    = ["start", "changes", "errors", "apply_failed", "wan"]
+
+[[router]]
+name     = "FSEHub-Distro"
+role     = "distribution"       # distribution | access_concentrator | core
+address  = "10.200.1.2"
+port     = 8728
+tls      = false
+username = "libreqos"
+password = "CHANGE-ME"
+hotspot  = false                # Hotspot is off on this router; the role default is on
+
+[[router]]
+name     = "FSE-CORE"
+role     = "core"
+address  = "10.200.1.1"
+port     = 8729
+tls      = true
+tls_ca_file = "/opt/lqosync/FSE-CORE-ca.pem"
+username = "lqosync-writer"
+password = "CHANGE-ME"
+
+# Phase 2
+[[wan]]
+name      = "WAN1"
+list      = "via-WAN1"
+capacity  = "500M/500M"
+interface = "ether1-WAN1"       # the ping goes out of this interface
+check_target = "1.1.1.1"
+
+[balance]
+tolerance_pct = 10
+max_moves_per_cycle = 5
+
+[failover]
+down_after = 3                  # failed checks in a row
+up_after   = 10                 # good checks in a row
+
+[writer]
+enabled = false                 # Phase 2 switch
+max_removed = 50
+max_removed_percent = 20
