@@ -286,9 +286,9 @@ async fn prove(
     if !fresh {
         pd.cycles += 1;
         if pd.cycles >= MAX_WAIT_CYCLES {
-            // A new request gets a new fence. A dataplane that already passed keeps its fence:
-            // the same pair can give no new generation.
-            if rep.dataplane != Check::Ok {
+            // Only an unknown fence is read again. A known fence is from before our write,
+            // so a later matching generation is real proof.
+            if !pd.before_known {
                 (pd.generation_before, pd.before_known) = fence(&p.socket).await;
             }
             pd.cycles = 0;
@@ -311,7 +311,8 @@ async fn fence(socket: &Path) -> (Option<String>, bool) {
     }
 }
 
-/// A corrupt file is a warning: the cycle continues without a pending.
+/// A corrupt file is a warning: it is removed and the cycle continues without a pending.
+/// Only write mode calls this.
 fn load_pending(path: &Path, rep: &mut CycleReport) -> Result<Option<Pending>> {
     let text = read_or_empty(path)?;
     if text.is_empty() {
@@ -323,6 +324,7 @@ fn load_pending(path: &Path, rep: &mut CycleReport) -> Result<Option<Pending>> {
             let w = format!("{} is not readable ({e}); it is ignored", path.display());
             eprintln!("lqosync: {w}");
             rep.warnings.push(w);
+            std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
             Ok(None)
         }
     }
@@ -890,6 +892,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn known_fence_stays_when_a_bridge_read_fails() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sock_dir, _bridge) = serve_each(rx);
+        let e = env(Some(sock_dir.path().join("analytics.sock")));
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        // The bridge applies our pair as g1; the control plane is still slow.
+        for i in 1..=2 {
+            tx.send(applied_report(&e.p)).unwrap();
+            let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
+            assert_eq!(r.dataplane, Check::Ok);
+        }
+        // At the limit one bridge read fails. The fence from before the write must stay.
+        tx.send(vec![0xff, 0xff]).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 60, true).await;
+        assert!(r.apply_failed);
+        assert!(matches!(r.dataplane, Check::Failed(_)));
+        assert_eq!(pending(&e.p).generation_before, None);
+        std::fs::write(
+            e.p.lqos_state.join("topology/topology_import.json"),
+            imported(&e.p),
+        )
+        .unwrap();
+        tx.send(applied_report(&e.p)).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 80, true).await;
+        assert_eq!((r.control_plane, r.dataplane), (Check::Ok, Check::Ok));
+        assert!(!e.p.state.join("pending.json").exists());
+        // Not joined: with a wrong rule the fake bridge waits for a read that never comes.
+    }
+
+    #[tokio::test]
     async fn first_run_needs_every_router_online() {
         let e = env(None);
         let mut s = settings();
@@ -926,6 +961,8 @@ mod tests {
                 .any(|w| w.contains("pending.json is not readable"))
         );
         assert_eq!(r.control_plane, Check::NotNeeded);
+        // Removed, so the warning comes once.
+        assert!(!e.p.state.join("pending.json").exists());
     }
 
     #[tokio::test]
