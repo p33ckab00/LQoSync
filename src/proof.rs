@@ -14,24 +14,16 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UnixStream;
 
-/// A proof that waits for later cycles. Task 9 keeps it in `/var/lib/lqosync/pending.json`.
+/// A proof that waits for later cycles, kept in `/var/lib/lqosync/pending.json`.
+/// Fields of older versions in the file are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pending {
     pub since: u64,
     pub cycles: u32,
-    pub generation_before: Option<String>,
-    /// False when the bridge was not readable before the import. Then the dataplane check
-    /// cannot pass until the next request reads the bridge again.
-    #[serde(default = "yes")]
-    pub before_known: bool,
     /// True after the `apply_failed` notice for this pending. One notice for each pending.
     #[serde(default)]
     pub notified: bool,
     pub nonce: String,
-}
-
-fn yes() -> bool {
-    true
 }
 
 // ---- Control plane ----
@@ -260,15 +252,37 @@ struct Report {
     applied_circuit_capacity: Option<u32>,
 }
 
-/// True when the bridge applied a new generation with exactly the circuits of `rows`.
-/// `before = None` accepts any generation. The caller records None only from `Ok(None)`
-/// of `read_dataplane` (no report yet). A failed read sets `Pending::before_known` to false.
-pub fn dataplane_ok(d: &Dataplane, before: Option<&str>, rows: &[Row]) -> bool {
+/// The LibreQoS runtime state from `<lqos_state>/topology/topology_runtime_status.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Runtime {
+    /// True when `schema_version` is 1, `ready` is true and the shaping generation is 64 hex.
+    pub ready: bool,
+    /// Empty when the file has no shaping generation.
+    pub shaping_generation: String,
+}
+
+/// None when the file is missing or is not JSON.
+pub fn read_runtime(lqos_state: &Path) -> Option<Runtime> {
+    let path = lqos_state.join("topology/topology_runtime_status.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let shaping_generation = v["shaping_generation"].as_str().unwrap_or("").to_string();
+    let hex = shaping_generation.len() == 64
+        && shaping_generation.bytes().all(|b| b.is_ascii_hexdigit());
+    Some(Runtime {
+        ready: v["schema_version"] == 1 && v["ready"] == true && hex,
+        shaping_generation,
+    })
+}
+
+/// True when the runtime is ready, the bridge applied its shaping generation,
+/// and the applied circuits are exactly the circuits of `rows`.
+/// Generations are content hashes: a write that keeps the same world keeps the same generation.
+pub fn dataplane_ok(d: &Dataplane, rt: &Runtime, rows: &[Row]) -> bool {
     let want: BTreeSet<String> = rows
         .iter()
         .map(|r| r.circuit_id.trim().to_string())
         .collect();
-    before != Some(d.generation.as_str()) && d.circuits == want
+    rt.ready && d.generation == rt.shaping_generation && d.circuits == want
 }
 
 /// Ask the bridge analytics socket for its applied state. Time limit: 2 s.
@@ -540,22 +554,62 @@ pub(crate) mod tests {
         }
     }
 
+    const G2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn ready(generation: &str) -> Runtime {
+        Runtime {
+            ready: true,
+            shaping_generation: generation.into(),
+        }
+    }
+
     #[test]
-    fn dataplane_needs_new_generation() {
-        let d = applied("g2", &["C1", "C2"]);
+    fn dataplane_needs_the_runtime_generation() {
+        let d = applied(G2, &["C1", "C2"]);
         let rows = [row("C1"), row("C2")];
-        assert!(dataplane_ok(&d, None, &rows));
-        assert!(dataplane_ok(&d, Some("g1"), &rows));
-        assert!(!dataplane_ok(&d, Some("g2"), &rows));
+        // The same generation as before the write passes: generations are content hashes.
+        assert!(dataplane_ok(&d, &ready(G2), &rows));
+        assert!(!dataplane_ok(&d, &ready(&"1".repeat(64)), &rows));
+        let not_ready = Runtime {
+            ready: false,
+            ..ready(G2)
+        };
+        assert!(!dataplane_ok(&d, &not_ready, &rows));
     }
 
     #[test]
     fn dataplane_needs_same_circuit_set() {
-        let d = applied("g2", &["C1", "C2"]);
-        assert!(!dataplane_ok(&d, None, &[row("C1")]));
-        assert!(!dataplane_ok(&d, None, &[row("C1"), row("C2"), row("C3")]));
+        let d = applied(G2, &["C1", "C2"]);
+        let rt = ready(G2);
+        assert!(!dataplane_ok(&d, &rt, &[row("C1")]));
+        assert!(!dataplane_ok(&d, &rt, &[row("C1"), row("C2"), row("C3")]));
         // Two devices of one circuit give one circuit ID.
-        assert!(dataplane_ok(&d, None, &[row("C1"), row("C1"), row("C2")]));
+        assert!(dataplane_ok(&d, &rt, &[row("C1"), row("C1"), row("C2")]));
+    }
+
+    #[test]
+    fn runtime_is_ready_only_with_schema_1_ready_and_64_hex() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(read_runtime(d.path()), None);
+        std::fs::create_dir(d.path().join("topology")).unwrap();
+        let write = |v: Value| {
+            std::fs::write(
+                d.path().join("topology/topology_runtime_status.json"),
+                v.to_string(),
+            )
+            .unwrap()
+        };
+        write(json!({"schema_version":1,"ready":true,"shaping_generation":G2}));
+        assert_eq!(read_runtime(d.path()), Some(ready(G2)));
+        for bad in [
+            json!({"schema_version":2,"ready":true,"shaping_generation":G2}),
+            json!({"schema_version":1,"ready":false,"shaping_generation":G2}),
+            json!({"schema_version":1,"ready":true,"shaping_generation":"g2"}),
+            json!({"schema_version":1,"ready":true}),
+        ] {
+            write(bad.clone());
+            assert!(!read_runtime(d.path()).unwrap().ready, "{bad}");
+        }
     }
 
     /// Send bytes with these descriptors, as the bridge sends the first header byte.
@@ -782,13 +836,14 @@ pub(crate) mod tests {
         let p = Pending {
             since: 1,
             cycles: 2,
-            generation_before: Some("g1".into()),
-            before_known: true,
             notified: false,
             nonce: "n".into(),
         };
         let text = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Pending>(&text).unwrap(), p);
+        // A file from the older version with the fence fields still parses.
+        let old = r#"{"since":1,"cycles":2,"generation_before":"g1","before_known":false,"nonce":"n"}"#;
+        assert_eq!(serde_json::from_str::<Pending>(old).unwrap(), p);
     }
 
     /// Live check against the pair the old service wrote on this host.

@@ -4,7 +4,7 @@ use crate::build::{Row, build, render_csv, render_network};
 use crate::collect::{Kind, collect};
 use crate::memory::{Memory, random_id, seed_from_csv};
 use crate::mikrotik::MikrotikConnector;
-use crate::proof::{Pending, control_plane_ok, dataplane_ok, read_dataplane};
+use crate::proof::{Pending, control_plane_ok, dataplane_ok, read_dataplane, read_runtime};
 use crate::routeros::{Connector, read_router};
 use crate::settings::{Role, Settings};
 use crate::speed::SpeedParser;
@@ -208,12 +208,9 @@ async fn cycle<C: Connector>(
         // The pending goes to disk before the files. After a crash between the two writes,
         // it waits MAX_WAIT_CYCLES and then asks for the import again.
         // A new write replaces an old pending.
-        let (generation_before, before_known) = fence(&p.socket).await;
         let new = Pending {
             since: now,
             cycles: 0,
-            generation_before,
-            before_known,
             notified: false,
             nonce: random_id()?,
         };
@@ -239,7 +236,7 @@ async fn cycle<C: Connector>(
 }
 
 /// Check a pending import. Both checks pass: remove it. Else count the cycle;
-/// at the limit, read a new fence and ask for the import again.
+/// at the limit, ask for the import again.
 async fn prove(
     p: &Paths,
     pd: &mut Pending,
@@ -257,16 +254,15 @@ async fn prove(
     } else {
         waiting.clone()
     };
-    rep.dataplane = if !pd.before_known {
-        Check::Failed("bridge not readable before import".into())
-    } else if fresh {
-        waiting
-    } else {
-        match read_dataplane(&p.socket).await {
-            Ok(Some(d)) if dataplane_ok(&d, pd.generation_before.as_deref(), rows) => Check::Ok,
+    // The dataplane check starts when the import is proved and the runtime is ready.
+    let runtime = read_runtime(&p.lqos_state).filter(|rt| rt.ready);
+    rep.dataplane = match runtime {
+        Some(rt) if rep.control_plane == Check::Ok => match read_dataplane(&p.socket).await {
+            Ok(Some(d)) if dataplane_ok(&d, &rt, rows) => Check::Ok,
             Ok(_) => waiting,
             Err(e) => Check::Failed(format!("bridge read failed: {e:#}")),
-        }
+        },
+        _ => waiting,
     };
     if rep.control_plane == Check::Ok && rep.dataplane == Check::Ok {
         return std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()));
@@ -286,11 +282,6 @@ async fn prove(
     if !fresh {
         pd.cycles += 1;
         if pd.cycles >= MAX_WAIT_CYCLES {
-            // Only an unknown fence is read again. A known fence is from before our write,
-            // so a later matching generation is real proof.
-            if !pd.before_known {
-                (pd.generation_before, pd.before_known) = fence(&p.socket).await;
-            }
             pd.cycles = 0;
             pd.nonce = random_id()?;
             // One notice for each pending; the request repeats.
@@ -301,14 +292,6 @@ async fn prove(
         }
     }
     save_pending(&path, pd)
-}
-
-/// The applied generation before an import: `(generation_before, before_known)`.
-async fn fence(socket: &Path) -> (Option<String>, bool) {
-    match read_dataplane(socket).await {
-        Ok(d) => (d.map(|d| d.generation), true),
-        Err(_) => (None, false),
-    }
 }
 
 /// A corrupt file is a warning: it is removed and the cycle continues without a pending.
@@ -608,9 +591,8 @@ mod tests {
         let pending: Pending =
             serde_json::from_str(&read(&e.p.state.join("pending.json"))).unwrap();
         assert!(req.contains(&pending.nonce));
-        // The bridge socket is missing: the files are written, but the dataplane cannot pass.
-        assert!(!pending.before_known);
-        assert!(matches!(r.dataplane, Check::Failed(_)));
+        // A request from this cycle gets its first check in the next cycle.
+        assert_eq!(r.dataplane, Check::Waiting { since: T0 });
         assert_eq!(r.control_plane, Check::Waiting { since: T0 });
         assert!(e.p.state.join("ids.json").exists());
         // The core router has no source on, so it is listed but not read.
@@ -759,8 +741,8 @@ mod tests {
             .deserialize::<Row>()
             .map(|r| json!({"op":"upsert","circuit_id":r.unwrap().circuit_id}))
             .collect();
-        let tx = json!({"schema_version":6,"generation":"g1","leaf_ops":ops});
-        cbor(&json!({"Report":{"generation":"g1","report_schema":1,"transaction":cbor(&tx)}}))
+        let tx = json!({"schema_version":6,"generation":GEN,"leaf_ops":ops});
+        cbor(&json!({"Report":{"generation":GEN,"report_schema":1,"transaction":cbor(&tx)}}))
     }
 
     #[tokio::test]
@@ -770,20 +752,20 @@ mod tests {
         let e = env(Some(sock_dir.path().join("analytics.sock")));
         let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
-        // Before the import the bridge has no report yet.
-        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
         let r = run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
         assert_eq!(r.dataplane, Check::Waiting { since: T0 });
-        let pending: Pending =
-            serde_json::from_str(&read(&e.p.state.join("pending.json"))).unwrap();
-        assert!(pending.before_known);
-        assert_eq!(pending.generation_before, None);
+        assert!(e.p.state.join("pending.json").exists());
 
         std::fs::write(
             e.p.lqos_state.join("topology/topology_import.json"),
             imported(&e.p),
         )
         .unwrap();
+        runtime(&e.p, true);
+        // The bridge has no report yet: still waiting.
+        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert_eq!(r.dataplane, Check::Waiting { since: T0 });
         tx.send(applied_report(&e.p)).unwrap();
         let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
         assert_eq!(r.error, None);
@@ -833,8 +815,6 @@ mod tests {
         let old = Pending {
             since: 1,
             cycles: 2,
-            generation_before: None,
-            before_known: true,
             notified: false,
             nonce: "old".into(),
         };
@@ -860,68 +840,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_fence_recovers_at_the_repeat_request() {
+    async fn bridge_read_failure_recovers() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (sock_dir, bridge) = serve_each(rx);
         let mut e = env(None);
         let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
         run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
-        assert!(!pending(&e.p).before_known);
-        // The bridge is back. While the fence is unknown, the dataplane is not read.
-        e.p.socket = sock_dir.path().join("analytics.sock");
-        for i in 1..=2 {
-            let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
-            assert!(matches!(r.dataplane, Check::Failed(_)));
-        }
-        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
-        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 60, true).await;
-        assert!(r.apply_failed);
-        assert!(pending(&e.p).before_known);
         std::fs::write(
             e.p.lqos_state.join("topology/topology_import.json"),
             imported(&e.p),
         )
         .unwrap();
+        runtime(&e.p, true);
+        // The bridge socket is missing: the dataplane check fails for this cycle.
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert_eq!(r.control_plane, Check::Ok);
+        assert!(matches!(r.dataplane, Check::Failed(_)));
+        e.p.socket = sock_dir.path().join("analytics.sock");
         tx.send(applied_report(&e.p)).unwrap();
-        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 80, true).await;
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 40, true).await;
         assert_eq!((r.control_plane, r.dataplane), (Check::Ok, Check::Ok));
         assert!(!e.p.state.join("pending.json").exists());
         drop(tx);
         bridge.join().unwrap();
     }
 
+    /// A 64-hex shaping generation, as the runtime and the bridge give it.
+    const GEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn runtime(p: &Paths, ready: bool) {
+        std::fs::write(
+            p.lqos_state.join("topology/topology_runtime_status.json"),
+            json!({"schema_version":1,"ready":ready,"shaping_generation":GEN}).to_string(),
+        )
+        .unwrap();
+    }
+
     #[tokio::test]
-    async fn known_fence_stays_when_a_bridge_read_fails() {
+    async fn same_generation_write_passes_when_runtime_is_ready() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (sock_dir, _bridge) = serve_each(rx);
-        let e = env(Some(sock_dir.path().join("analytics.sock")));
+        let (sock_dir, bridge) = serve_each(rx);
+        let mut e = env(None);
         let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
-        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
         run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
-        // The bridge applies our pair as g1; the control plane is still slow.
-        for i in 1..=2 {
-            tx.send(applied_report(&e.p)).unwrap();
-            let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
-            assert_eq!(r.dataplane, Check::Ok);
-        }
-        // At the limit one bridge read fails. The fence from before the write must stay.
-        tx.send(vec![0xff, 0xff]).unwrap();
-        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 60, true).await;
-        assert!(r.apply_failed);
-        assert!(matches!(r.dataplane, Check::Failed(_)));
-        assert_eq!(pending(&e.p).generation_before, None);
+        // The cutover write: the same pair again. The bridge world and its generation stay.
+        std::fs::remove_file(e.p.lqos_dir.join("network.json")).unwrap();
+        e.p.socket = sock_dir.path().join("analytics.sock");
+        // The bridge already applied this world before the write.
+        tx.send(applied_report(&e.p)).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert!(r.changed);
         std::fs::write(
             e.p.lqos_state.join("topology/topology_import.json"),
             imported(&e.p),
         )
         .unwrap();
-        tx.send(applied_report(&e.p)).unwrap();
-        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 80, true).await;
+        runtime(&e.p, false);
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 40, true).await;
+        assert_eq!(r.control_plane, Check::Ok);
+        assert_eq!(r.dataplane, Check::Waiting { since: T0 + 20 });
+        runtime(&e.p, true);
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 60, true).await;
         assert_eq!((r.control_plane, r.dataplane), (Check::Ok, Check::Ok));
         assert!(!e.p.state.join("pending.json").exists());
-        // Not joined: with a wrong rule the fake bridge waits for a read that never comes.
+        drop(tx);
+        bridge.join().unwrap();
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ use crate::collect::Kind;
 use crate::cycle::{Check, CycleReport, Paths, run, run_cycle};
 use crate::dpdk::{Dpdk, dpdk_warnings, read_dpdk};
 use crate::mikrotik::MikrotikConnector;
-use crate::proof::read_dataplane;
+use crate::proof::{read_dataplane, read_runtime};
 use crate::routeros::Connector;
 use crate::settings::{Role, STATE_DIR, SETTINGS_PATH, Settings, load};
 use crate::status::Status;
@@ -366,6 +366,7 @@ pub struct Live {
     pub services: Vec<ServiceInfo>,
     pub dpdk: Dpdk,
     pub dataplane: String,
+    pub runtime: String,
     pub nodes: Option<usize>,
     pub devices: Option<usize>,
     pub csv_mtime: Option<u64>,
@@ -406,12 +407,20 @@ async fn status(s: &Settings) -> String {
     let dataplane = match read_dataplane(&p.socket).await {
         Ok(Some(d)) => format!(
             "generation {}, {} circuits, capacity {}",
-            d.generation,
+            short(&d.generation),
             d.circuits.len(),
             d.capacity.map_or("unknown".into(), |c| c.to_string())
         ),
         Ok(None) => "no report yet".into(),
         Err(e) => format!("{e:#}"),
+    };
+    let runtime = match read_runtime(&p.lqos_state) {
+        Some(rt) => format!(
+            "ready {}, shaping generation {}",
+            if rt.ready { "yes" } else { "no" },
+            short(&rt.shaping_generation)
+        ),
+        None => "no topology_runtime_status.json".into(),
     };
     let csv = p.lqos_dir.join("ShapedDevices.csv");
     let live = Live {
@@ -423,6 +432,7 @@ async fn status(s: &Settings) -> String {
             Path::new("/sys/bus/pci/devices"),
         ),
         dataplane,
+        runtime,
         nodes: read_network(&p.lqos_dir).ok().and_then(|n| n.as_object().map(|o| o.len())),
         devices: read_rows(&p.lqos_dir).ok().map(|r| r.len()),
         csv_mtime: std::fs::metadata(csv)
@@ -433,6 +443,11 @@ async fn status(s: &Settings) -> String {
     };
     let st = Status::load(&p.state).ok();
     render_status(st.as_ref(), &live, unix_now(), s.runtime.scan_interval_idle)
+}
+
+/// The first 12 characters of a generation.
+fn short(generation: &str) -> &str {
+    generation.get(..12).unwrap_or(generation)
 }
 
 /// `12 s ago` or `in 8 s`.
@@ -521,6 +536,7 @@ fn dataplane_section(out: &mut String, cycle: Option<&Check>, live: &Live, now: 
     if let Some(c) = cycle {
         out.push_str(&format!("  cycle check: {}\n", check_text(c, now)));
     }
+    out.push_str(&format!("  runtime: {}\n", live.runtime));
     out.push_str(&format!("  bridge: {}\n", live.dataplane));
     dpdk_text(out, &live.dpdk);
 }
@@ -641,6 +657,7 @@ mod tests {
                 huge_total: 8, huge_free: 0, huge_size_kb: 2048, nics: vec![],
             },
             dataplane: "no report yet".into(),
+            runtime: "ready yes, shaping generation 0123456789ab".into(),
             nodes: Some(4), devices: Some(6), csv_mtime: Some(80),
         };
         let out = render_status(Some(&st), &live, 100, 120);
@@ -663,6 +680,7 @@ mod tests {
         assert!(first.contains("has not run a cycle yet"));
         assert!(first.contains("DPDK"));
         assert!(first.contains("bridge: no report yet"));
+        assert!(first.contains("runtime: ready yes, shaping generation 0123456789ab"));
     }
 
     #[test]

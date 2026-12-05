@@ -238,7 +238,7 @@ When the rendered files differ from the files on disk:
 
 In the next cycles, until both checks pass:
 - **Control plane:** `<state_directory>/topology/topology_import.json` matches the written files (nodes, circuits, addresses, all four rates). Port `import_evidence.rs`.
-- **Dataplane:** ask the bridge analytics socket for its applied state. The applied generation changed after the import, and the applied circuit IDs equal the written circuit IDs. Port `worker_util::ipc::request_with_peer` and `Applied::from_report`. Do not port the per-field compare of `take_effect.rs`.
+- **Dataplane:** start this check after the control plane check passes. Read `<state_directory>/topology/topology_runtime_status.json`. The runtime must have `schema_version` 1 and `ready` true. Take its `shaping_generation` (64 hex characters). Then ask the bridge analytics socket for its applied state. The check passes when the applied generation is equal to `shaping_generation` and the applied circuit IDs are equal to the written circuit IDs. Generations are content hashes: a write that keeps the same world keeps the same generation, and this check passes for it. While the bridge has no report, the check waits. Port `worker_util::ipc::request_with_peer` and `Applied::from_report`, and the runtime check of `apply_evidence/verify.rs`. Do not port the per-field compare of `take_effect.rs`.
 
 If a check does not pass in 3 cycles: Telegram `apply_failed`, and the status shows which check waits. A failed request is sent again with a new nonce.
 
@@ -267,7 +267,7 @@ All commands need root.
 - Files: node count, device count, last change time.
 - Exclusions and warnings: counts for each rule; duplicate IPs; clients on the `default` speed.
 - Control plane: import matches (yes / waiting since).
-- Dataplane / DPDK: `libreqos-bridge` state and uptime; engine and queue mode from `bridge.env` (a large warning for `observe`: no shaping); hugepages total and free (`/proc/meminfo`); DPDK-bound NICs (PCI address and driver, from sysfs); applied generation; applied circuits / expected / capacity.
+- Dataplane / DPDK: `libreqos-bridge` state and uptime; engine and queue mode from `bridge.env` (a large warning for `observe`: no shaping); hugepages total and free (`/proc/meminfo`); DPDK-bound NICs (PCI address and driver, from sysfs); runtime ready (yes / no) and `shaping_generation` (first 12 characters); applied generation (first 12 characters); applied circuits / expected / capacity.
 - WANs (Phase 2): up or down, capacity, target %, actual %, clients.
 - Last error.
 
