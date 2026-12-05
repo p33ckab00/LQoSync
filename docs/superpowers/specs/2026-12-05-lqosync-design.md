@@ -240,7 +240,7 @@ In the next cycles, until both checks pass:
 - **Control plane:** `<state_directory>/topology/topology_import.json` matches the written files (nodes, circuits, addresses, all four rates). Port `import_evidence.rs`.
 - **Dataplane:** start this check after the control plane check passes. Read `<state_directory>/topology/topology_runtime_status.json`. The runtime must have `schema_version` 1 and `ready` true. Take its `shaping_generation` (64 hex characters). Then ask the bridge analytics socket for its applied state. The check passes when the applied generation is equal to `shaping_generation` and the applied circuit IDs are equal to the written circuit IDs. Generations are content hashes: a write that keeps the same world keeps the same generation, and this check passes for it. While the bridge has no report, the check waits. Port `worker_util::ipc::request_with_peer` and `Applied::from_report`, and the runtime check of `apply_evidence/verify.rs`. Do not port the per-field compare of `take_effect.rs`.
 
-If a check does not pass in 3 cycles: Telegram `apply_failed`, and the status shows which check waits. A failed request is sent again with a new nonce.
+If a check does not pass in 3 cycles: Telegram `apply_failed`, and the status shows which check waits. At this notice only, lqosync sends the import request again with a new nonce. After the notice, lqosync does not send more requests. It waits at the idle interval until both checks pass or a new write replaces the pending proof.
 
 ### 8.8 Telegram
 

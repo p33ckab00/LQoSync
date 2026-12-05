@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Waiting cycles before `apply_failed` and a new import request.
+/// Waiting cycles before `apply_failed` and the one new import request.
 const MAX_WAIT_CYCLES: u32 = 3;
 
 pub struct Paths {
@@ -74,6 +74,9 @@ pub struct CycleReport {
     /// True when the `apply_failed` notice is due: the first repeat request of a pending.
     #[serde(default)]
     pub apply_failed: bool,
+    /// True when the pending had its `apply_failed` notice. The loop then waits the idle interval.
+    #[serde(default)]
+    pub notified: bool,
     /// For each name in `summary.updated`: the changed CSV columns.
     #[serde(skip)]
     pub updated_columns: Vec<String>,
@@ -246,7 +249,7 @@ async fn cycle<C: Connector>(
 }
 
 /// Check a pending import. Both checks pass: remove it. Else count the cycle;
-/// at the limit, ask for the import again.
+/// at the limit, send the notice and ask for the import again one time. After that, only wait.
 async fn prove(
     p: &Paths,
     pd: &mut Pending,
@@ -289,18 +292,18 @@ async fn prove(
     })
     .collect();
     rep.summary.waiting = Some(format!("{} since {}", open.join(", "), pd.since));
-    if !fresh {
+    if !fresh && !pd.notified {
         pd.cycles += 1;
         if pd.cycles >= MAX_WAIT_CYCLES {
-            pd.cycles = 0;
             pd.nonce = random_id()?;
-            // One notice for each pending; the request repeats.
-            rep.apply_failed = !pd.notified;
+            rep.apply_failed = true;
             pd.notified = true;
+            rep.notified = true;
             save_pending(&path, pd)?;
             return request_import(&p.lqos_state, now, &pd.nonce);
         }
     }
+    rep.notified = pd.notified;
     save_pending(&path, pd)
 }
 
@@ -482,6 +485,17 @@ async fn old_service_stopped(systemctl: &str) -> Result<()> {
     Ok(())
 }
 
+/// The active interval while a change or an open proof waits.
+/// The idle interval when nothing waits, or after the `apply_failed` notice.
+fn wait_secs(rt: &crate::settings::Runtime, r: &CycleReport) -> u64 {
+    let open = r.control_plane.open() || r.dataplane.open();
+    if r.changed || (open && !r.notified) {
+        rt.scan_interval_active
+    } else {
+        rt.scan_interval_idle
+    }
+}
+
 /// The service loop. SIGTERM or SIGINT stops it after the current cycle.
 pub async fn run(s: Settings, p: Paths) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -502,12 +516,7 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
         for (ev, sum) in notices(&report, &mut last_errors) {
             notify(&s, ev, &sum).await;
         }
-        let busy = report.changed || report.control_plane.open() || report.dataplane.open();
-        let wait = if busy {
-            s.runtime.scan_interval_active
-        } else {
-            s.runtime.scan_interval_idle
-        };
+        let wait = wait_secs(&s.runtime, &report);
         let status = Status {
             pid: std::process::id(),
             started,
@@ -855,14 +864,17 @@ mod tests {
             failed.push(r.apply_failed);
             nonces.push(pending(&e.p).nonce);
         }
-        // The request repeats every 3 waiting cycles; the notice is sent once.
+        // After 3 waiting cycles: one notice and one new request. After that it only waits.
         assert_eq!(failed, [false, false, true, false, false, false]);
         assert_ne!(nonces[2], first.nonce);
-        assert_ne!(nonces[5], nonces[2]);
+        assert_eq!(nonces[5], nonces[2]);
         let now = pending(&e.p);
-        assert_eq!(now.cycles, 0);
+        assert!(now.notified);
         assert_eq!(now.since, T0);
         assert!(read(&req).contains(&now.nonce));
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 140, true).await;
+        assert!(r.notified && !r.apply_failed);
+        assert_eq!(wait_secs(&s.runtime, &r), s.runtime.scan_interval_idle);
     }
 
     #[tokio::test]
@@ -1049,6 +1061,19 @@ mod tests {
             events(&notices(&r, &mut last)),
             [Event::Changes, Event::Errors]
         );
+    }
+
+    #[test]
+    fn open_proof_uses_the_active_interval_until_the_notice() {
+        let rt = settings().runtime;
+        let mut r = CycleReport::default();
+        assert_eq!(wait_secs(&rt, &r), rt.scan_interval_idle);
+        r.dataplane = Check::Waiting { since: 1 };
+        assert_eq!(wait_secs(&rt, &r), rt.scan_interval_active);
+        r.notified = true;
+        assert_eq!(wait_secs(&rt, &r), rt.scan_interval_idle);
+        r.changed = true;
+        assert_eq!(wait_secs(&rt, &r), rt.scan_interval_active);
     }
 
     #[tokio::test]
