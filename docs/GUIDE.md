@@ -168,7 +168,7 @@ The output has these sections:
 - **WARNINGS.** This section shows only when there is a warning. Read it first.
 - **Service.** The systemd state, the time of the last cycle and the time of the next cycle.
 - **Routers.** The state of each router and its client counts.
-- **WANs.** One line for each WAN: state, capacity, target share, actual share and client count. The `balance moves:` line shows the number of clients that the last cycle moved to balance the WANs. The `writer:` line shows `off`, `written N`, `held: N removals (other changes written)` or `error: ...`. Below it are the WAN events of the last cycle. If the writer did not write the change, an event ends with `(writer <state>)`. Section 10 tells how to set it up.
+- **WANs.** One line for each WAN: state, capacity, target share, actual share and client count. The `balance moves:` line shows the number of clients that the last cycle moved to balance the WANs. In `check`, it shows the clients that the next written cycle moves. The `writer:` line shows `off`, `written N`, `held: N removals (other changes written)` or `error: ...`. Below it are the WAN events of the last cycle. If the writer did not write the change, an event ends with `(writer <state>)`. Section 10 tells how to set it up.
 - **Exclusions.** The number of clients that each `[exclude]` rule removed.
 - **Control plane.** `ok` means that LibreQoS imported the files that `lqosync` wrote.
 - **Last error.** The error of the last cycle, if there is one.
@@ -424,7 +424,7 @@ CAUTION: Old Phase 1 example keys in `/opt/lqosync/settings.toml` stop the Phase
 
 Procedure:
 
-0. Install the Phase 2 build (section 7) with `enabled = false` in `[writer]`. Run `sudo lqosync restart`. Then monitor `sudo lqosync status` and `sudo lqosync check`. Before step 6, the `balance moves:` line must show 0.
+0. Install the Phase 2 build (section 7) with `enabled = false` in `[writer]`. Run `sudo lqosync restart`. Then monitor `sudo lqosync status` and `sudo lqosync check`. With the writer off, the service moves no client.
 1. Make the write group and the write user on the core router:
 
    ```
@@ -453,7 +453,7 @@ Procedure:
           in-interface-list=DOWNSTREAM comment="PBR: via-WAN2 -> wan2-rt (lqosync)" place-before=5
       ```
 
-6. Set `enabled = true` in `[writer]` in `settings.toml`. Then run `sudo lqosync restart`.
+6. Run `sudo lqosync check` and read the `balance moves:` line. `lqosync` moves these clients when it writes the lists for the first time (not more than `max_moves_per_cycle`). Each client that moves loses its open connections. Then set `enabled = true` in `[writer]` in `settings.toml` and run `sudo lqosync restart`.
 7. On the core router, run:
 
    ```

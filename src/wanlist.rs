@@ -96,8 +96,7 @@ pub fn held(p: &ListPlan, owned: usize, w: &Writer) -> bool {
 
 /// Order set, remove (with replace olds), add (with replace news). A RouterOS refusal of one
 /// entry (`!trap`, e.g. a manual entry with the same address) does not stop the other writes;
-/// any other error stops them. Error: `N of M writes failed; first: <error>` (N counts the
-/// writes not done).
+/// any other error stops them. Error: `N of M writes not done; first error: <error>`.
 pub async fn apply<S: RouterSession>(s: &mut S, p: &ListPlan) -> Result<usize, String> {
     let total = p.set.len() + p.add.len() + p.remove.len() + 2 * p.replace.len();
     let (mut done, mut first) = (0, None);
@@ -139,7 +138,7 @@ pub async fn apply<S: RouterSession>(s: &mut S, p: &ListPlan) -> Result<usize, S
     match first {
         None => Ok(done),
         Some(e) => Err(format!(
-            "{} of {total} writes failed; first: {e}",
+            "{} of {total} writes not done; first error: {e}",
             total - done
         )),
     }
@@ -460,7 +459,7 @@ mod tests {
             ..Fake::default()
         };
         let e = apply(&mut f, &mixed()).await.unwrap_err();
-        assert_eq!(e, "2 of 3 writes failed; first: timeout: x");
+        assert_eq!(e, "2 of 3 writes not done; first error: timeout: x");
         assert_eq!(f.calls, ["set"]);
     }
 
@@ -475,7 +474,7 @@ mod tests {
         let e = apply(&mut f, &p).await.unwrap_err();
         assert_eq!(
             e,
-            "1 of 4 writes failed; first: router error: failure: already have such entry"
+            "1 of 4 writes not done; first error: router error: failure: already have such entry"
         );
         assert_eq!(f.calls, ["set", "remove", "add", "add"]);
     }

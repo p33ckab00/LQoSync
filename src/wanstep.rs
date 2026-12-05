@@ -57,9 +57,10 @@ pub async fn wan_step<C: Connector>(
     };
     let path = p.state.join("wan.json");
     let mut st = load(&path, &mut r.warnings);
-    // A balance move changes a home; with no write it would pile up in wan.json.
+    // A balance move changes a home; a writer-off cycle would pile them up in wan.json.
+    // Check balances its unsaved copy: a preview of the first written cycle.
     // No balance in the first run: it adopts the WAN that each client uses today.
-    let balance = write && s.writer.enabled && !st.home.is_empty();
+    let balance = (!write || s.writer.enabled) && !st.home.is_empty();
     let planned = plan(
         s,
         &snap,
@@ -506,13 +507,22 @@ mod tests {
         let c = core(true);
         let m = unbalanced();
         for _ in 0..5 {
-            step(&settings(false), &c, &p, &m, true).await;
-            assert_eq!(homes_on(&p, "WAN1"), 0);
+            let r = step(&settings(false), &c, &p, &m, true).await;
+            assert_eq!((r.moves, homes_on(&p, "WAN1")), (0, 0));
         }
-        step(&settings(true), &c, &p, &m, true).await;
-        let moved = homes_on(&p, "WAN1");
+        // Check previews the balance of the first written cycle and saves nothing.
+        let saved = std::fs::read(p.state.join("wan.json")).unwrap();
         let max = settings(true).balance.max_moves_per_cycle;
-        assert!(moved > 0 && moved <= max, "{moved}");
+        let r = step(&settings(false), &c, &p, &m, false).await;
+        assert!(r.moves > 0 && r.moves <= max, "{}", r.moves);
+        assert!(
+            r.changes.iter().any(|x| x.contains("via-WAN1")),
+            "{:?}",
+            r.changes
+        );
+        assert_eq!(std::fs::read(p.state.join("wan.json")).unwrap(), saved);
+        step(&settings(true), &c, &p, &m, true).await;
+        assert_eq!(homes_on(&p, "WAN1"), r.moves);
     }
 
     #[tokio::test]

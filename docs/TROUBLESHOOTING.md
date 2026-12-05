@@ -346,7 +346,7 @@ Fix: remove the `[[wan]]` blocks with `check_target` or `ether1-WAN1`. Remove `d
 Cause: one write would remove more entries than `max_removed` or `max_removed_percent` allow. `lqosync` does not remove the entries. It writes the other changes (new entries and WAN moves).
 Fix: run `sudo lqosync check` and read the `WAN list changes`. If the removals are correct, increase the limits in `[writer]` and run `sudo lqosync restart`. The next cycle tries again.
 
-### `writer: error: N of M writes failed; first: router error: failure: already have such entry`
+### `writer: error: N of M writes not done; first error: router error: failure: already have such entry`
 
 Cause: a `via-` list has a manual entry with the address of a client. The router refuses the `lqosync` entry. `lqosync` writes the other entries.
 Fix: on the core router, find the manual entry: `/ip firewall address-list print where list~"^via-" and !(comment~"^lqosync: ")`. Remove it. The next cycle writes the entry.
