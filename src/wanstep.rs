@@ -104,6 +104,12 @@ pub async fn wan_step<C: Connector>(
     };
     // A failed write retries after the active interval, not the idle one.
     r.busy |= r.writer.starts_with("error");
+    // An event names a move; say so when the lists do not show it yet.
+    if !(r.writer.starts_with("written ") || r.writer.ends_with("(other changes written)")) {
+        for e in &mut r.events {
+            e.push_str(&format!(" (writer {})", r.writer));
+        }
+    }
     if let Err(e) = save(&p.state, &path, &st) {
         r.warnings.push(format!("{e:#}"));
     }
@@ -533,6 +539,26 @@ mod tests {
         let text = wan_message(&r.events);
         assert!(text.starts_with("<b>lqosync: wan</b>"), "{text}");
         assert!(text.contains("WAN1 down"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn unwritten_event_names_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let r = step(&settings(false), &core(false), &p, &memory(), true).await;
+        assert_eq!(r.events, ["WAN1 down: 1 clients moved to WAN2 (writer off)"]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let c = Core {
+            fail: true,
+            ..core(false)
+        };
+        let r = step(&settings(true), &c, &p, &memory(), true).await;
+        assert!(r.writer.starts_with("error: "), "{}", r.writer);
+        assert_eq!(
+            r.events,
+            [format!("WAN1 down: 1 clients moved to WAN2 (writer {})", r.writer)]
+        );
     }
 
     #[tokio::test]
