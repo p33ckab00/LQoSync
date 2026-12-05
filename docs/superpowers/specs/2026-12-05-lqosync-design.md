@@ -336,6 +336,8 @@ The router chooses the route of each packet by its source address. A client that
 - Basis: the sum of the Max download rates of the online clients on each WAN, against the WAN capacity. The node of a client does not matter. With two WANs of 320M, the target is 50/50.
 - A new client goes to the up WAN with the largest gap below its target share.
 - A client stays on its home WAN while each WAN is within `tolerance_pct` of its target. Outside the tolerance, move up to `max_moves_per_cycle` clients each cycle, smallest plan first. A move changes the home WAN.
+- Owner decision: balance moves are allowed at any time of day.
+- Owner decision: a client that reconnects goes back to its home WAN in the next cycle, unless that WAN is down. Then it goes to an up WAN, and it returns at failback.
 
 ### 10.4 Failover and failback
 
