@@ -54,6 +54,20 @@ All commands need root. Use `sudo`.
 
 State files are in `/var/lib/lqosync/`. Backups are in `/var/lib/lqosync/backups/`.
 
+### IDs
+
+`ids.json` keeps the circuit IDs and the device IDs.
+At the first run, lqosync takes the IDs from the live `ShapedDevices.csv`.
+A client that is offline at the first run gets new IDs when it comes back.
+
+If `ids.json` is corrupt, do these steps:
+
+1. Run `sudo lqosync stop`.
+2. Run `sudo mv /var/lib/lqosync/ids.json /var/lib/lqosync/ids.json.bad`.
+3. Make sure that all routers are online. The first run stops when a router is offline.
+4. Run `sudo lqosync start`.
+   The first run takes the IDs from the live `ShapedDevices.csv` again.
+
 ## Cutover from lqosync3
 
 Do these steps in order.
@@ -66,6 +80,12 @@ Do these steps in order.
 1. Run `sudo lqosync check` while `lqosync3` is still running.
    Compare the output with the current files.
    The node names, node IDs and circuit IDs must be the same.
+   Make sure that the DHCP rates are the same as today.
+   The live CSV has 35M for `LibreQoEMgt`, but the `lqosync3` settings have 25M.
+   If the owner confirms 35M, use 35M in step 0.
+   lqosync reads the lease comment first (`lease_comment`).
+   A free-text lease comment with a number and `m` (for example `Room 5m`) now sets the speed.
+   Look for these clients in the `Updated` list.
 2. Get the go from the owner.
    Run `sudo systemctl disable --now lqosync3.service lqosync3-web.service lqosync3-web-broker.service`.
 3. Run `sudo lqosync enable`.
