@@ -3,11 +3,11 @@
 use crate::collect::{Client, Kind};
 use crate::memory::{Entry, Memory, mem_key};
 use crate::settings::Settings;
-use crate::speed::{Rate, circuit_rates, fmt_rate, parse_rate};
+use crate::speed::{Rate, circuit_rates, fmt_rate, parse_rate, round3};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Row {
@@ -53,10 +53,6 @@ pub struct Output {
 
 const NODE_FLOOR: f64 = 0.2;
 
-fn round3(x: f64) -> f64 {
-    format!("{x:.3}").parse().unwrap_or(x)
-}
-
 fn client_row(c: &Client, min_pct: f64, circuit_id: &str, device_id: &str) -> Row {
     let r = circuit_rates(c.max, min_pct);
     Row {
@@ -79,7 +75,15 @@ fn client_row(c: &Client, min_pct: f64, circuit_id: &str, device_id: &str) -> Ro
     }
 }
 
+/// Memory changes only when this returns Ok.
 pub fn build(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Result<Output> {
+    let mut work = mem.clone();
+    let out = build_on(s, clients, &mut work, now)?;
+    *mem = work;
+    Ok(out)
+}
+
+fn build_on(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Result<Output> {
     let mut warnings = Vec::new();
 
     // Duplicate IPv4: the first router in settings wins, then the first client.
@@ -108,7 +112,7 @@ pub fn build(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Re
     }
 
     // Refresh memory: seen clients get a new row, old unseen ones expire.
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     for c in kept {
         let key = mem_key(c);
         let (cid, did) = match mem.entries.get(&key) {
@@ -136,7 +140,7 @@ pub fn build(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Re
                 kind: c.kind,
             },
         );
-        seen.push(key);
+        seen.insert(key);
     }
     let grace = s.runtime.grace_seconds;
     mem.entries
@@ -145,8 +149,23 @@ pub fn build(s: &Settings, clients: &[Client], mem: &mut Memory, now: u64) -> Re
     // Rows and node sums from every entry that has a row.
     let mut rows = Vec::new();
     let mut nodes: BTreeMap<String, (String, Kind, Rate)> = BTreeMap::new();
-    for e in mem.entries.values() {
+    // A live client owns its address; a kept row with the same address is skipped.
+    let live_ip: BTreeMap<&str, &String> = mem
+        .entries
+        .iter()
+        .filter(|(k, _)| seen.contains(*k))
+        .filter_map(|(k, e)| e.row.as_ref().map(|r| (r.ipv4.as_str(), k)))
+        .filter(|(ip, _)| !ip.is_empty())
+        .collect();
+    for (k, e) in &mem.entries {
         let Some(row) = &e.row else { continue };
+        if let Some(owner) = live_ip.get(row.ipv4.as_str()).filter(|o| **o != k) {
+            warnings.push(format!(
+                "duplicate IPv4 {}: kept row {} dropped, live client {} owns it",
+                row.ipv4, row.circuit_name, owner
+            ));
+            continue;
+        }
         let n = nodes.entry(e.node.clone()).or_insert((
             e.node_id.clone(),
             e.kind,
@@ -365,13 +384,70 @@ mod tests {
     }
 
     #[test]
+    fn live_client_beats_kept_row_with_same_ip() {
+        let s = settings();
+        let mut m = Memory::default();
+        let old = client("R", "old", Kind::Dhcp, "N", "10.0.0.1", 5.0);
+        build(&s, &[old], &mut m, 100).unwrap();
+        let new = client("R", "new", Kind::Dhcp, "N", "10.0.0.1", 7.0);
+        let o = build(&s, &[new], &mut m, 130).unwrap();
+        assert_eq!(o.rows.len(), 1);
+        assert_eq!(o.rows[0].circuit_name, "new");
+        assert_eq!(o.network["N"]["downloadBandwidthMbps"], 7.0);
+        assert!(o.warnings.iter().any(|w| w.contains("10.0.0.1")));
+        assert_eq!(m.entries.len(), 2);
+    }
+
+    #[test]
+    fn dedupe_loser_in_grace_does_not_return() {
+        let mut s = settings();
+        let first = s.router[0].name.clone();
+        let mut two: Settings = toml::from_str(EX).unwrap();
+        let mut r2 = two.router.remove(0);
+        r2.name = "Second".into();
+        s.router.push(r2);
+        let cs = [
+            client(&first, "win", Kind::Dhcp, "N", "10.0.0.1", 5.0),
+            client("Second", "lose", Kind::Dhcp, "N", "10.0.0.1", 5.0),
+        ];
+        let mut m = Memory::default();
+        build(&s, &cs, &mut m, 100).unwrap();
+        let o = build(&s, &cs, &mut m, 130).unwrap();
+        assert_eq!(o.rows.len(), 1);
+        assert_eq!(o.rows[0].circuit_name, "win");
+    }
+
+    #[test]
+    fn seed_name_pass_beats_earlier_mac_match() {
+        let csv = "Circuit ID,Circuit Name,Device ID,Device Name,Parent Node,Parent Node ID,Anchor Node ID,MAC,IPv4,IPv6,Download Min Mbps,Upload Min Mbps,Download Max Mbps,Upload Max Mbps,Comment\nA1,second,A2,d,N,i,,AA:BB,10.0.0.9,,1,1,2,2,\n";
+        let mut c1 = client("R", "first", Kind::Dhcp, "N", "", 5.0);
+        c1.mac = "AA:BB".into();
+        let c2 = client("R", "second", Kind::Dhcp, "N", "", 5.0);
+        let mut m = Memory::default();
+        let bad = seed_from_csv(&mut m, csv, &[c1.clone(), c2.clone()]);
+        assert_eq!(bad, 0);
+        assert_eq!(m.entries[&mem_key(&c2)].circuit_id, "A1");
+        assert!(!m.entries.contains_key(&mem_key(&c1)));
+    }
+
+    #[test]
+    fn seed_counts_unreadable_rows() {
+        let mut m = Memory::default();
+        let c = client("R", "a", Kind::Dhcp, "N", "", 5.0);
+        let bad = seed_from_csv(&mut m, "Wrong,Header\n1,2\n3,4\n", &[c]);
+        assert_eq!(bad, 2);
+    }
+
+    #[test]
     fn node_collision_is_an_error() {
         let s = settings();
         let a = client("R", "a", Kind::Dhcp, "N", "", 5.0);
         let mut b = client("R", "b", Kind::Dhcp, "N", "", 5.0);
         b.node_id = "other".into();
-        let e = build(&s, &[a, b], &mut Memory::default(), 1).err().unwrap();
+        let mut m = Memory::default();
+        let e = build(&s, &[a, b], &mut m, 1).err().unwrap();
         assert!(e.to_string().contains("node name collision: N"));
+        assert!(m.entries.is_empty());
     }
 
     #[test]

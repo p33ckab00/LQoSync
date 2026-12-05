@@ -15,7 +15,7 @@ pub struct Rate {
 const MIN_FLOOR: f64 = 0.1;
 const MAX_FLOOR: f64 = 0.2;
 
-fn round3(x: f64) -> f64 {
+pub fn round3(x: f64) -> f64 {
     format!("{x:.3}").parse().unwrap_or(x)
 }
 
