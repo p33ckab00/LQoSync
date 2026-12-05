@@ -80,7 +80,7 @@ fn glob(pattern: &str, text: &str) -> bool {
 }
 
 /// MAC text in the CSV form (upper case, colons), or None when it is not a MAC.
-fn norm_mac(s: &str) -> Option<String> {
+pub fn norm_mac(s: &str) -> Option<String> {
     let s = s.trim().to_ascii_uppercase().replace('-', ":");
     let ok = s.split(':').count() == 6
         && s.split(':')

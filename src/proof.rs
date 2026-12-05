@@ -72,13 +72,8 @@ impl Device {
         self.ipv6.sort_unstable();
         self.ipv6.dedup();
         // Only a real MAC gets one form. A username in the MAC column keeps its case.
-        let mac = self.mac.replace('-', ":");
-        if mac.split(':').count() == 6
-            && mac
-                .split(':')
-                .all(|o| o.len() == 2 && o.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            self.mac = mac.to_ascii_lowercase();
+        if let Some(mac) = crate::collect::norm_mac(&self.mac) {
+            self.mac = mac;
         }
         Ok(())
     }

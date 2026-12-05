@@ -1,7 +1,7 @@
 //! The `lqosync` command line: parse the words, run one command, print plain text.
 use crate::build::Row;
 use crate::collect::Kind;
-use crate::cycle::{Check, CycleReport, Paths, run, run_cycle};
+use crate::cycle::{Check, CycleReport, Paths, run, run_cycle, unix_now};
 use crate::dpdk::{Dpdk, dpdk_warnings, read_dpdk};
 use crate::mikrotik::MikrotikConnector;
 use crate::proof::{read_dataplane, read_runtime};
@@ -12,7 +12,7 @@ use crate::table::render_table;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 const SERVICE: &str = "lqosync.service";
 const BRIDGE_SERVICE: &str = "libreqos-bridge.service";
@@ -138,10 +138,6 @@ pub fn paths(s: &Settings) -> Paths {
         lqos_state: (&s.libreqos.state_directory).into(),
         socket: (&s.libreqos.analytics_socket).into(),
     }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Run one command line. Returns the exit code.

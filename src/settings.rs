@@ -80,13 +80,18 @@ pub struct SpeedCfg {
     pub rate_limit_order: String,
     pub profile_name_regex: String,
 }
+/// The speed source names, in the default order. Each list ends with `default`.
+const PPPOE_SOURCES: &[&str] = &["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"];
+const DHCP_SOURCES: &[&str] = &["lease_comment", "server_comment", "default"];
+const HOTSPOT_SOURCES: &[&str] = &["user_comment", "user_profile_rate_limit", "default"];
+
 impl Default for SpeedCfg {
     fn default() -> Self {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
         Self {
-            pppoe_sources: v(&["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"]),
-            dhcp_sources: v(&["lease_comment", "server_comment", "default"]),
-            hotspot_sources: v(&["user_comment", "user_profile_rate_limit", "default"]),
+            pppoe_sources: v(PPPOE_SOURCES),
+            dhcp_sources: v(DHCP_SOURCES),
+            hotspot_sources: v(HOTSPOT_SOURCES),
             pppoe_default: "10M/10M".into(),
             dhcp_default: "50M/50M".into(),
             hotspot_default: "10M/10M".into(),
@@ -239,9 +244,9 @@ pub fn validate(s: &Settings) -> Result<()> {
     }
     let c = &s.speed;
     for (name, list, allowed) in [
-        ("pppoe_sources", &c.pppoe_sources, &["secret_comment", "active_comment", "profile_comment", "profile_rate_limit", "profile_name", "default"][..]),
-        ("dhcp_sources", &c.dhcp_sources, &["lease_comment", "server_comment", "default"][..]),
-        ("hotspot_sources", &c.hotspot_sources, &["user_comment", "user_profile_rate_limit", "default"][..]),
+        ("pppoe_sources", &c.pppoe_sources, PPPOE_SOURCES),
+        ("dhcp_sources", &c.dhcp_sources, DHCP_SOURCES),
+        ("hotspot_sources", &c.hotspot_sources, HOTSPOT_SOURCES),
     ] {
         if let Some(bad) = list.iter().find(|n| !allowed.contains(&n.as_str())) {
             bail!("settings: speed.{name} has the unknown source \"{bad}\"");
