@@ -116,7 +116,8 @@ pub async fn wan_step<C: Connector>(
     r
 }
 
-/// Two attempts: a kept session can be dead, so a failed read connects once more.
+/// A kept session can be dead, so a failed read connects once more. With no kept session one
+/// attempt only: an unreachable core must not delay the cycle twice.
 async fn read<C: Connector>(
     c: &C,
     session: &mut Option<C::Session>,
@@ -124,7 +125,8 @@ async fn read<C: Connector>(
     s: &Settings,
 ) -> Result<CoreSnapshot, ReadError> {
     let mut last = ReadError::Protocol("no attempt".into());
-    for _ in 0..2 {
+    let tries = if session.is_some() { 2 } else { 1 };
+    for _ in 0..tries {
         if session.is_none() {
             let limit = CONNECT_TIMEOUT + PRINT_TIMEOUT;
             let conn = tokio::time::timeout(limit, c.connect(core))
@@ -223,10 +225,15 @@ mod tests {
         offline: bool,
         /// Each write command times out.
         fail: bool,
+        connects: Arc<Mutex<usize>>,
     }
-    struct Session(Core);
+    /// The second field: a dead session, each read fails.
+    struct Session(Core, bool);
     impl RouterSession for Session {
         async fn print(&mut self, path: &str, _p: &str) -> Result<Vec<RosRow>, ReadError> {
+            if self.1 {
+                return Err(ReadError::Protocol("dead".into()));
+            }
             Ok(self
                 .0
                 .tables
@@ -255,10 +262,11 @@ mod tests {
     impl Connector for Core {
         type Session = Session;
         async fn connect(&self, _r: &Router) -> Result<Session, ReadError> {
+            *self.connects.lock().unwrap() += 1;
             if self.offline {
                 return Err(ReadError::Unreachable("no route".into()));
             }
-            Ok(Session(self.clone()))
+            Ok(Session(self.clone(), false))
         }
     }
 
@@ -526,6 +534,19 @@ mod tests {
         assert!(r.changes.is_empty() && r.lines.is_empty() && !r.busy);
         assert!(!p.state.exists());
         assert!(calls(&c).is_empty());
+        assert_eq!(*c.connects.lock().unwrap(), 1, "no session: one attempt only");
+    }
+
+    #[tokio::test]
+    async fn dead_kept_session_connects_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(&dir);
+        let c = core(true);
+        let core_name = settings(false).core().unwrap().name.clone();
+        let mut sessions = BTreeMap::from([(core_name, Some(Session(c.clone(), true)))]);
+        let r = wan_step(&settings(false), &c, &mut sessions, &p, &memory(), &[], NOW, true).await;
+        assert_eq!(r.writer, "off");
+        assert_eq!(*c.connects.lock().unwrap(), 1);
     }
 
     #[tokio::test]
