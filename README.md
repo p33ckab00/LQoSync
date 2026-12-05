@@ -1,7 +1,8 @@
 # lqosync
 
 lqosync reads subscribers from MikroTik routers. It writes `network.json` and `ShapedDevices.csv` for LibreQoS.
-It runs as one systemd service and has one CLI. It replaces `lqosync3`.
+It runs as one systemd service.
+It has one CLI. It replaces `lqosync3`.
 
 ## Build
 
@@ -23,13 +24,13 @@ It does not enable or start the service.
 
 ## Settings
 
-`settings.toml` must have owner `root` and mode `0600`. Unknown keys are an error.
+`settings.toml` must have owner `root` and mode `0600`. `lqosync` stops if `settings.toml` has an unknown key.
 `settings.example.toml` has all keys. The sections are:
 
 - `[runtime]`: scan intervals, grace time, backup count.
 - `[libreqos]`: paths of the LibreQoS files.
 - `[speed]`: default speeds and speed sources.
-- `[capacity]`: node rate = sum of client maximum speeds x factor.
+- `[capacity]`: the node rate is the sum of the client maximum speeds times a factor.
 - `[exclude]`: rules that remove clients.
 - `[telegram]`: alert messages.
 - `[[router]]`: one block for each MikroTik router.
@@ -66,13 +67,13 @@ Do these steps in order.
    Compare the output with the current files.
    The node names, node IDs and circuit IDs must be the same.
 2. Get the go from the owner.
-   Stop and disable `lqosync3.service`, `lqosync3-web.service` and `lqosync3-web-broker.service`.
+   Run `sudo systemctl disable --now lqosync3.service lqosync3-web.service lqosync3-web-broker.service`.
 3. Run `sudo lqosync enable`.
    Run `sudo lqosync status` until the control plane and dataplane checks pass.
 
 ## Rollback
 
 1. Run `sudo lqosync disable`.
-2. Start `lqosync3` again.
+2. Run `sudo systemctl enable --now lqosync3.service lqosync3-web.service lqosync3-web-broker.service`.
 
-Use the backups in `/var/lib/lqosync/backups/` if a file is wrong.
+The backups are in `/var/lib/lqosync/backups/`. Use them if a file is wrong.

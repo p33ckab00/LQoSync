@@ -18,7 +18,7 @@ fi
 install -m 0755 "$bin" /usr/local/bin/lqosync
 install -m 0644 "$repo/deploy/lqosync.service" /etc/systemd/system/lqosync.service
 
-if [ ! -e /opt/lqosync/settings.toml ]; then
+if [ ! -e /opt/lqosync/settings.toml ] && [ ! -L /opt/lqosync/settings.toml ]; then
     install -m 0600 -o root -g root "$repo/settings.example.toml" /opt/lqosync/settings.toml
     echo "Created /opt/lqosync/settings.toml from the example."
 else
