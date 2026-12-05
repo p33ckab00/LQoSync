@@ -1,0 +1,20 @@
+[Unit]
+Description=lqosync: MikroTik sync for LibreQoS
+After=network-online.target libreqos-lqosd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lqosync run
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=120
+User=root
+NoNewPrivileges=yes
+ProtectSystem=full
+StateDirectory=lqosync
+ReadWritePaths=/var/lib/lqosync /opt/libreqos/src /opt/libreqos/state
+
+[Install]
+WantedBy=multi-user.target

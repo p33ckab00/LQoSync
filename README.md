@@ -1,0 +1,78 @@
+# lqosync
+
+lqosync reads subscribers from MikroTik routers. It writes `network.json` and `ShapedDevices.csv` for LibreQoS.
+It runs as one systemd service and has one CLI. It replaces `lqosync3`.
+
+## Build
+
+Run as the normal user:
+
+    cargo build --release
+
+## Install
+
+1. Build the program (see above).
+2. Run `sudo deploy/install.sh`.
+3. Edit `/opt/lqosync/settings.toml`.
+4. Run `sudo lqosync validate`.
+5. Run `sudo lqosync check`.
+
+The script installs `/usr/local/bin/lqosync` and `/etc/systemd/system/lqosync.service`.
+It creates `settings.toml` from `settings.example.toml` only when the file does not exist.
+It does not enable or start the service.
+
+## Settings
+
+`settings.toml` must have owner `root` and mode `0600`. Unknown keys are an error.
+`settings.example.toml` has all keys. The sections are:
+
+- `[runtime]`: cycle timing.
+- `[libreqos]`: paths of the LibreQoS files.
+- `[speed]`: default speeds and speed sources.
+- `[capacity]`: node rate = sum of client maximum speeds x factor.
+- `[exclude]`: rules that remove clients.
+- `[telegram]`: alert messages.
+- `[[router]]`: one block for each MikroTik router.
+- `[[wan]]`, `[balance]`, `[failover]`: Phase 2 settings.
+- `[writer]`: writer switches.
+
+## Commands
+
+All commands need root. Use `sudo`.
+
+| Command | Action |
+|---|---|
+| `lqosync run` | Service loop. systemd runs it. |
+| `lqosync enable` / `disable` | `systemctl enable --now` / `disable --now` |
+| `lqosync start` / `stop` / `restart` | Control the service |
+| `lqosync status` | Show service, routers, files, warnings, dataplane |
+| `lqosync check` | Read and render once. Show the changes. Write nothing. |
+| `lqosync validate` | Check `settings.toml`, its mode and the router logins |
+| `lqosync nodes` | Table of `network.json` |
+| `lqosync devices [TEXT] [--type ppp\|dhcp\|hotspot] [--node NAME]` | Table of `ShapedDevices.csv` |
+
+State files are in `/var/lib/lqosync/`. Backups are in `/var/lib/lqosync/backups/`.
+
+## Cutover from lqosync3
+
+Do these steps in order.
+
+0. On `FSEHub-Distro`, put the speed of each DHCP server in its comment.
+   The current speeds are: LAN 50M, Wifi5Soft 100M, LibreQoEMgt 25M, ipoevlan10 50M.
+   Example: `/ip dhcp-server set Wifi5Soft comment="100M/100M"`.
+   The `server_comment` source reads these comments.
+   If you skip this step, DHCP clients without a lease comment get `dhcp_default`.
+1. Run `sudo lqosync check` while `lqosync3` is still running.
+   Compare the output with the current files.
+   The node names, node IDs and circuit IDs must be the same.
+2. Get the go from the owner.
+   Stop and disable `lqosync3.service`, `lqosync3-web.service` and `lqosync3-web-broker.service`.
+3. Run `sudo lqosync enable`.
+   Run `sudo lqosync status` until the control plane and dataplane checks pass.
+
+## Rollback
+
+1. Run `sudo lqosync disable`.
+2. Start `lqosync3` again.
+
+Use the backups in `/var/lib/lqosync/backups/` if a file is wrong.
