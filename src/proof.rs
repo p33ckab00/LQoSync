@@ -1,5 +1,6 @@
 //! Proof that LibreQoS imported the written pair and that the bridge applied it.
 //! Ported from lqosync3 `import_evidence.rs`, `worker_util/ipc.rs` and `apply_evidence.rs`.
+//! The bridge report also has `content_key` and `desired_world_content_key`. lqosync does not use them.
 use crate::build::Row;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -249,6 +250,8 @@ struct Report {
 }
 
 /// True when the bridge applied a new generation with exactly the circuits of `rows`.
+/// `before = None` accepts any generation. The caller records None only from `Ok(None)`
+/// of `read_dataplane` (no report yet). A failed read must not start a pending proof.
 pub fn dataplane_ok(d: &Dataplane, before: Option<&str>, rows: &[Row]) -> bool {
     let want: BTreeSet<String> = rows
         .iter()
@@ -258,7 +261,8 @@ pub fn dataplane_ok(d: &Dataplane, before: Option<&str>, rows: &[Row]) -> bool {
 }
 
 /// Ask the bridge analytics socket for its applied state. Time limit: 2 s.
-pub async fn read_dataplane(socket: &Path) -> anyhow::Result<Dataplane> {
+/// `Ok(None)`: the bridge has no report yet. All other failures are errors.
+pub async fn read_dataplane(socket: &Path) -> anyhow::Result<Option<Dataplane>> {
     let (state, peer_pid): (State, u32) = request_with_peer(
         socket,
         "state",
@@ -266,9 +270,9 @@ pub async fn read_dataplane(socket: &Path) -> anyhow::Result<Dataplane> {
     )
     .await?;
     match state {
-        State::Report(report) => from_report(report, peer_pid),
-        // Producer text can hold subscriber identifiers. Keep it out of errors.
-        State::Unavailable(_) => anyhow::bail!("native acknowledgement unavailable"),
+        State::Report(report) => from_report(report, peer_pid).map(Some),
+        // The producer text is not kept: it can hold subscriber identifiers.
+        State::Unavailable(_) => Ok(None),
     }
 }
 
@@ -335,10 +339,13 @@ const MAX_SNAPSHOT: usize = 2 * 1024 * 1024;
 /// Read up to 4 header bytes and the descriptors that come with them.
 fn receive(stream: &UnixStream, header: &mut [u8; 4]) -> std::io::Result<(usize, Vec<OwnedFd>)> {
     // Linux permits at most 253 SCM_RIGHTS descriptors in one message.
-    const MAX_FDS: u32 = 253 * std::mem::size_of::<libc::c_int>() as u32;
-    // SAFETY: the buffers live for the call; the kernel writes only inside them.
+    const FD_BYTES: u32 = 253 * std::mem::size_of::<libc::c_int>() as u32;
+    // SAFETY: the iovec and the aligned control buffer live for the call, and the kernel
+    // writes only inside them. CMSG_FIRSTHDR/NXTHDR stay inside msg_controllen. The data
+    // length is cmsg_len minus the header (saturating), so reads stay inside that cmsg.
+    // Each SCM_RIGHTS descriptor is new and owned only by us, so from_raw_fd takes it once.
     unsafe {
-        let space = libc::CMSG_SPACE(MAX_FDS) as usize;
+        let space = libc::CMSG_SPACE(FD_BYTES) as usize;
         let mut control = vec![0u64; space.div_ceil(8)];
         let mut iov = libc::iovec {
             iov_base: header.as_mut_ptr().cast(),
@@ -359,9 +366,8 @@ fn receive(stream: &UnixStream, header: &mut [u8; 4]) -> std::io::Result<(usize,
         while !c.is_null() {
             if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
                 let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
-                let len = (*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                let len = ((*c).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
                 for i in 0..len / std::mem::size_of::<libc::c_int>() {
-                    // SCM_RIGHTS gives ownership of each new descriptor.
                     fds.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
                 }
             }
@@ -541,10 +547,10 @@ mod tests {
         assert!(dataplane_ok(&d, None, &[row("C1"), row("C1"), row("C2")]));
     }
 
-    /// Send bytes with one descriptor, as the bridge sends the first header byte.
-    fn send_with_fd(socket: i32, bytes: &[u8], fd: i32) {
-        let size = std::mem::size_of::<libc::c_int>() as u32;
-        // SAFETY: the control buffer is aligned and large enough for one descriptor.
+    /// Send bytes with these descriptors, as the bridge sends the first header byte.
+    fn send_with_fds(socket: i32, bytes: &[u8], fds: &[i32]) {
+        let size = std::mem::size_of_val(fds) as u32;
+        // SAFETY: the control buffer is aligned and large enough for all descriptors.
         unsafe {
             let mut iov = libc::iovec {
                 iov_base: bytes.as_ptr() as *mut _,
@@ -555,19 +561,32 @@ mod tests {
             let mut msg: libc::msghdr = std::mem::zeroed();
             msg.msg_iov = &mut iov;
             msg.msg_iovlen = 1;
-            msg.msg_control = control.as_mut_ptr().cast();
-            msg.msg_controllen = space as _;
-            let c = libc::CMSG_FIRSTHDR(&msg);
-            (*c).cmsg_level = libc::SOL_SOCKET;
-            (*c).cmsg_type = libc::SCM_RIGHTS;
-            (*c).cmsg_len = libc::CMSG_LEN(size) as _;
-            libc::CMSG_DATA(c).cast::<libc::c_int>().write_unaligned(fd);
+            if !fds.is_empty() {
+                msg.msg_control = control.as_mut_ptr().cast();
+                msg.msg_controllen = space as _;
+                let c = libc::CMSG_FIRSTHDR(&msg);
+                (*c).cmsg_level = libc::SOL_SOCKET;
+                (*c).cmsg_type = libc::SCM_RIGHTS;
+                (*c).cmsg_len = libc::CMSG_LEN(size) as _;
+                let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
+                for (i, fd) in fds.iter().enumerate() {
+                    data.add(i).write_unaligned(*fd);
+                }
+            }
             assert!(libc::sendmsg(socket, &msg, 0) > 0);
         }
     }
 
+    type Served = (tempfile::TempDir, std::thread::JoinHandle<()>);
+
     /// A fake bridge: it answers one `state` request with these snapshot bytes.
-    fn serve(payload: Vec<u8>) -> (tempfile::TempDir, std::thread::JoinHandle<()>) {
+    fn serve(payload: Vec<u8>) -> Served {
+        serve_with(payload, "state", None, 1)
+    }
+
+    /// A fake bridge with a reply kind, a snapshot_len (None: the real length) and a descriptor count.
+    fn serve_with(payload: Vec<u8>, kind: &str, length: Option<usize>, count: usize) -> Served {
+        let kind = kind.to_owned();
         let dir = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(dir.path().join("analytics.sock")).unwrap();
         let file_path = dir.path().join("snapshot.cbor");
@@ -583,12 +602,13 @@ mod tests {
             let file = std::fs::File::open(&file_path).unwrap();
             let mut reply = Vec::new();
             ciborium::into_writer(
-                &json!({"kind":"state","snapshot_len":payload.len()}),
+                &json!({"kind":kind,"snapshot_len":length.unwrap_or(payload.len())}),
                 &mut reply,
             )
             .unwrap();
             let header = (reply.len() as u32).to_be_bytes();
-            send_with_fd(socket.as_raw_fd(), &header[..1], file.as_raw_fd());
+            let fds = vec![file.as_raw_fd(); count];
+            send_with_fds(socket.as_raw_fd(), &header[..1], &fds);
             let _ = socket.write_all(&header[1..]);
             let _ = socket.write_all(&reply);
         });
@@ -601,7 +621,7 @@ mod tests {
         out
     }
 
-    async fn read_served(payload: Vec<u8>) -> anyhow::Result<Dataplane> {
+    async fn read_served(payload: Vec<u8>) -> anyhow::Result<Option<Dataplane>> {
         let (dir, server) = serve(payload);
         let result = read_dataplane(&dir.path().join("analytics.sock")).await;
         server.join().unwrap();
@@ -611,7 +631,7 @@ mod tests {
     #[tokio::test]
     async fn read_dataplane_reads_the_applied_report() {
         let report = std::fs::read("tests/fixtures/state_report.cbor").unwrap();
-        let d = read_served(report).await.unwrap();
+        let d = read_served(report).await.unwrap().unwrap();
         assert_eq!(d.generation, "g1");
         assert_eq!(d.circuits, BTreeSet::from(["C1".into(), "C2".into()]));
         assert_eq!(d.capacity, Some(1000));
@@ -624,7 +644,7 @@ mod tests {
     #[tokio::test]
     async fn bad_report_schema_is_an_error() {
         let tx = json!({"schema_version":6,"generation":"g1","leaf_ops":[]});
-        assert!(read_served(report(1, tx.clone())).await.is_ok());
+        assert!(read_served(report(1, tx.clone())).await.unwrap().is_some());
         let e = read_served(report(2, tx)).await.unwrap_err();
         assert_eq!(e.to_string(), "unsupported applied report");
     }
@@ -632,19 +652,74 @@ mod tests {
     #[tokio::test]
     async fn bad_bridge_replies_are_errors() {
         let leaf = json!({"op":"upsert","circuit_id":"C1"});
-        for tx in [
-            json!({"schema_version":6,"generation":"g2","leaf_ops":[]}),
-            json!({"schema_version":0,"generation":"g1","leaf_ops":[]}),
-            json!({"schema_version":6,"generation":"g1"}),
-            json!({"schema_version":6,"generation":"g1","leaf_ops":[leaf, leaf]}),
+        for (tx, want) in [
+            (
+                json!({"schema_version":6,"generation":"g2","leaf_ops":[]}),
+                "applied transaction identity mismatch",
+            ),
+            (
+                json!({"schema_version":0,"generation":"g1","leaf_ops":[]}),
+                "invalid transaction schema identifier",
+            ),
+            (
+                json!({"schema_version":6,"generation":"g1"}),
+                "leaf_ops is not an array",
+            ),
+            (
+                json!({"schema_version":6,"generation":"g1","leaf_ops":[leaf, leaf]}),
+                "duplicate leaf_ops identity",
+            ),
         ] {
-            assert!(read_served(report(1, tx)).await.is_err());
+            let e = read_served(report(1, tx)).await.unwrap_err();
+            assert_eq!(e.to_string(), want);
         }
-        assert!(read_served(vec![0xff, 0xff]).await.is_err(), "bad CBOR");
-        let e = read_served(cbor(&json!({"Unavailable":"private-subscriber-reference"})))
-            .await
-            .unwrap_err();
-        assert!(!format!("{e:#}").contains("private"), "{e:#}");
+        let e = read_served(vec![0xff, 0xff]).await.unwrap_err();
+        assert_eq!(e.to_string(), "invalid analytics CBOR");
+    }
+
+    #[tokio::test]
+    async fn unavailable_is_no_report_yet() {
+        let state = cbor(&json!({"Unavailable":"private-subscriber-reference"}));
+        assert!(read_served(state).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn ipc_rejects_bad_descriptors_sizes_and_kinds() {
+        let report = std::fs::read("tests/fixtures/state_report.cbor").unwrap();
+        let n = report.len();
+        for (kind, length, count, want) in [
+            ("state", None, 0, "analytics reply needs one descriptor"),
+            ("state", None, 2, "analytics reply needs one descriptor"),
+            ("state", Some(0), 1, "analytics snapshot too large"),
+            (
+                "state",
+                Some(MAX_SNAPSHOT + 1),
+                1,
+                "analytics snapshot too large",
+            ),
+            (
+                "state",
+                Some(n + 1),
+                1,
+                "invalid analytics descriptor length",
+            ),
+            ("health", None, 1, "unexpected analytics reply kind"),
+        ] {
+            let (dir, server) = serve_with(report.clone(), kind, length, count);
+            let e = read_dataplane(&dir.path().join("analytics.sock"))
+                .await
+                .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(e.to_string(), want, "{kind}/{length:?}/{count}");
+            // Both sides must close every received descriptor after a failure.
+            let file = dir.path().join("snapshot.cbor");
+            let open = std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|p| p == file))
+                .count();
+            assert_eq!(open, 0, "descriptor leak for {kind}/{length:?}/{count}");
+        }
     }
 
     #[tokio::test]
