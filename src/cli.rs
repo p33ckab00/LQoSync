@@ -448,8 +448,24 @@ async fn status(s: &Settings) -> String {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs()),
     };
-    let st = Status::load(&p.state).ok();
-    render_status(st.as_ref(), &live, unix_now(), s.runtime.scan_interval_idle)
+    let st = load_status(&p.state);
+    render_status(
+        st.as_ref().map_err(String::as_str),
+        &live,
+        unix_now(),
+        s.runtime.scan_interval_idle,
+    )
+}
+
+/// The last status, or the text to show in its place.
+fn load_status(state: &Path) -> Result<Status, String> {
+    Status::load(state).map_err(|e| {
+        if state.join("status.json").exists() {
+            format!("{e:#}")
+        } else {
+            "the service has not run a cycle yet (no status.json)".into()
+        }
+    })
 }
 
 /// The first 12 characters of a generation.
@@ -479,24 +495,28 @@ fn section(out: &mut String, title: &str) {
     out.push_str(&format!("\n{title}\n"));
 }
 
-pub fn render_status(st: Option<&Status>, live: &Live, now: u64, idle_interval: u64) -> String {
-    let mut warnings = dpdk_warnings(&live.dpdk);
-    if let Some(st) = st {
-        if !st.report.warnings.is_empty() {
-            warnings.push(format!("{} build warnings in the last cycle", st.report.warnings.len()));
-        }
+/// `st`: the last status, or the text to show in its place.
+pub fn render_status(st: Result<&Status, &str>, live: &Live, now: u64, idle_interval: u64) -> String {
+    let mut warnings: Vec<String> = dpdk_warnings(&live.dpdk).iter().map(|w| w.to_uppercase()).collect();
+    if let Ok(st) = st {
         if now > st.next_cycle + 2 * idle_interval {
-            warnings.push(format!(
-                "status is stale: the next cycle was due {}",
-                rel(now, st.next_cycle)
-            ));
+            warnings.push(
+                format!("status is stale: the next cycle was due {}", rel(now, st.next_cycle))
+                    .to_uppercase(),
+            );
+        }
+        // The cycle warnings keep their case: they hold names.
+        let w = &st.report.warnings;
+        warnings.extend(w.iter().take(10).cloned());
+        if w.len() > 10 {
+            warnings.push(format!("… and {} more", w.len() - 10));
         }
     }
     let mut out = String::new();
     if !warnings.is_empty() {
         out.push_str("WARNINGS\n");
         for w in &warnings {
-            out.push_str(&format!("  {}\n", w.to_uppercase()));
+            out.push_str(&format!("  {w}\n"));
         }
         out.push('\n');
     }
@@ -507,11 +527,14 @@ pub fn render_status(st: Option<&Status>, live: &Live, now: u64, idle_interval: 
             sv.name, sv.active, sv.since, sv.restarts
         ));
     }
-    let Some(st) = st else {
-        out.push_str("  the service has not run a cycle yet (no status.json)\n");
-        live_tail(&mut out, live, now);
-        dataplane_section(&mut out, None, live, now);
-        return out;
+    let st = match st {
+        Ok(st) => st,
+        Err(text) => {
+            out.push_str(&format!("  {text}\n"));
+            live_tail(&mut out, live, now);
+            dataplane_section(&mut out, None, live, now);
+            return out;
+        }
     };
     out.push_str(&format!(
         "  pid {}, started {}, last cycle {}, next cycle {}\n",
@@ -667,7 +690,7 @@ mod tests {
             runtime: "ready yes, shaping generation 0123456789ab".into(),
             nodes: Some(4), devices: Some(6), csv_mtime: Some(80),
         };
-        let out = render_status(Some(&st), &live, 100, 120);
+        let out = render_status(Ok(&st), &live, 100, 120);
         let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("missing {s}\n{out}"));
         assert!(at("WARNINGS") < at("Service"));
         assert!(at("Service") < at("Routers"));
@@ -681,13 +704,25 @@ mod tests {
         assert!(out.contains("not read"));
         assert!(out.contains("boom"));
         assert!(!out.contains("STALE"));
-        let stale = render_status(Some(&st), &live, 108 + 241, 120);
+        let stale = render_status(Ok(&st), &live, 108 + 241, 120);
         assert!(stale.contains("STATUS IS STALE"));
-        let first = render_status(None, &live, 100, 120);
+        // The warning texts show as written, 10 at most.
+        assert!(out.contains("\n  w1\n"), "{out}");
+        let mut many = st.clone();
+        many.report.warnings = (1..=12).map(|i| format!("w{i}")).collect();
+        let out = render_status(Ok(&many), &live, 100, 120);
+        assert!(out.contains("  w10\n  … and 2 more\n"), "{out}");
+        assert!(!out.contains("w11"));
+        let dir = tempfile::tempdir().unwrap();
+        let first = render_status(load_status(dir.path()).as_ref().map_err(String::as_str), &live, 100, 120);
         assert!(first.contains("has not run a cycle yet"));
         assert!(first.contains("DPDK"));
         assert!(first.contains("bridge: no report yet"));
         assert!(first.contains("runtime: ready yes, shaping generation 0123456789ab"));
+        std::fs::write(dir.path().join("status.json"), "{broken").unwrap();
+        let bad = load_status(dir.path()).unwrap_err();
+        assert!(bad.contains("status.json") && !bad.contains("has not run"), "{bad}");
+        assert!(render_status(Err(&bad), &live, 100, 120).contains(&bad));
     }
 
     #[test]
