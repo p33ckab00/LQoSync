@@ -72,7 +72,7 @@ fn parse_pair(token: &str) -> Option<(f64, f64)> {
 
 /// `A/B` in download/upload order. A number with no unit is Mbps.
 pub fn parse_rate(s: &str) -> Option<Rate> {
-    let (down, up) = parse_pair(s.split_whitespace().next()?)?;
+    let (down, up) = parse_pair(s.trim())?;
     usable(Rate { down, up })
 }
 
@@ -113,12 +113,16 @@ fn rx_tx(order: &str) -> Result<bool> {
 impl SpeedParser {
     pub fn new(cfg: &SpeedCfg) -> Result<Self> {
         let num = r"(\d+(?:\.\d+)?)";
+        let profile_name = Regex::new(&cfg.profile_name_regex)
+            .context("speed.profile_name_regex does not compile")?;
+        if profile_name.captures_len() < 2 {
+            bail!("speed.profile_name_regex needs a capture group for the number");
+        }
         Ok(Self {
             pipe: Regex::new(&format!(r"(?i)\|\s*{num}([kmg])/{num}([kmg])\b"))?,
             pair: Regex::new(&format!(r"(?i){num}([kmg])/{num}([kmg])\b"))?,
             single: Regex::new(&format!(r"(?i){num}m\b"))?,
-            profile_name: Regex::new(&cfg.profile_name_regex)
-                .context("speed.profile_name_regex does not compile")?,
+            profile_name,
             routeros_rx_tx: rx_tx(&cfg.rate_limit_order)?,
         })
     }
@@ -218,6 +222,28 @@ mod tests {
     fn circuit_rate_floors() {
         let c = circuit_rates(r(0.1, 50.0), 0.10);
         assert_eq!((c.down_max, c.down_min, c.up_max, c.up_min), (0.2, 0.1, 50.0, 5.0));
+    }
+
+    #[test]
+    fn parse_rate_forms() {
+        assert_eq!(parse_rate("512k/1M"), Some(r(0.512, 1.0)));
+        assert_eq!(parse_rate("15/15"), Some(r(15.0, 15.0)));
+        assert_eq!(parse_rate("10m/5m"), Some(r(10.0, 5.0)));
+        for no in ["0/0", "1.2.3/1", "10M/10M junk", ""] {
+            assert_eq!(parse_rate(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn first_rate_none_cases() {
+        assert_eq!(first_rate(&[0, 1], |_| None), None);
+        assert_eq!(first_rate(&[] as &[u8], |_| parse_rate("1/1")), None);
+    }
+
+    #[test]
+    fn regex_without_group_is_an_error() {
+        let cfg = SpeedCfg { profile_name_regex: "M".into(), ..SpeedCfg::default() };
+        assert!(SpeedParser::new(&cfg).is_err());
     }
 
     #[test]
