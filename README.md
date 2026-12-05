@@ -47,7 +47,7 @@ All commands need root. Use `sudo`.
 | `lqosync enable` / `disable` | `systemctl enable --now` / `disable --now` |
 | `lqosync start` / `stop` / `restart` | Control the service |
 | `lqosync status` | Show service, routers, files, warnings, dataplane |
-| `lqosync check` | Read and render once. Show the changes. Write nothing. |
+| `lqosync check` | Read and render once. Show `changed`, the node table and the changed columns. Write nothing. |
 | `lqosync validate` | Check `settings.toml`, its mode and the router logins |
 | `lqosync nodes` | Table of `network.json` |
 | `lqosync devices [TEXT] [--type ppp\|dhcp\|hotspot] [--node NAME]` | Table of `ShapedDevices.csv` |

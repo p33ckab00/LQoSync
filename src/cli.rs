@@ -253,6 +253,7 @@ pub fn nodes_table(network: &serde_json::Value, rows: &[Row]) -> String {
             let num = |k: &str| n[k].as_f64().map_or("?".into(), |v| v.to_string());
             vec![
                 name.clone(),
+                n["id"].as_str().unwrap_or("?").into(),
                 n["type"].as_str().unwrap_or("?").into(),
                 num("downloadBandwidthMbps"),
                 num("uploadBandwidthMbps"),
@@ -261,7 +262,7 @@ pub fn nodes_table(network: &serde_json::Value, rows: &[Row]) -> String {
         })
         .collect();
     cells.sort();
-    render_table(&["Node", "Type", "Down", "Up", "Clients"], &cells)
+    render_table(&["Node", "ID", "Type", "Down", "Up", "Clients"], &cells)
 }
 
 fn role_name(r: Role) -> &'static str {
@@ -308,14 +309,20 @@ async fn check(s: &Settings) -> Result<i32> {
 
 pub fn render_check(rep: &CycleReport) -> String {
     let mut out = router_table(rep);
+    out.push_str(&format!("\nchanged: {}\n", if rep.changed { "yes" } else { "no" }));
+    section(&mut out, "Nodes");
+    out.push_str(&nodes_table(&rep.network, &rep.rows));
     for (title, names) in [
         ("Added", &rep.summary.added),
         ("Updated", &rep.summary.updated),
         ("Removed", &rep.summary.removed),
     ] {
         out.push_str(&format!("\n{title} ({})\n", names.len()));
-        for n in names {
-            out.push_str(&format!("  {n}\n"));
+        for (i, n) in names.iter().enumerate() {
+            match rep.updated_columns.get(i).filter(|_| title == "Updated") {
+                Some(cols) => out.push_str(&format!("  {n}: {cols}\n")),
+                None => out.push_str(&format!("  {n}\n")),
+            }
         }
     }
     if !rep.warnings.is_empty() {
@@ -684,6 +691,26 @@ mod tests {
     }
 
     #[test]
+    fn check_shows_changed_nodes_and_changed_columns() {
+        let mut r = report();
+        r.error = None;
+        r.changed = true;
+        r.network = serde_json::json!({
+            "A": {"id": "lq3-1", "type": "site", "downloadBandwidthMbps": 10.0, "uploadBandwidthMbps": 5.0, "children": {}},
+        });
+        r.rows = vec![row("c", "d", "A", "1.1.1.1", "m")];
+        r.summary.updated = vec!["pc1".into()];
+        r.updated_columns = vec!["Download Max Mbps 25 -> 35, Comment".into()];
+        let out = render_check(&r);
+        assert!(out.contains("changed: yes"), "{out}");
+        assert!(out.contains(&nodes_table(&r.network, &r.rows)), "{out}");
+        assert!(out.contains("Node  ID     Type  Down  Up  Clients\nA     lq3-1  site  10    5   1\n"), "{out}");
+        assert!(out.contains("  pc1: Download Max Mbps 25 -> 35, Comment\n"), "{out}");
+        r.changed = false;
+        assert!(render_check(&r).contains("changed: no"));
+    }
+
+    #[test]
     fn nodes_table_counts_clients() {
         let net = serde_json::json!({
             "B": {"type": "site", "downloadBandwidthMbps": 620.0, "uploadBandwidthMbps": 9.675, "children": {}},
@@ -691,6 +718,6 @@ mod tests {
         });
         let rows = vec![row("c", "d", "A", "1.1.1.1", "m"), row("c2", "d2", "A", "1.1.1.2", "m2")];
         let t = nodes_table(&net, &rows);
-        assert_eq!(t, "Node  Type  Down  Up     Clients\nA     site  10    5      2\nB     site  620   9.675  0\n");
+        assert_eq!(t, "Node  ID  Type  Down  Up     Clients\nA     ?   site  10    5      2\nB     ?   site  620   9.675  0\n");
     }
 }

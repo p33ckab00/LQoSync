@@ -256,9 +256,9 @@ All commands need root.
 | `lqosync enable` / `disable` | `systemctl enable --now` / `disable --now lqosync.service` |
 | `lqosync start` / `stop` / `restart` | Same, for the running service |
 | `lqosync status` | Detailed status (below) |
-| `lqosync check` | One read and render. Shows the changes. Writes nothing. |
+| `lqosync check` | One read and render. Shows `changed: yes` or `no`, the node table, and the changes. For each updated circuit, it shows the changed columns (old -> new for rates). Writes nothing. |
 | `lqosync validate` | Checks `settings.toml`, file mode, router logins |
-| `lqosync nodes` | Table of `network.json`: node, type, down, up, client count |
+| `lqosync nodes` | Table of `network.json`: node, ID, type, down, up, client count |
 | `lqosync devices [TEXT] [--type ppp\|dhcp\|hotspot] [--node NAME]` | Table of `ShapedDevices.csv`. TEXT matches part of the name, IP or MAC. |
 
 `lqosync status` sections:

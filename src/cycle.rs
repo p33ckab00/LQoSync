@@ -1,6 +1,6 @@
 //! One cycle: read, build, write, ask for the import, prove it. Then the service loop.
 use crate::apply::{request_import, write_if_changed, write_pair};
-use crate::build::{Row, build, render_csv, render_network};
+use crate::build::{HEADER, Row, build, render_csv, render_network};
 use crate::collect::{Kind, collect};
 use crate::memory::{Memory, random_id, seed_from_csv};
 use crate::mikrotik::MikrotikConnector;
@@ -74,6 +74,14 @@ pub struct CycleReport {
     /// True when the `apply_failed` notice is due: the first repeat request of a pending.
     #[serde(default)]
     pub apply_failed: bool,
+    /// For each name in `summary.updated`: the changed CSV columns.
+    #[serde(skip)]
+    pub updated_columns: Vec<String>,
+    /// `check` only: the rendered network and rows.
+    #[serde(skip)]
+    pub network: serde_json::Value,
+    #[serde(skip)]
+    pub rows: Vec<Row>,
 }
 
 /// One cycle. `write = false` (`lqosync check`) reads and renders, and saves nothing.
@@ -184,8 +192,9 @@ async fn cycle<C: Connector>(
     let csv = render_csv(&out.rows);
     rep.nodes = out.network.as_object().map_or(0, |m| m.len());
     rep.devices = out.rows.len();
-    let (summary, bad) = diff(&old_csv, &out.rows);
+    let (summary, columns, bad) = diff(&old_csv, &out.rows);
     rep.summary = summary;
+    rep.updated_columns = columns;
     if bad > 0 {
         rep.warnings.push(format!(
             "{bad} rows of {} are not readable{}",
@@ -196,6 +205,7 @@ async fn cycle<C: Connector>(
     rep.changed = read_or_empty(&p.lqos_dir.join("network.json"))? != network || old_csv != csv;
     // `check` only shows what would change: no proof checks.
     if !write {
+        (rep.network, rep.rows) = (out.network, out.rows);
         return Ok(());
     }
 
@@ -326,8 +336,9 @@ fn read_or_empty(p: &Path) -> Result<String> {
     }
 }
 
-/// Changes by Circuit ID between the CSV on disk and the new rows, and the count of unreadable old rows.
-fn diff(old_csv: &str, new: &[Row]) -> (Summary, usize) {
+/// Changes by Circuit ID between the CSV on disk and the new rows, the changed columns
+/// of each updated row, and the count of unreadable old rows.
+fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize) {
     let mut bad = 0;
     let old: BTreeMap<String, Row> = csv::Reader::from_reader(old_csv.as_bytes())
         .deserialize::<Row>()
@@ -335,6 +346,7 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, usize) {
         .map(|r| (r.circuit_id.clone(), r))
         .collect();
     let mut s = Summary::default();
+    let mut columns = Vec::new();
     let mut seen = BTreeSet::new();
     for r in new {
         seen.insert(r.circuit_id.as_str());
@@ -345,7 +357,10 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, usize) {
         };
         match old.get(&r.circuit_id) {
             None => s.added.push(r.circuit_name.clone()),
-            Some(o) if *o != plain => s.updated.push(r.circuit_name.clone()),
+            Some(o) if *o != plain => {
+                s.updated.push(r.circuit_name.clone());
+                columns.push(changed_columns(o, &plain));
+            }
             Some(_) => {}
         }
     }
@@ -354,7 +369,21 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, usize) {
         .filter(|o| !seen.contains(o.circuit_id.as_str()))
         .map(|o| o.circuit_name.clone())
         .collect();
-    (s, bad)
+    (s, columns, bad)
+}
+
+/// The changed CSV columns, with `old -> new` for the rate columns.
+fn changed_columns(old: &Row, new: &Row) -> String {
+    let (a, b) = (serde_json::json!(old), serde_json::json!(new));
+    HEADER
+        .iter()
+        .filter(|h| a[h] != b[h])
+        .map(|h| match h.ends_with("Mbps") {
+            true => format!("{h} {} -> {}", a[h].as_str().unwrap_or(""), b[h].as_str().unwrap_or("")),
+            false => h.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Take `<state>/lock` without waiting. None: another process holds it.
@@ -645,6 +674,13 @@ mod tests {
         assert!(r.changed);
         // The seed from the live CSV shows the ID that the service would keep.
         assert_eq!(r.summary.updated, ["DHCP-pc1"]);
+        assert_eq!(
+            r.updated_columns,
+            ["Parent Node, Parent Node ID, MAC, Download Min Mbps 1 -> 5, Upload Min Mbps 1 -> 5, \
+              Download Max Mbps 10 -> 50, Upload Max Mbps 10 -> 50, Comment"]
+        );
+        assert_eq!(r.rows.len(), 2);
+        assert!(r.network.get("DHCP-LAN-FSEHub-Distro").is_some());
         assert_eq!(r.summary.added, ["DHCP-pc2"]);
         assert!(
             r.warnings.iter().any(|w| w.starts_with("1 rows of")),

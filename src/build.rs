@@ -238,6 +238,25 @@ pub fn render_network(v: &Value) -> String {
     s
 }
 
+/// The CSV header in column order.
+pub const HEADER: [&str; 15] = [
+    "Circuit ID",
+    "Circuit Name",
+    "Device ID",
+    "Device Name",
+    "Parent Node",
+    "Parent Node ID",
+    "Anchor Node ID",
+    "MAC",
+    "IPv4",
+    "IPv6",
+    "Download Min Mbps",
+    "Upload Min Mbps",
+    "Download Max Mbps",
+    "Upload Max Mbps",
+    "Comment",
+];
+
 /// CSV with the header first and `\n` line ends.
 pub fn render_csv(rows: &[Row]) -> String {
     let mut w = csv::WriterBuilder::new()
@@ -245,23 +264,7 @@ pub fn render_csv(rows: &[Row]) -> String {
         .from_writer(Vec::new());
     if rows.is_empty() {
         // serde writes the header only with a first record.
-        w.write_record([
-            "Circuit ID",
-            "Circuit Name",
-            "Device ID",
-            "Device Name",
-            "Parent Node",
-            "Parent Node ID",
-            "Anchor Node ID",
-            "MAC",
-            "IPv4",
-            "IPv6",
-            "Download Min Mbps",
-            "Upload Min Mbps",
-            "Download Max Mbps",
-            "Upload Max Mbps",
-            "Comment",
-        ])
+        w.write_record(HEADER)
         .expect("write to memory");
     }
     for r in rows {
