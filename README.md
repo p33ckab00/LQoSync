@@ -4,6 +4,11 @@ lqosync reads subscribers from MikroTik routers. It writes `network.json` and `S
 It runs as one systemd service.
 It has one CLI. It replaces `lqosync3`.
 
+Guides:
+
+- [docs/GUIDE.md](docs/GUIDE.md): install, cutover, daily use and common changes.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): messages, symptoms, causes and fixes.
+
 ## Build
 
 Run as the normal user:
