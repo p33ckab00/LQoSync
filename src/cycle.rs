@@ -49,6 +49,9 @@ impl Check {
 pub struct RouterReport {
     pub name: String,
     pub role: Role,
+    /// False when the router has no source on (for example a core router): it is not read.
+    #[serde(default = "yes")]
+    pub read: bool,
     pub online: bool,
     pub ppp: usize,
     pub dhcp: usize,
@@ -68,7 +71,7 @@ pub struct CycleReport {
     pub control_plane: Check,
     pub dataplane: Check,
     pub error: Option<String>,
-    /// True when this cycle asked for the import again after `MAX_WAIT_CYCLES` waiting cycles.
+    /// True when the `apply_failed` notice is due: the first repeat request of a pending.
     #[serde(default)]
     pub apply_failed: bool,
 }
@@ -89,6 +92,10 @@ pub async fn run_cycle<C: Connector>(
     rep
 }
 
+fn yes() -> bool {
+    true
+}
+
 async fn cycle<C: Connector>(
     s: &Settings,
     c: &C,
@@ -105,19 +112,21 @@ async fn cycle<C: Connector>(
     let mut clients = Vec::new();
     for r in &s.router {
         let src = r.sources();
-        if !(src.pppoe || src.dhcp || src.hotspot) {
-            continue;
-        }
-        let session = sessions.entry(r.name.clone()).or_default();
         let mut rr = RouterReport {
             name: r.name.clone(),
             role: r.role,
+            read: src.pppoe || src.dhcp || src.hotspot,
             online: false,
             ppp: 0,
             dhcp: 0,
             hotspot: 0,
             error: None,
         };
+        if !rr.read {
+            rep.routers.push(rr);
+            continue;
+        }
+        let session = sessions.entry(r.name.clone()).or_default();
         match read_router(c, session, r).await {
             Ok(snap) => {
                 let got = collect(s, r, &snap, &parser);
@@ -144,6 +153,19 @@ async fn cycle<C: Connector>(
         rep.routers.iter().any(|r| r.online),
         "no router answered; the old files stay"
     );
+    // First run: the clients of a router that is down would lose their IDs from the live file.
+    let first = mem.entries.is_empty();
+    let down: Vec<&str> = rep
+        .routers
+        .iter()
+        .filter(|r| r.read && !r.online)
+        .map(|r| r.name.as_str())
+        .collect();
+    ensure!(
+        !first || down.is_empty(),
+        "first run needs every router online: {}",
+        down.join(", ")
+    );
     let defaulted = clients.iter().filter(|c| c.defaulted).count();
     if defaulted > 0 {
         rep.warnings
@@ -153,14 +175,8 @@ async fn cycle<C: Connector>(
     let csv_path = p.lqos_dir.join("ShapedDevices.csv");
     let old_csv = read_or_empty(&csv_path)?;
     // First run: keep the IDs of the live file. `check` does this on its own copy of memory.
-    if mem.entries.is_empty() {
-        let bad = seed_from_csv(&mut mem, &old_csv, &clients);
-        if bad > 0 {
-            rep.warnings.push(format!(
-                "{bad} rows of {} are not readable; they give no IDs",
-                csv_path.display()
-            ));
-        }
+    if first {
+        seed_from_csv(&mut mem, &old_csv, &clients);
     }
     let out = build(s, &clients, &mut mem, now)?;
     rep.warnings.extend(out.warnings);
@@ -168,22 +184,42 @@ async fn cycle<C: Connector>(
     let csv = render_csv(&out.rows);
     rep.nodes = out.network.as_object().map_or(0, |m| m.len());
     rep.devices = out.rows.len();
-    rep.summary = diff(&old_csv, &out.rows);
+    let (summary, bad) = diff(&old_csv, &out.rows);
+    rep.summary = summary;
+    if bad > 0 {
+        rep.warnings.push(format!(
+            "{bad} rows of {} are not readable{}",
+            csv_path.display(),
+            if first { "; they give no IDs" } else { "" }
+        ));
+    }
+    rep.changed = read_or_empty(&p.lqos_dir.join("network.json"))? != network || old_csv != csv;
+    // `check` only shows what would change: no proof checks.
+    if !write {
+        return Ok(());
+    }
 
+    std::fs::create_dir_all(&p.state).with_context(|| format!("make {}", p.state.display()))?;
+    // Memory first: if a file write fails, the next cycle uses the same IDs.
+    mem.save(&ids)?;
     let pending_path = p.state.join("pending.json");
-    let mut pending: Option<Pending> = match read_or_empty(&pending_path)?.as_str() {
-        "" => None,
-        t => Some(
-            serde_json::from_str(t).with_context(|| format!("read {}", pending_path.display()))?,
-        ),
-    };
-    let mut fresh = false;
-    if write {
-        std::fs::create_dir_all(&p.state).with_context(|| format!("make {}", p.state.display()))?;
-        // Memory first: if a file write fails, the next cycle uses the same IDs.
-        mem.save(&ids)?;
+    let mut pending = load_pending(&pending_path, rep)?;
+    if rep.changed {
+        // The pending goes to disk before the files. After a crash between the two writes,
+        // it waits MAX_WAIT_CYCLES and then asks for the import again.
+        // A new write replaces an old pending.
+        let (generation_before, before_known) = fence(&p.socket).await;
+        let new = Pending {
+            since: now,
+            cycles: 0,
+            generation_before,
+            before_known,
+            notified: false,
+            nonce: random_id()?,
+        };
+        save_pending(&pending_path, &new)?;
         let backups = p.state.join("backups");
-        rep.changed = write_pair(
+        write_pair(
             &p.lqos_dir,
             &network,
             &csv,
@@ -191,37 +227,32 @@ async fn cycle<C: Connector>(
             s.runtime.keep_backups,
             now,
         )?;
-        if rep.changed {
-            // The generation fence. A new write replaces an old pending.
-            let (generation_before, before_known) = match read_dataplane(&p.socket).await {
-                Ok(d) => (d.map(|d| d.generation), true),
-                Err(_) => (None, false),
-            };
-            let new = Pending {
-                since: now,
-                cycles: 0,
-                generation_before,
-                before_known,
-                nonce: random_id()?,
-            };
-            if let Err(e) = request_import(&p.lqos_state, now, &new.nonce) {
-                // The pending stays: the wait limit sends the request again.
-                rep.error = Some(format!("{e:#}"));
-            }
-            write_if_changed(&pending_path, &serde_json::to_vec(&new)?)?;
-            pending = Some(new);
-            fresh = true;
+        if let Err(e) = request_import(&p.lqos_state, now, &new.nonce) {
+            rep.error = Some(format!("{e:#}"));
         }
-    } else {
-        rep.changed = read_or_empty(&p.lqos_dir.join("network.json"))? != network || old_csv != csv;
+        pending = Some(new);
     }
+    match pending.as_mut() {
+        Some(pd) => prove(p, pd, rep.changed, &network, &out.rows, now, rep).await,
+        None => Ok(()),
+    }
+}
 
-    let Some(pd) = pending.as_mut() else {
-        return Ok(());
-    };
+/// Check a pending import. Both checks pass: remove it. Else count the cycle;
+/// at the limit, read a new fence and ask for the import again.
+async fn prove(
+    p: &Paths,
+    pd: &mut Pending,
+    fresh: bool,
+    network: &str,
+    rows: &[Row],
+    now: u64,
+    rep: &mut CycleReport,
+) -> Result<()> {
+    let path = p.state.join("pending.json");
     // A request from this cycle gets its first check in the next cycle.
     let waiting = Check::Waiting { since: pd.since };
-    rep.control_plane = if !fresh && control_plane_ok(&p.lqos_state, &network, &out.rows) {
+    rep.control_plane = if !fresh && control_plane_ok(&p.lqos_state, network, rows) {
         Check::Ok
     } else {
         waiting.clone()
@@ -232,19 +263,13 @@ async fn cycle<C: Connector>(
         waiting
     } else {
         match read_dataplane(&p.socket).await {
-            Ok(Some(d)) if dataplane_ok(&d, pd.generation_before.as_deref(), &out.rows) => {
-                Check::Ok
-            }
+            Ok(Some(d)) if dataplane_ok(&d, pd.generation_before.as_deref(), rows) => Check::Ok,
             Ok(_) => waiting,
             Err(e) => Check::Failed(format!("bridge read failed: {e:#}")),
         }
     };
     if rep.control_plane == Check::Ok && rep.dataplane == Check::Ok {
-        if write {
-            std::fs::remove_file(&pending_path)
-                .with_context(|| format!("remove {}", pending_path.display()))?;
-        }
-        return Ok(());
+        return std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()));
     }
     let open: Vec<String> = [
         ("control plane", &rep.control_plane),
@@ -258,21 +283,53 @@ async fn cycle<C: Connector>(
     })
     .collect();
     rep.summary.waiting = Some(format!("{} since {}", open.join(", "), pd.since));
-    if !write {
-        return Ok(());
-    }
-    let mut asked = Ok(());
     if !fresh {
         pd.cycles += 1;
         if pd.cycles >= MAX_WAIT_CYCLES {
-            rep.apply_failed = true;
+            // A new request gets a new fence. A dataplane that already passed keeps its fence:
+            // the same pair can give no new generation.
+            if rep.dataplane != Check::Ok {
+                (pd.generation_before, pd.before_known) = fence(&p.socket).await;
+            }
             pd.cycles = 0;
             pd.nonce = random_id()?;
-            asked = request_import(&p.lqos_state, now, &pd.nonce);
+            // One notice for each pending; the request repeats.
+            rep.apply_failed = !pd.notified;
+            pd.notified = true;
+            save_pending(&path, pd)?;
+            return request_import(&p.lqos_state, now, &pd.nonce);
         }
     }
-    write_if_changed(&pending_path, &serde_json::to_vec(pd)?)?;
-    asked
+    save_pending(&path, pd)
+}
+
+/// The applied generation before an import: `(generation_before, before_known)`.
+async fn fence(socket: &Path) -> (Option<String>, bool) {
+    match read_dataplane(socket).await {
+        Ok(d) => (d.map(|d| d.generation), true),
+        Err(_) => (None, false),
+    }
+}
+
+/// A corrupt file is a warning: the cycle continues without a pending.
+fn load_pending(path: &Path, rep: &mut CycleReport) -> Result<Option<Pending>> {
+    let text = read_or_empty(path)?;
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match serde_json::from_str(&text) {
+        Ok(pd) => Ok(Some(pd)),
+        Err(e) => {
+            let w = format!("{} is not readable ({e}); it is ignored", path.display());
+            eprintln!("lqosync: {w}");
+            rep.warnings.push(w);
+            Ok(None)
+        }
+    }
+}
+
+fn save_pending(path: &Path, pd: &Pending) -> Result<()> {
+    write_if_changed(path, &serde_json::to_vec(pd)?).map(|_| ())
 }
 
 /// File text. A missing file is empty.
@@ -284,11 +341,12 @@ fn read_or_empty(p: &Path) -> Result<String> {
     }
 }
 
-/// Changes by Circuit ID between the CSV on disk and the new rows.
-fn diff(old_csv: &str, new: &[Row]) -> Summary {
+/// Changes by Circuit ID between the CSV on disk and the new rows, and the count of unreadable old rows.
+fn diff(old_csv: &str, new: &[Row]) -> (Summary, usize) {
+    let mut bad = 0;
     let old: BTreeMap<String, Row> = csv::Reader::from_reader(old_csv.as_bytes())
         .deserialize::<Row>()
-        .filter_map(Result::ok)
+        .filter_map(|r| r.map_err(|_| bad += 1).ok())
         .map(|r| (r.circuit_id.clone(), r))
         .collect();
     let mut s = Summary::default();
@@ -311,7 +369,7 @@ fn diff(old_csv: &str, new: &[Row]) -> Summary {
         .filter(|o| !seen.contains(o.circuit_id.as_str()))
         .map(|o| o.circuit_name.clone())
         .collect();
-    s
+    (s, bad)
 }
 
 /// Take `<state>/lock` without waiting. None: another process holds it.
@@ -418,7 +476,7 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             pid: std::process::id(),
             started,
             last_cycle: now,
-            next_cycle: now + wait,
+            next_cycle: unix_now() + wait,
             report,
         };
         if let Err(e) = status.save(&p.state) {
@@ -459,12 +517,12 @@ mod tests {
 
     struct FakeConnector {
         tables: Tables,
-        down: bool,
+        down: Vec<String>,
     }
     impl Connector for FakeConnector {
         type Session = FakeSession;
-        async fn connect(&self, _r: &Router) -> Result<FakeSession, ReadError> {
-            if self.down {
+        async fn connect(&self, r: &Router) -> Result<FakeSession, ReadError> {
+            if self.down.contains(&r.name) {
                 return Err(ReadError::Login("down".into()));
             }
             Ok(FakeSession(self.tables.clone()))
@@ -492,7 +550,8 @@ mod tests {
         toml::from_str(include_str!("../settings.example.toml")).unwrap()
     }
 
-    fn connector(down: bool) -> FakeConnector {
+    /// Routers named in `down` refuse the login.
+    fn connector(down: &[&str]) -> FakeConnector {
         let mut t = BTreeMap::new();
         t.insert(
             "/ip/dhcp-server/lease".to_string(),
@@ -503,7 +562,7 @@ mod tests {
         );
         FakeConnector {
             tables: Arc::new(Mutex::new(t)),
-            down,
+            down: down.iter().map(|d| d.to_string()).collect(),
         }
     }
 
@@ -536,15 +595,7 @@ mod tests {
     async fn first_cycle_writes_pair_and_requests_import() {
         let e = env(None);
         let mut sessions = BTreeMap::new();
-        let r = run_cycle(
-            &settings(),
-            &connector(false),
-            &mut sessions,
-            &e.p,
-            T0,
-            true,
-        )
-        .await;
+        let r = run_cycle(&settings(), &connector(&[]), &mut sessions, &e.p, T0, true).await;
         assert_eq!(r.error, None);
         assert!(r.changed);
         assert_eq!((r.nodes, r.devices), (1, 2));
@@ -560,9 +611,10 @@ mod tests {
         assert!(matches!(r.dataplane, Check::Failed(_)));
         assert_eq!(r.control_plane, Check::Waiting { since: T0 });
         assert!(e.p.state.join("ids.json").exists());
-        // The core router has no source on, so it is not read.
-        assert_eq!(r.routers.len(), 1);
-        assert!(r.routers[0].online);
+        // The core router has no source on, so it is listed but not read.
+        assert_eq!(r.routers.len(), 2);
+        assert!(r.routers[0].read && r.routers[0].online);
+        assert!(!r.routers[1].read && !r.routers[1].online && r.routers[1].error.is_none());
         assert_eq!(r.routers[0].dhcp, 2);
         assert!(sessions["FSEHub-Distro"].is_some());
     }
@@ -570,7 +622,7 @@ mod tests {
     #[tokio::test]
     async fn second_cycle_with_same_routers_writes_nothing() {
         let e = env(None);
-        let (s, c) = (settings(), connector(false));
+        let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
         run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
         let req = read(&e.p.lqos_state.join("scheduler/reload_request.json"));
@@ -593,11 +645,12 @@ mod tests {
     async fn check_mode_writes_nothing() {
         let e = env(None);
         let old = "Circuit ID,Circuit Name,Device ID,Device Name,Parent Node,Parent Node ID,Anchor Node ID,MAC,IPv4,IPv6,Download Min Mbps,Upload Min Mbps,Download Max Mbps,Upload Max Mbps,Comment\n\
-                   OLD00001,DHCP-pc1,DEV00001,pc1,X,,,,100.64.0.1,,1,1,10,10,\n";
+                   OLD00001,DHCP-pc1,DEV00001,pc1,X,,,,100.64.0.1,,1,1,10,10,\n\
+                   bad,row\n";
         std::fs::write(e.p.lqos_dir.join("ShapedDevices.csv"), old).unwrap();
         let r = run_cycle(
             &settings(),
-            &connector(false),
+            &connector(&[]),
             &mut BTreeMap::new(),
             &e.p,
             T0,
@@ -609,6 +662,11 @@ mod tests {
         // The seed from the live CSV shows the ID that the service would keep.
         assert_eq!(r.summary.updated, ["DHCP-pc1"]);
         assert_eq!(r.summary.added, ["DHCP-pc2"]);
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("1 rows of")),
+            "{:?}",
+            r.warnings
+        );
         assert!(!e.p.state.exists());
         assert!(!e.p.lqos_dir.join("network.json").exists());
         assert_eq!(read(&e.p.lqos_dir.join("ShapedDevices.csv")), old);
@@ -619,7 +677,7 @@ mod tests {
     async fn collision_error_keeps_old_files() {
         let e = env(None);
         let s = settings();
-        let c = connector(false);
+        let c = connector(&[]);
         let mut sessions = BTreeMap::new();
         run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
         let csv = read(&e.p.lqos_dir.join("ShapedDevices.csv"));
@@ -649,11 +707,11 @@ mod tests {
     async fn all_routers_down_keeps_old_files() {
         let e = env(None);
         let s = settings();
-        run_cycle(&s, &connector(false), &mut BTreeMap::new(), &e.p, T0, true).await;
+        run_cycle(&s, &connector(&[]), &mut BTreeMap::new(), &e.p, T0, true).await;
         let csv = read(&e.p.lqos_dir.join("ShapedDevices.csv"));
         let r = run_cycle(
             &s,
-            &connector(true),
+            &connector(&["FSEHub-Distro"]),
             &mut BTreeMap::new(),
             &e.p,
             T0 + 20,
@@ -708,7 +766,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (sock_dir, bridge) = serve_each(rx);
         let e = env(Some(sock_dir.path().join("analytics.sock")));
-        let (s, c) = (settings(), connector(false));
+        let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
         // Before the import the bridge has no report yet.
         tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
@@ -734,24 +792,156 @@ mod tests {
         bridge.join().unwrap();
     }
 
+    fn pending(p: &Paths) -> Pending {
+        serde_json::from_str(&read(&p.state.join("pending.json"))).unwrap()
+    }
+
     #[tokio::test]
-    async fn three_waiting_cycles_request_the_import_again() {
+    async fn waiting_cycles_request_again_and_notify_once() {
         let e = env(None);
-        let (s, c) = (settings(), connector(false));
+        let (s, c) = (settings(), connector(&[]));
         let mut sessions = BTreeMap::new();
         run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
-        let first: Pending = serde_json::from_str(&read(&e.p.state.join("pending.json"))).unwrap();
+        let first = pending(&e.p);
+        // A crash after the file write and before the request: no request on disk.
+        let req = e.p.lqos_state.join("scheduler/reload_request.json");
+        std::fs::remove_file(&req).unwrap();
         let mut failed = Vec::new();
-        for i in 1..=3 {
+        let mut nonces = Vec::new();
+        for i in 1..=6 {
             let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
             failed.push(r.apply_failed);
+            nonces.push(pending(&e.p).nonce);
         }
-        assert_eq!(failed, [false, false, true]);
-        let now: Pending = serde_json::from_str(&read(&e.p.state.join("pending.json"))).unwrap();
+        // The request repeats every 3 waiting cycles; the notice is sent once.
+        assert_eq!(failed, [false, false, true, false, false, false]);
+        assert_ne!(nonces[2], first.nonce);
+        assert_ne!(nonces[5], nonces[2]);
+        let now = pending(&e.p);
         assert_eq!(now.cycles, 0);
         assert_eq!(now.since, T0);
-        assert_ne!(now.nonce, first.nonce);
+        assert!(read(&req).contains(&now.nonce));
+    }
+
+    #[tokio::test]
+    async fn pending_without_files_still_writes_and_requests() {
+        let e = env(None);
+        // A crash after the pending was saved and before the files were written.
+        std::fs::create_dir_all(&e.p.state).unwrap();
+        let old = Pending {
+            since: 1,
+            cycles: 2,
+            generation_before: None,
+            before_known: true,
+            notified: false,
+            nonce: "old".into(),
+        };
+        std::fs::write(
+            e.p.state.join("pending.json"),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        let r = run_cycle(
+            &settings(),
+            &connector(&[]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert!(r.changed);
+        assert!(e.p.lqos_dir.join("ShapedDevices.csv").exists());
+        let now = pending(&e.p);
+        assert_eq!((now.since, now.cycles), (T0, 0));
         assert!(read(&e.p.lqos_state.join("scheduler/reload_request.json")).contains(&now.nonce));
+    }
+
+    #[tokio::test]
+    async fn unknown_fence_recovers_at_the_repeat_request() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sock_dir, bridge) = serve_each(rx);
+        let mut e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        assert!(!pending(&e.p).before_known);
+        // The bridge is back. While the fence is unknown, the dataplane is not read.
+        e.p.socket = sock_dir.path().join("analytics.sock");
+        for i in 1..=2 {
+            let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
+            assert!(matches!(r.dataplane, Check::Failed(_)));
+        }
+        tx.send(cbor(&json!({"Unavailable":"x"}))).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 60, true).await;
+        assert!(r.apply_failed);
+        assert!(pending(&e.p).before_known);
+        std::fs::write(
+            e.p.lqos_state.join("topology/topology_import.json"),
+            imported(&e.p),
+        )
+        .unwrap();
+        tx.send(applied_report(&e.p)).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 80, true).await;
+        assert_eq!((r.control_plane, r.dataplane), (Check::Ok, Check::Ok));
+        assert!(!e.p.state.join("pending.json").exists());
+        drop(tx);
+        bridge.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn first_run_needs_every_router_online() {
+        let e = env(None);
+        let mut s = settings();
+        s.router[1].dhcp = Some(true);
+        let r = run_cycle(
+            &s,
+            &connector(&["FSE-CORE"]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some("first run needs every router online: FSE-CORE")
+        );
+        assert!(!e.p.state.join("ids.json").exists());
+        assert!(!e.p.lqos_dir.join("ShapedDevices.csv").exists());
+    }
+
+    #[tokio::test]
+    async fn corrupt_pending_is_a_warning() {
+        let e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        std::fs::write(e.p.state.join("pending.json"), "{broken").unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert_eq!(r.error, None);
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("pending.json is not readable"))
+        );
+        assert_eq!(r.control_plane, Check::NotNeeded);
+    }
+
+    #[tokio::test]
+    async fn check_mode_skips_the_proof() {
+        let e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        let before = read(&e.p.state.join("pending.json"));
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, false).await;
+        assert_eq!(
+            (r.control_plane, r.dataplane),
+            (Check::NotNeeded, Check::NotNeeded)
+        );
+        assert!(!r.changed);
+        assert_eq!(read(&e.p.state.join("pending.json")), before);
     }
 
     #[test]
@@ -761,6 +951,7 @@ mod tests {
         r.routers.push(RouterReport {
             name: "R".into(),
             role: crate::settings::Role::Distribution,
+            read: true,
             online: false,
             ppp: 0,
             dhcp: 0,

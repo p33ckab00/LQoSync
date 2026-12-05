@@ -20,9 +20,13 @@ pub struct Pending {
     pub since: u64,
     pub cycles: u32,
     pub generation_before: Option<String>,
-    /// False when the bridge was not readable before the import. Then the dataplane check cannot pass.
+    /// False when the bridge was not readable before the import. Then the dataplane check
+    /// cannot pass until the next request reads the bridge again.
     #[serde(default = "yes")]
     pub before_known: bool,
+    /// True after the `apply_failed` notice for this pending. One notice for each pending.
+    #[serde(default)]
+    pub notified: bool,
     pub nonce: String,
 }
 
@@ -780,6 +784,7 @@ pub(crate) mod tests {
             cycles: 2,
             generation_before: Some("g1".into()),
             before_known: true,
+            notified: false,
             nonce: "n".into(),
         };
         let text = serde_json::to_string(&p).unwrap();
