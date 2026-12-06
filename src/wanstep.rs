@@ -386,6 +386,7 @@ mod tests {
             lqos_dir: d.join("lq"),
             lqos_state: d.join("lqstate"),
             socket: d.join("missing.sock"),
+            lqos_conf: d.join("lqos.conf"),
         }
     }
 

@@ -76,7 +76,7 @@ The service writes one line for each event. With `log_every_cycle = true` (the d
 | `cycle: FSEHub-Distro online (PPP 23, DHCP 6, HS 0), FSE-CORE not read, 29 devices, 4 nodes, no change, next in 120 s` | One cycle | info |
 | `router Tower2: timeout: ...` | A router did not answer | warning |
 | `changes: added 1 (DHCP-phone2), updated 0, removed 0` | Circuits that changed. The first 5 names show. | info |
-| `write: network.json and ShapedDevices.csv, import requested` | The files changed and LibreQoS got the import request | info |
+| `write: network.json, ShapedDevices.csv and libreqos_network.json, import requested` | The files changed and LibreQoS got the import request | info |
 | `proof: control plane ok, dataplane waiting` | The result of the two checks | info, error if `failed` |
 | `wan: add 10.17.0.20 via-WAN2 (C1)` | A `via-` entry that `lqosync` wrote | info |
 | `wan writer: written 1` | The result of the list write | info, warning if `held`, error if `error` |

@@ -199,6 +199,7 @@ pub fn paths(s: &Settings) -> Paths {
         lqos_dir: (&s.libreqos.directory).into(),
         lqos_state: (&s.libreqos.state_directory).into(),
         socket: (&s.libreqos.analytics_socket).into(),
+        lqos_conf: (&s.libreqos.lqos_conf).into(),
     }
 }
 
@@ -406,6 +407,9 @@ pub fn render_check(rep: &CycleReport) -> String {
         "\nchanged: {}\n",
         if rep.changed { "yes" } else { "no" }
     ));
+    if let Some(src) = &rep.lqos_source {
+        out.push_str(&format!("LibreQoS source: {src}\n"));
+    }
     section(&mut out, "Nodes");
     out.push_str(&nodes_table(&rep.network, &rep.rows));
     for (title, names) in [
@@ -697,6 +701,9 @@ pub fn render_status(
         out.push_str(&format!("  {k}: {n}\n"));
     }
     section(&mut out, "Control plane");
+    if let Some(src) = &st.report.lqos_source {
+        out.push_str(&format!("  LibreQoS source: {src}\n"));
+    }
     out.push_str(&format!(
         "  {}\n",
         check_text(&st.report.control_plane, now)
@@ -1090,6 +1097,26 @@ mod tests {
             out.contains("balance moves: 3\nwriter: written 2\n  WAN2 down\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn status_shows_libreqos_source() {
+        let mut r = report();
+        r.lqos_source = Some(crate::lqnet::Source::Network);
+        let out = render_status(Ok(&st_with(r)), &live0(), 100, 120);
+        assert!(
+            out.contains("Control plane\n  LibreQoS source: libreqos_network\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn check_shows_libreqos_source() {
+        let r = CycleReport {
+            lqos_source: Some(crate::lqnet::Source::Classic),
+            ..Default::default()
+        };
+        assert!(render_check(&r).contains("\nLibreQoS source: shaped_devices\n"));
     }
 
     #[test]

@@ -10,6 +10,7 @@ directory = "/opt/libreqos/src"
 state_directory = "/opt/libreqos/state"
 analytics_socket = "/dev/shm/libreqos-analytics.sock"
 bridge_env = "/etc/libreqos/bridge.env"
+lqos_conf = "/etc/libreqos/lqos.conf"   # lqosync reads [topology] source each cycle
 
 [speed]
 pppoe_sources   = ["secret_comment", "active_comment", "profile_comment",

@@ -1,7 +1,8 @@
 //! One cycle: read, build, write, ask for the import, prove it. Then the service loop.
-use crate::apply::{request_import, write_if_changed, write_pair};
+use crate::apply::{request_import, write_files, write_if_changed};
 use crate::build::{HEADER, Row, build, render_csv, render_network};
 use crate::collect::{Kind, collect};
+use crate::lqnet::{LQNET_FILE, Source, read_source, render_libreqos_network};
 use crate::memory::{Memory, random_id, seed_from_csv};
 use crate::mikrotik::MikrotikConnector;
 use crate::proof::{Pending, control_plane_ok, dataplane_ok, read_dataplane, read_runtime};
@@ -26,6 +27,8 @@ pub struct Paths {
     pub lqos_dir: PathBuf,
     pub lqos_state: PathBuf,
     pub socket: PathBuf,
+    /// LibreQoS config: the cycle reads `[topology] source` from it.
+    pub lqos_conf: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +83,9 @@ pub struct CycleReport {
     pub notified: bool,
     #[serde(default)]
     pub wans: WanReport,
+    /// The LibreQoS topology source read in this cycle.
+    #[serde(default)]
+    pub lqos_source: Option<Source>,
     /// For each name in `summary.updated`: the changed CSV columns.
     #[serde(skip)]
     pub updated_columns: Vec<String>,
@@ -120,6 +126,17 @@ async fn cycle<C: Connector>(
     rep: &mut CycleReport,
 ) -> Result<()> {
     let parser = SpeedParser::new(&s.speed)?;
+    let source = read_source(&p.lqos_conf);
+    match &source {
+        Source::Classic | Source::Network => {}
+        Source::Other(name) => rep.warnings.push(format!(
+            "LibreQoS topology source is {name}: LibreQoS does not read the lqosync files"
+        )),
+        Source::Unknown(why) => rep
+            .warnings
+            .push(format!("LibreQoS topology source is unknown: {why}")),
+    }
+    rep.lqos_source = Some(source);
     let ids = p.state.join("ids.json");
     let mut mem = Memory::load(&ids)?;
 
@@ -196,6 +213,9 @@ async fn cycle<C: Connector>(
     rep.warnings.extend(out.warnings);
     let network = render_network(&out.network);
     let csv = render_csv(&out.rows);
+    // Both formats every time: a LibreQoS source switch finds a current file at once.
+    let (lqnet, lqnet_warnings) = render_libreqos_network(&out.network, &out.rows);
+    rep.warnings.extend(lqnet_warnings);
     rep.nodes = out.network.as_object().map_or(0, |m| m.len());
     rep.devices = out.rows.len();
     let (summary, columns, bad) = diff(&old_csv, &out.rows);
@@ -208,7 +228,9 @@ async fn cycle<C: Connector>(
             if first { "; they give no IDs" } else { "" }
         ));
     }
-    rep.changed = read_or_empty(&p.lqos_dir.join("network.json"))? != network || old_csv != csv;
+    rep.changed = old_csv != csv
+        || read_or_empty(&p.lqos_dir.join("network.json"))? != network
+        || read_or_empty(&p.lqos_dir.join(LQNET_FILE))? != lqnet;
     // After the build (memory is final), before the check return: `check` shows the WAN plan.
     rep.wans = wan_step(s, c, sessions, p, &mem, &down, now, write).await;
     // `check` only shows what would change: no proof checks.
@@ -234,10 +256,13 @@ async fn cycle<C: Connector>(
         };
         save_pending(&pending_path, &new)?;
         let backups = p.state.join("backups");
-        write_pair(
+        write_files(
             &p.lqos_dir,
-            &network,
-            &csv,
+            &[
+                ("network.json", &network),
+                ("ShapedDevices.csv", &csv),
+                (LQNET_FILE, &lqnet),
+            ],
             &backups,
             s.runtime.keep_backups,
             now,
@@ -568,10 +593,12 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lqnet::Source;
     use crate::proof::tests::{cbor, serve_each};
     use crate::routeros::{ReadError, RosRow, RouterSession};
     use crate::settings::Router;
     use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
     type Tables = Arc<Mutex<BTreeMap<String, Vec<RosRow>>>>;
@@ -662,7 +689,9 @@ mod tests {
             lqos_dir: d.join("lq"),
             lqos_state: d.join("lqstate"),
             socket: socket.unwrap_or_else(|| d.join("missing.sock")),
+            lqos_conf: d.join("lqos.conf"),
         };
+        std::fs::write(&p.lqos_conf, "[topology]\nsource = \"shaped_devices\"\n").unwrap();
         Env { _dir: dir, p }
     }
 
@@ -760,6 +789,115 @@ mod tests {
         assert!(!e.p.lqos_dir.join("network.json").exists());
         assert_eq!(read(&e.p.lqos_dir.join("ShapedDevices.csv")), old);
         assert!(!e.p.lqos_state.join("scheduler").exists());
+        assert!(!e.p.lqos_dir.join("libreqos_network.json").exists());
+        assert_eq!(r.lqos_source, Some(Source::Classic));
+    }
+
+    #[tokio::test]
+    async fn first_cycle_writes_three_files() {
+        let e = env(None);
+        let r = run_cycle(
+            &settings(),
+            &connector(&[]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert_eq!(r.error, None);
+        assert_eq!(r.lqos_source, Some(Source::Classic));
+        let path = e.p.lqos_dir.join("libreqos_network.json");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        let doc: Value = serde_json::from_str(&read(&path)).unwrap();
+        assert_eq!(doc["schema_version"], 2);
+        assert_eq!(doc["circuits"].as_array().unwrap().len(), r.devices);
+        let ours = |w: &&String| w.contains("LibreQoS") || w.contains("libreqos_network");
+        assert!(!r.warnings.iter().any(|w| ours(&w)), "{:?}", r.warnings);
+    }
+
+    #[tokio::test]
+    async fn unchanged_world_does_not_rewrite_libreqos_network() {
+        let e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        let path = e.p.lqos_dir.join("libreqos_network.json");
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert!(!r.changed);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn libreqos_network_change_alone_counts_as_change() {
+        let e = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        let path = e.p.lqos_dir.join("libreqos_network.json");
+        let text = read(&path);
+        std::fs::remove_file(&path).unwrap();
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert_eq!(r.error, None);
+        assert!(r.changed);
+        assert_eq!(read(&path), text);
+    }
+
+    #[tokio::test]
+    async fn unreadable_lqos_conf_is_a_warning_not_an_error() {
+        let e = env(None);
+        std::fs::remove_file(&e.p.lqos_conf).unwrap();
+        let r = run_cycle(
+            &settings(),
+            &connector(&[]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert_eq!(r.error, None);
+        assert!(matches!(r.lqos_source, Some(Source::Unknown(_))));
+        assert!(e.p.lqos_dir.join("libreqos_network.json").exists());
+        assert!(e.p.lqos_dir.join("ShapedDevices.csv").exists());
+        let conf = e.p.lqos_conf.display().to_string();
+        assert_eq!(
+            r.warnings.iter().filter(|w| w.contains(&conf)).count(),
+            1,
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn crm_source_is_a_warning() {
+        let e = env(None);
+        std::fs::write(&e.p.lqos_conf, "[topology]\nsource = \"uisp\"\n").unwrap();
+        let r = run_cycle(
+            &settings(),
+            &connector(&[]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert_eq!(r.error, None);
+        assert_eq!(r.lqos_source, Some(Source::Other("uisp".into())));
+        assert!(
+            r.warnings.contains(
+                &"LibreQoS topology source is uisp: LibreQoS does not read the lqosync files"
+                    .to_string()
+            ),
+            "{:?}",
+            r.warnings
+        );
     }
 
     #[tokio::test]

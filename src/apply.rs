@@ -1,4 +1,4 @@
-//! Write the file pair into the LibreQoS directory and ask for an import.
+//! Write the files into the LibreQoS directory and ask for an import.
 
 use anyhow::{Context, Result};
 use std::io::Write;
@@ -48,19 +48,16 @@ pub fn backup(dir: &Path, files: &[&Path], stamp: u64, keep: usize) -> Result<()
     Ok(())
 }
 
-/// Back up when a file changes, then write `network.json`, then `ShapedDevices.csv`.
-pub fn write_pair(
+/// Back up when a file changes, then write the files in list order (file name, text).
+/// False (no write, no backup) when every file has the same text.
+pub fn write_files(
     lqos_dir: &Path,
-    network: &str,
-    csv: &str,
+    files: &[(&str, &str)],
     backups: &Path,
     keep: usize,
     now: u64,
 ) -> Result<bool> {
-    let files = [
-        (lqos_dir.join("network.json"), network),
-        (lqos_dir.join("ShapedDevices.csv"), csv),
-    ];
+    let files: Vec<_> = files.iter().map(|(n, t)| (lqos_dir.join(n), *t)).collect();
     let same =
         |(p, t): &(std::path::PathBuf, &str)| std::fs::read(p).is_ok_and(|o| o == t.as_bytes());
     if files.iter().all(same) {
@@ -74,7 +71,7 @@ pub fn write_pair(
     Ok(true)
 }
 
-/// Ask the LibreQoS scheduler to import the pair.
+/// Ask the LibreQoS scheduler to import the files.
 pub fn request_import(lqos_state: &Path, now: u64, nonce: &str) -> Result<()> {
     let dir = lqos_state.join("scheduler");
     std::fs::create_dir_all(&dir).with_context(|| format!("make {}", dir.display()))?;
@@ -89,31 +86,38 @@ pub fn request_import(lqos_state: &Path, now: u64, nonce: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn unchanged_pair_writes_nothing_and_makes_no_backup() {
-        let d = tempfile::tempdir().unwrap();
-        let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
-        std::fs::create_dir(&lq).unwrap();
-        assert!(write_pair(&lq, "{}", "a\n", &bk, 3, 100).unwrap());
-        assert!(!write_pair(&lq, "{}", "a\n", &bk, 3, 200).unwrap());
-        // The first write had no old files, so its folder is empty; the second made none.
-        let names: Vec<_> = std::fs::read_dir(&bk).unwrap().collect();
-        assert_eq!(names.len(), 1);
-        let mode = std::fs::metadata(lq.join("network.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o644);
+    fn three<'a>(n: &'a str, c: &'a str, l: &'a str) -> [(&'static str, &'a str); 3] {
+        [
+            ("network.json", n),
+            ("ShapedDevices.csv", c),
+            ("libreqos_network.json", l),
+        ]
     }
 
     #[test]
-    fn changed_pair_backs_up_old_files_first() {
+    fn unchanged_files_write_nothing_and_make_no_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
+        std::fs::create_dir(&lq).unwrap();
+        assert!(write_files(&lq, &three("{}", "a\n", "l"), &bk, 3, 100).unwrap());
+        assert!(!write_files(&lq, &three("{}", "a\n", "l"), &bk, 3, 200).unwrap());
+        // The first write had no old files, so its folder is empty; the second made none.
+        let names: Vec<_> = std::fs::read_dir(&bk).unwrap().collect();
+        assert_eq!(names.len(), 1);
+        for f in ["network.json", "libreqos_network.json"] {
+            let mode = std::fs::metadata(lq.join(f)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o644);
+        }
+    }
+
+    #[test]
+    fn changed_files_back_up_old_files_first() {
         let d = tempfile::tempdir().unwrap();
         let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
         std::fs::create_dir(&lq).unwrap();
         std::fs::write(lq.join("network.json"), "old-n").unwrap();
         std::fs::write(lq.join("ShapedDevices.csv"), "old-c").unwrap();
-        assert!(write_pair(&lq, "new-n", "new-c", &bk, 3, 42).unwrap());
+        assert!(write_files(&lq, &three("new-n", "new-c", "new-l"), &bk, 3, 42).unwrap());
         let b = bk.join("000000000042");
         assert_eq!(
             std::fs::read_to_string(b.join("network.json")).unwrap(),
@@ -130,6 +134,28 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(lq.join("ShapedDevices.csv")).unwrap(),
             "new-c"
+        );
+    }
+
+    #[test]
+    fn third_file_change_alone_writes_and_backs_up() {
+        let d = tempfile::tempdir().unwrap();
+        let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
+        std::fs::create_dir(&lq).unwrap();
+        assert!(write_files(&lq, &three("n", "c", "l1"), &bk, 3, 1).unwrap());
+        assert!(write_files(&lq, &three("n", "c", "l2"), &bk, 3, 2).unwrap());
+        let b = bk.join("000000000002");
+        assert_eq!(
+            std::fs::read_to_string(b.join("libreqos_network.json")).unwrap(),
+            "l1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(b.join("network.json")).unwrap(),
+            "n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lq.join("libreqos_network.json")).unwrap(),
+            "l2"
         );
     }
 

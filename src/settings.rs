@@ -130,6 +130,8 @@ pub struct Libreqos {
     pub state_directory: String,
     pub analytics_socket: String,
     pub bridge_env: String,
+    /// LibreQoS config. lqosync reads `[topology] source` from it each cycle.
+    pub lqos_conf: String,
 }
 impl Default for Libreqos {
     fn default() -> Self {
@@ -138,6 +140,7 @@ impl Default for Libreqos {
             state_directory: "/opt/libreqos/state".into(),
             analytics_socket: "/dev/shm/libreqos-analytics.sock".into(),
             bridge_env: "/etc/libreqos/bridge.env".into(),
+            lqos_conf: "/etc/libreqos/lqos.conf".into(),
         }
     }
 }
@@ -495,6 +498,12 @@ mod tests {
     fn example_parses() {
         let s: Settings = toml::from_str(EX).unwrap();
         validate(&s).unwrap();
+    }
+
+    #[test]
+    fn lqos_conf_defaults_to_etc_libreqos() {
+        let s: Libreqos = toml::from_str("directory = \"/x\"").unwrap();
+        assert_eq!(s.lqos_conf, "/etc/libreqos/lqos.conf");
     }
 
     #[test]

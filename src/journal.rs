@@ -86,7 +86,10 @@ pub fn cycle_lines(
             names(&r.summary.updated),
             names(&r.summary.removed)
         ));
-        out.push("write: network.json and ShapedDevices.csv, import requested".into());
+        out.push(
+            "write: network.json, ShapedDevices.csv and libreqos_network.json, import requested"
+                .into(),
+        );
     }
     let (cp, dp) = (check(&r.control_plane), check(&r.dataplane));
     if cp.is_some() || dp.is_some() {
@@ -190,7 +193,7 @@ mod tests {
             l,
             [
                 "changes: added 1 (DHCP-phone2), updated 0, removed 1 (DHCP-old)",
-                "write: network.json and ShapedDevices.csv, import requested",
+                "write: network.json, ShapedDevices.csv and libreqos_network.json, import requested",
                 "proof: control plane waiting, dataplane ok",
             ]
         );

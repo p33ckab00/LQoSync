@@ -2,10 +2,59 @@
 //! from the build output.
 
 use crate::build::Row;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
 /// The file name in the LibreQoS directory.
 pub const LQNET_FILE: &str = "libreqos_network.json";
+
+/// The LibreQoS topology source: `[topology] source` in `lqos.conf`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Source {
+    /// `shaped_devices`: LibreQoS reads `network.json` and `ShapedDevices.csv`.
+    Classic,
+    /// `libreqos_network`: LibreQoS reads `libreqos_network.json`.
+    Network,
+    /// Another source (a CRM integration): LibreQoS reads no lqosync file.
+    Other(String),
+    /// The source is not known; the text tells why.
+    Unknown(String),
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::Classic => f.write_str("shaped_devices"),
+            Source::Network => f.write_str("libreqos_network"),
+            Source::Other(s) => write!(f, "other: {s}"),
+            Source::Unknown(why) => write!(f, "unknown: {why}"),
+        }
+    }
+}
+
+/// Read the source from `lqos.conf`. Never an error: a problem gives `Unknown`.
+pub fn read_source(lqos_conf: &Path) -> Source {
+    let p = lqos_conf.display();
+    let text = match std::fs::read_to_string(lqos_conf) {
+        Ok(t) => t,
+        Err(e) => return Source::Unknown(format!("cannot read {p}: {e}")),
+    };
+    let table: toml::Table = match toml::from_str(&text) {
+        Ok(t) => t,
+        Err(e) => return Source::Unknown(format!("{p} is not TOML: {}", e.message())),
+    };
+    match table
+        .get("topology")
+        .and_then(|t| t.get("source"))
+        .and_then(|s| s.as_str())
+    {
+        Some("shaped_devices") => Source::Classic,
+        Some("libreqos_network") => Source::Network,
+        Some(other) => Source::Other(other.into()),
+        None => Source::Unknown(format!("{p} has no [topology] source")),
+    }
+}
 
 /// The document text (pretty JSON, final newline) and the warnings for circuits left out.
 /// The form is the one `lqos_setup migrate-classic-topology` makes from the same pair.
@@ -176,6 +225,70 @@ mod tests {
         let (b, _) = render_libreqos_network(&net, &rows);
         assert_eq!(a, b);
         assert!(a.ends_with("}\n"));
+    }
+
+    fn conf(text: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("lqos.conf");
+        if let Some(t) = text {
+            std::fs::write(&p, t).unwrap();
+        }
+        (d, p)
+    }
+
+    #[test]
+    fn read_source_classic() {
+        let (_d, p) = conf(Some(
+            "lqos_directory = \"/x\"\n[topology]\nsource = \"shaped_devices\"\n",
+        ));
+        assert_eq!(read_source(&p), Source::Classic);
+    }
+
+    #[test]
+    fn read_source_network() {
+        let (_d, p) = conf(Some("[topology]\nsource = \"libreqos_network\"\n"));
+        assert_eq!(read_source(&p), Source::Network);
+    }
+
+    #[test]
+    fn read_source_other() {
+        let (_d, p) = conf(Some("[topology]\nsource = \"uisp\"\n"));
+        assert_eq!(read_source(&p), Source::Other("uisp".into()));
+    }
+
+    #[test]
+    fn read_source_missing_file_is_unknown() {
+        let (_d, p) = conf(None);
+        let Source::Unknown(why) = read_source(&p) else {
+            panic!("not unknown")
+        };
+        assert!(why.contains("lqos.conf"), "{why}");
+    }
+
+    #[test]
+    fn read_source_bad_toml_is_unknown() {
+        let (_d, p) = conf(Some("[topology\nsource ="));
+        let Source::Unknown(why) = read_source(&p) else {
+            panic!("not unknown")
+        };
+        assert!(why.contains("not TOML"), "{why}");
+    }
+
+    #[test]
+    fn read_source_without_key_is_unknown() {
+        let (_d, p) = conf(Some("[topology]\ncompile_mode = \"full\"\n"));
+        let Source::Unknown(why) = read_source(&p) else {
+            panic!("not unknown")
+        };
+        assert!(why.contains("no [topology] source"), "{why}");
+    }
+
+    #[test]
+    fn source_text_is_the_lqos_conf_value() {
+        assert_eq!(Source::Classic.to_string(), "shaped_devices");
+        assert_eq!(Source::Network.to_string(), "libreqos_network");
+        assert_eq!(Source::Other("uisp".into()).to_string(), "other: uisp");
+        assert_eq!(Source::Unknown("x".into()).to_string(), "unknown: x");
     }
 
     #[test]
