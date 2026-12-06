@@ -23,6 +23,9 @@ All settings are in `/opt/lqosync/settings.toml`. The file must have owner `root
 | `state_directory` | `/opt/libreqos/state` |
 | `analytics_socket` | `/dev/shm/libreqos-analytics.sock` |
 | `bridge_env` | `/etc/libreqos/bridge.env` |
+| `lqos_conf` | `/etc/libreqos/lqos.conf` |
+
+lqosync reads `[topology] source` from `lqos_conf` in each cycle. It shows the source in `lqosync status` and `lqosync check`. It never changes this file. If the source is not `shaped_devices` or `libreqos_network`, or if lqosync cannot read the file, each cycle gives a warning. The cycle continues.
 
 ## `[speed]`
 

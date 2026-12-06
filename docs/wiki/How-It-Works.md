@@ -4,21 +4,23 @@
 
 `lqosync run` (the systemd service) repeats one cycle. Each cycle does these steps:
 
-1. Read the PPPoE, DHCP and Hotspot clients from each router that has a source on.
+1. Read the LibreQoS topology source from `lqos.conf`. Read the PPPoE, DHCP and Hotspot clients from each router that has a source on.
 2. Calculate the speed of each client and the rate of each group node.
-3. Build `network.json` and `ShapedDevices.csv`. Keep the circuit ID of each client in `ids.json`.
+3. Build `network.json`, `ShapedDevices.csv` and `libreqos_network.json`. Keep the circuit ID of each client in `ids.json`.
 4. Phase 2: read the core router and write the `via-` address lists.
 5. If the files changed: make a backup, write the files, and ask the LibreQoS scheduler to import them.
 6. Check that LibreQoS imported the files (control plane) and that the DPDK bridge applied them (dataplane).
 7. Write `status.json`. Send the Telegram messages.
 
 ```
-MikroTik routers --read--> lqosync --write--> network.json + ShapedDevices.csv
+MikroTik routers --read--> lqosync --write--> network.json + ShapedDevices.csv + libreqos_network.json
        ^                      |                      |
        |                      |                      +--import--> LibreQoS --> lqosd --> DPDK bridge
        |                      |                                                    |
    FSE-CORE <--via- lists-----+<-------------------check (control plane, dataplane)-+
 ```
+
+lqosync writes the two formats in each write cycle. LibreQoS reads only the format of its topology source: `shaped_devices` reads `network.json` and `ShapedDevices.csv`, `libreqos_network` reads `libreqos_network.json`. Thus a source change in the LibreQoS web UI (Topology Source) always finds a current file. A client without an IPv4 address is not in `libreqos_network.json`, because LibreQoS rejects all of the file for one device without an address. The cycle gives a warning for that client.
 
 A cycle with a change starts the next cycle after `scan_interval_active` (20 s). A cycle without a change starts the next cycle after `scan_interval_idle` (120 s).
 
