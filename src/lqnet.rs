@@ -161,7 +161,8 @@ fn prefixes(r: &Row) -> Option<Vec<String>> {
 
 /// Min is commit, Max is ceil. None when a rate is not a number.
 fn plan(r: &Row) -> Option<RatePlan<f64>> {
-    let rate = |s: &str| s.trim().parse::<f64>().ok();
+    // "NaN" and "inf" parse as f64; LibreQoS would reject all of the file for them.
+    let rate = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     Some(RatePlan {
         commit_down_mbps: rate(&r.down_min)?,
         commit_up_mbps: rate(&r.up_min)?,
@@ -303,6 +304,18 @@ mod tests {
         assert_eq!(got["circuits"][0]["id"], "C0000001");
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("PPP-user2"));
+    }
+
+    #[test]
+    fn row_with_a_rate_that_is_not_finite_is_skipped() {
+        let (net, mut rows) = fixture();
+        rows.truncate(2);
+        rows[1].down_max = "NaN".into();
+        rows[0].up_min = "inf".into();
+        let (text, warnings) = render_libreqos_network(&net, &rows);
+        let got: Value = serde_json::from_str(&text).unwrap();
+        assert!(got["circuits"].as_array().unwrap().is_empty(), "{text}");
+        assert_eq!(warnings.len(), 2);
     }
 
     #[test]
