@@ -128,6 +128,25 @@ impl RouterSession for MikrotikSession {
         run(self.device.clone(), command)
     }
 
+    fn print_where(
+        &mut self,
+        path: &str,
+        proplist: &str,
+        key: &str,
+        values: &[&str],
+    ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send {
+        // A print without a query word gives all rows: no value asks for nothing.
+        let command =
+            (!values.is_empty()).then(|| print_where_command(path, proplist, key, values));
+        let device = self.device.clone();
+        async move {
+            match command {
+                Some(c) => run(device, c).await,
+                None => Ok(Vec::new()),
+            }
+        }
+    }
+
     fn command(
         &mut self,
         path: &str,
@@ -139,6 +158,29 @@ impl RouterSession for MikrotikSession {
         }
         run(self.device.clone(), b.build())
     }
+}
+
+/// `<path>/print` with the API query `?key=v1 ?key=v2 ... ?#|...|`: the rows where `key` is one of
+/// `values`. `values` must not be empty.
+fn print_where_command(
+    path: &str,
+    proplist: &str,
+    key: &str,
+    values: &[&str],
+) -> mikrotik_rs::Command {
+    let mut b = CommandBuilder::new()
+        .command(&format!("{path}/print"))
+        .attribute(".proplist", Some(proplist));
+    for v in values {
+        b = b.query_equal(key, v);
+    }
+    if values.len() > 1 {
+        b = b.query_operations(std::iter::repeat_n(
+            mikrotik_rs::QueryOperator::Or,
+            values.len() - 1,
+        ));
+    }
+    b.build()
 }
 
 /// Send one command and collect its rows; `!trap` becomes `ReadError::Trap`.
@@ -181,4 +223,31 @@ async fn run(
     Err(ReadError::Protocol(
         "the connection closed before the command completed".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has(data: &[u8], word: &str) -> bool {
+        data.windows(word.len()).any(|w| w == word.as_bytes())
+    }
+
+    #[test]
+    fn print_where_filters_on_the_router() {
+        let c = print_where_command(
+            "/ip/firewall/address-list",
+            ".id,list",
+            "list",
+            &["a", "b", "c"],
+        );
+        let d = c.data();
+        assert!(has(d, "/ip/firewall/address-list/print"));
+        assert!(has(d, "=.proplist=.id,list"));
+        for w in ["?list=a", "?list=b", "?list=c", "?#||"] {
+            assert!(has(d, w), "{w}");
+        }
+        let one = print_where_command("/x", "y", "list", &["a"]);
+        assert!(has(one.data(), "?list=a") && !has(one.data(), "?#"));
+    }
 }

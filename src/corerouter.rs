@@ -80,7 +80,19 @@ pub async fn read_core<S: RouterSession>(
         }
     }
     let props = ".id,list,address,comment,disabled,dynamic";
-    for r in limited(ADDRESS_LIST, s.print(ADDRESS_LIST, props)).await? {
+    // Only the WAN lists and the range lists: the router filters, so other large lists
+    // (block lists, DNS lists) do not come over the API in each cycle.
+    let mut lists: Vec<&str> = (wans.iter())
+        .flat_map(|w| [w.list.as_str(), w.ranges.as_str()])
+        .collect();
+    lists.sort_unstable();
+    lists.dedup();
+    for r in limited(
+        ADDRESS_LIST,
+        s.print_where(ADDRESS_LIST, props, "list", &lists),
+    )
+    .await?
+    {
         let list = get(&r, "list");
         let flag = |k: &str| matches!(get(&r, k).as_str(), "true" | "yes");
         let disabled = flag("disabled");
@@ -180,10 +192,27 @@ mod tests {
     struct Fake {
         tables: BTreeMap<String, Vec<RosRow>>,
         calls: Vec<Call>,
+        /// The `print_where` calls: path, key and values.
+        wheres: Vec<(String, String, Vec<String>)>,
     }
     impl RouterSession for Fake {
         async fn print(&mut self, path: &str, _p: &str) -> Result<Vec<RosRow>, ReadError> {
             Ok(self.tables.get(path).cloned().unwrap_or_default())
+        }
+        async fn print_where(
+            &mut self,
+            path: &str,
+            _p: &str,
+            key: &str,
+            values: &[&str],
+        ) -> Result<Vec<RosRow>, ReadError> {
+            let v = values.iter().map(|s| s.to_string()).collect();
+            self.wheres.push((path.into(), key.into(), v));
+            let rows = self.tables.get(path).cloned().unwrap_or_default();
+            Ok(rows
+                .into_iter()
+                .filter(|r| r.get(key).is_some_and(|x| values.contains(&x.as_str())))
+                .collect())
         }
         async fn command(
             &mut self,
@@ -242,6 +271,25 @@ mod tests {
         assert_eq!(parse_range("10.1.2.3/33"), None);
         assert_eq!(parse_range("nope"), None);
         assert_eq!(parse_range("10.0.0.5-10.0.0.1"), None);
+    }
+
+    #[tokio::test]
+    async fn read_core_asks_the_router_only_for_the_wan_lists() {
+        let mut f = Fake::default();
+        let mut w1 = wan();
+        w1.list = "via-WAN1".into();
+        w1.ranges = "WAN1-CUSTOMERS".into();
+        read_core(&mut f, &[w1, wan()]).await.unwrap();
+        assert_eq!(
+            f.wheres,
+            [(
+                ADDRESS_LIST.to_string(),
+                "list".to_string(),
+                ["WAN1-CUSTOMERS", "WAN2-CUSTOMERS", "via-WAN1", "via-WAN2"]
+                    .map(String::from)
+                    .to_vec()
+            )]
+        );
     }
 
     #[tokio::test]

@@ -54,6 +54,23 @@ pub trait RouterSession: Send {
         path: &str,
         proplist: &str,
     ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send;
+    /// `<path>/print` of the rows whose `key` is one of `values`. The real session filters on
+    /// the router, so a large table does not come over the API; this default filters after the read.
+    fn print_where(
+        &mut self,
+        path: &str,
+        proplist: &str,
+        key: &str,
+        values: &[&str],
+    ) -> impl Future<Output = Result<Vec<RosRow>, ReadError>> + Send {
+        async move {
+            let rows = self.print(path, proplist).await?;
+            Ok(rows
+                .into_iter()
+                .filter(|r| r.get(key).is_some_and(|v| values.contains(&v.as_str())))
+                .collect())
+        }
+    }
     /// Send one command `path` with `=key=value` words and return the reply rows.
     fn command(
         &mut self,
