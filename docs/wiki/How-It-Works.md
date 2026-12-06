@@ -7,7 +7,7 @@
 1. Read the LibreQoS topology source from `lqos.conf`. Read the PPPoE, DHCP and Hotspot clients from each router that has a source on.
 2. Calculate the speed of each client and the rate of each group node.
 3. Build `network.json`, `ShapedDevices.csv` and `libreqos_network.json`. Keep the circuit ID of each client in `ids.json`.
-4. Phase 2: read the core router and write the `via-` address lists.
+4. Phase 2: read the core router and write the `via-` address lists. The read asks the router only for the `via-` lists and the range lists of `[[wan]]`.
 5. If the files changed: make a backup, write the files, and ask the LibreQoS scheduler to import them.
 6. Check that LibreQoS imported the files (control plane) and that the DPDK bridge applied them (dataplane).
 7. Write `status.json`. Send the Telegram messages.

@@ -351,8 +351,10 @@ Fix: no fix is possible for that client. LibreQoS starts a new history for the n
 | `HTTP 400: ... chat not found` | The chat ID is not correct, or the bot is not in the chat. |
 | `cannot connect to Telegram: ...` | The host has no internet access or no DNS. |
 | `Telegram TLS failed: ...` | The TLS connection failed. Make sure that the host clock is correct. |
+| `Telegram send timed out` | Telegram did not answer in 10 s. |
+| `the queue is full; the message is dropped` | 32 messages wait for Telegram, because Telegram does not answer. Newer messages are lost until the queue has space. |
 
-NOTE: A Telegram error does not stop a cycle.
+NOTE: A Telegram error does not stop or delay a cycle. A separate task sends the messages in their order.
 
 ## 8. Go back to lqosync3
 
