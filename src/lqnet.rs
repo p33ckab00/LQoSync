@@ -3,7 +3,7 @@
 
 use crate::build::Row;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 /// The file name in the LibreQoS directory.
@@ -57,28 +57,29 @@ pub fn read_source(lqos_conf: &Path) -> Source {
 }
 
 /// The document text (pretty JSON, final newline) and the warnings for circuits left out.
-/// The form is the one `lqos_setup migrate-classic-topology` makes from the same pair.
+/// The form and the key order are the ones `lqos_setup migrate-classic-topology` makes
+/// from the same pair. Serialized from borrowed structs: no JSON value tree.
 pub fn render_libreqos_network(network: &Value, rows: &[Row]) -> (String, Vec<String>) {
     let mut warnings = Vec::new();
-    let topology: Vec<Value> = network
+    let topology: Vec<Site> = network
         .as_object()
         .into_iter()
         .flatten()
         .map(|(name, n)| {
             let (down, up) = (&n["downloadBandwidthMbps"], &n["uploadBandwidthMbps"]);
-            let mut site = json!({
-                "id": n["id"],
-                "type": "site",
-                "name": name,
-                "rate": {"commit_down_mbps": down, "commit_up_mbps": up,
-                         "ceil_down_mbps": down, "ceil_up_mbps": up},
-            });
-            for k in ["latitude", "longitude"] {
-                if let Some(v) = n.get(k) {
-                    site[k] = v.clone();
-                }
+            Site {
+                id: &n["id"],
+                kind: "site",
+                name,
+                latitude: n.get("latitude"),
+                longitude: n.get("longitude"),
+                rate: RatePlan {
+                    commit_down_mbps: down,
+                    commit_up_mbps: up,
+                    ceil_down_mbps: down,
+                    ceil_up_mbps: up,
+                },
             }
-            site
         })
         .collect();
 
@@ -86,34 +87,63 @@ pub fn render_libreqos_network(network: &Value, rows: &[Row]) -> (String, Vec<St
     sorted.sort_unstable_by(|a, b| a.circuit_id.cmp(&b.circuit_id));
     // shortcut: one row is one circuit with one device (lqosync makes one device per circuit);
     // group the rows by circuit ID if that changes.
-    let circuits: Vec<Value> = sorted
+    let valid: Vec<(&Row, Vec<String>, RatePlan<f64>)> = sorted
         .into_iter()
         .filter_map(|r| {
-            let circuit = circuit(r);
-            if circuit.is_none() {
+            let parts = prefixes(r).zip(plan(r)).map(|(p, plan)| (r, p, plan));
+            if parts.is_none() {
                 warnings.push(format!(
                     "circuit {} ({}) has no IPv4 or a bad rate; it is not in {LQNET_FILE}",
                     r.circuit_name, r.circuit_id
                 ));
             }
-            circuit
+            parts
+        })
+        .collect();
+    let circuits: Vec<Circuit> = valid
+        .iter()
+        .map(|(r, prefixes, plan)| Circuit {
+            id: &r.circuit_id,
+            parent: &r.parent_node_id,
+            display_name: &r.circuit_name,
+            plan: *plan,
+            devices: [Device {
+                id: &r.device_id,
+                name: &r.device_name,
+                mac: &r.mac,
+                ipv4: prefixes,
+                ipv6: [],
+                comment: &r.comment,
+            }],
+            matching: Match {
+                prefixes,
+                vni: (),
+                vlan: (),
+                label: (),
+            },
         })
         .collect();
 
-    let doc = json!({
-        "schema_version": 2,
-        "match": {"mode": "ip", "steering_vlans": []},
-        "topology": topology,
-        "circuits": circuits,
-    });
-    let mut text = serde_json::to_string_pretty(&doc).expect("json value serializes");
-    text.push('\n');
-    (text, warnings)
+    let doc = Doc {
+        schema_version: 2,
+        matching: TopMatch {
+            mode: "ip",
+            steering_vlans: [],
+        },
+        topology,
+        circuits,
+    };
+    // About 640 bytes for each circuit in the pretty form.
+    let mut buf = Vec::with_capacity(512 + rows.len() * 640);
+    serde_json::to_writer_pretty(&mut buf, &doc).expect("document serializes");
+    buf.push(b'\n');
+    (String::from_utf8(buf).expect("json is utf-8"), warnings)
 }
 
-/// None when LibreQoS would reject the circuit (and so the whole file): no IPv4 or a rate that is not a number.
-fn circuit(r: &Row) -> Option<Value> {
-    let ipv4: Vec<String> = r
+/// The IPv4 prefixes of a row (`/32` added to a bare address). None when there is none:
+/// LibreQoS rejects a device without IPs, and with it the whole file.
+fn prefixes(r: &Row) -> Option<Vec<String>> {
+    let p: Vec<String> = r
         .ipv4
         .split(',')
         .map(str::trim)
@@ -126,35 +156,93 @@ fn circuit(r: &Row) -> Option<Value> {
             }
         })
         .collect();
-    if ipv4.is_empty() {
-        return None;
-    }
+    (!p.is_empty()).then_some(p)
+}
+
+/// Min is commit, Max is ceil. None when a rate is not a number.
+fn plan(r: &Row) -> Option<RatePlan<f64>> {
     let rate = |s: &str| s.trim().parse::<f64>().ok();
-    let mut device = Map::new();
-    device.insert("id".into(), json!(r.device_id));
-    device.insert("name".into(), json!(r.device_name));
-    // LibreQoS leaves out an empty MAC and an empty comment.
-    if !r.mac.is_empty() {
-        device.insert("mac".into(), json!(r.mac));
-    }
-    device.insert("ipv4".into(), json!(ipv4));
-    device.insert("ipv6".into(), json!([]));
-    if !r.comment.is_empty() {
-        device.insert("comment".into(), json!(r.comment));
-    }
-    Some(json!({
-        "id": r.circuit_id,
-        "parent": r.parent_node_id,
-        "display_name": r.circuit_name,
-        "plan": {
-            "commit_down_mbps": rate(&r.down_min)?,
-            "commit_up_mbps": rate(&r.up_min)?,
-            "ceil_down_mbps": rate(&r.down_max)?,
-            "ceil_up_mbps": rate(&r.up_max)?,
-        },
-        "devices": [device],
-        "match": {"prefixes": ipv4, "vni": null, "vlan": null, "label": null},
-    }))
+    Some(RatePlan {
+        commit_down_mbps: rate(&r.down_min)?,
+        commit_up_mbps: rate(&r.up_min)?,
+        ceil_down_mbps: rate(&r.down_max)?,
+        ceil_up_mbps: rate(&r.up_max)?,
+    })
+}
+
+// The schema 2 document. Field order is the key order in the file.
+
+#[derive(Serialize)]
+struct Doc<'a> {
+    schema_version: u8,
+    #[serde(rename = "match")]
+    matching: TopMatch,
+    topology: Vec<Site<'a>>,
+    circuits: Vec<Circuit<'a>>,
+}
+
+#[derive(Serialize)]
+struct TopMatch {
+    mode: &'static str,
+    steering_vlans: [u16; 0],
+}
+
+#[derive(Serialize, Clone, Copy)]
+struct RatePlan<T> {
+    commit_down_mbps: T,
+    commit_up_mbps: T,
+    ceil_down_mbps: T,
+    ceil_up_mbps: T,
+}
+
+#[derive(Serialize)]
+struct Site<'a> {
+    id: &'a Value,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latitude: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longitude: Option<&'a Value>,
+    rate: RatePlan<&'a Value>,
+}
+
+#[derive(Serialize)]
+struct Circuit<'a> {
+    id: &'a str,
+    parent: &'a str,
+    display_name: &'a str,
+    plan: RatePlan<f64>,
+    devices: [Device<'a>; 1],
+    #[serde(rename = "match")]
+    matching: Match<'a>,
+}
+
+/// LibreQoS leaves out an empty MAC and an empty comment.
+#[derive(Serialize)]
+struct Device<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "is_empty")]
+    mac: &'a str,
+    ipv4: &'a [String],
+    ipv6: [u8; 0],
+    #[serde(skip_serializing_if = "is_empty")]
+    comment: &'a str,
+}
+
+/// `()` writes `null`.
+#[derive(Serialize)]
+struct Match<'a> {
+    prefixes: &'a [String],
+    vni: (),
+    vlan: (),
+    label: (),
+}
+
+fn is_empty(s: &&str) -> bool {
+    s.is_empty()
 }
 
 #[cfg(test)]
@@ -289,6 +377,35 @@ mod tests {
         assert_eq!(Source::Network.to_string(), "libreqos_network");
         assert_eq!(Source::Other("uisp".into()).to_string(), "other: uisp");
         assert_eq!(Source::Unknown("x".into()).to_string(), "unknown: x");
+    }
+
+    #[test]
+    fn keys_follow_libreqos_order() {
+        let (net, rows) = fixture();
+        let (text, _) = render_libreqos_network(&net, &rows);
+        let keys: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"'))
+            .filter_map(|l| l.split_once("\":").map(|(k, _)| k))
+            .take(12)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "schema_version",
+                "match",
+                "mode",
+                "steering_vlans",
+                "topology",
+                "id",
+                "type",
+                "name",
+                "latitude",
+                "longitude",
+                "rate",
+                "commit_down_mbps"
+            ]
+        );
     }
 
     #[test]

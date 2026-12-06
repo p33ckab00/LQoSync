@@ -8,9 +8,20 @@ use std::path::Path;
 /// Write bytes through a temp file and a rename. False (and no write) when the bytes are the same.
 /// An existing file keeps its mode; a new file gets 0644 (LibreQoS reads it).
 pub fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
-    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+    if same(path, bytes) {
         return Ok(false);
     }
+    write_atomic(path, bytes)?;
+    Ok(true)
+}
+
+/// True when the file holds exactly `bytes`. A different length needs no read.
+fn same(path: &Path, bytes: &[u8]) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|old| old == bytes)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mode = std::fs::metadata(path).map_or(0o644, |m| m.permissions().mode() & 0o7777);
     let tmp = path.with_extension("tmp");
     let write = || -> std::io::Result<()> {
@@ -20,8 +31,7 @@ pub fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
         f.sync_all() // data on disk before the rename
     };
     write().with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
-    Ok(true)
+    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))
 }
 
 /// Copy the files that exist into `dir/<stamp>`, then keep the newest `keep` 12-digit folders.
@@ -57,16 +67,20 @@ pub fn write_files(
     keep: usize,
     now: u64,
 ) -> Result<bool> {
-    let files: Vec<_> = files.iter().map(|(n, t)| (lqos_dir.join(n), *t)).collect();
-    let same =
-        |(p, t): &(std::path::PathBuf, &str)| std::fs::read(p).is_ok_and(|o| o == t.as_bytes());
-    if files.iter().all(same) {
+    let paths: Vec<_> = files.iter().map(|(n, _)| lqos_dir.join(n)).collect();
+    // Each file is read once: the changed ones are written without a second compare.
+    let changed: Vec<_> = paths
+        .iter()
+        .zip(files)
+        .filter(|(p, (_, t))| !same(p, t.as_bytes()))
+        .collect();
+    if changed.is_empty() {
         return Ok(false);
     }
-    let paths: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
-    backup(backups, &paths, now, keep)?;
-    for (p, t) in &files {
-        write_if_changed(p, t.as_bytes())?;
+    let all: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    backup(backups, &all, now, keep)?;
+    for (p, (_, t)) in changed {
+        write_atomic(p, t.as_bytes())?;
     }
     Ok(true)
 }
