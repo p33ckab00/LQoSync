@@ -447,8 +447,11 @@ pub fn try_lock(state: &Path) -> Result<Option<std::fs::File>> {
 /// The Telegram events for one cycle. An error text is sent once, until it goes away.
 fn notices(r: &CycleReport, last: &mut BTreeSet<String>) -> Vec<(Event, Summary)> {
     let mut out = Vec::new();
-    if r.changed {
-        out.push((Event::Changes, r.summary.clone()));
+    let s = &r.summary;
+    // A file change without a client change (a node rate, the first libreqos_network.json)
+    // has nothing to list.
+    if r.changed && !(s.added.is_empty() && s.updated.is_empty() && s.removed.is_empty()) {
+        out.push((Event::Changes, s.clone()));
     }
     let errors: BTreeSet<String> = r
         .error
@@ -1233,10 +1236,21 @@ mod tests {
         assert!(notices(&r, &mut last).is_empty());
         r.routers[0].error = Some("timeout".into());
         r.changed = true;
+        r.summary.added = vec!["DHCP-pc1".into()];
         assert_eq!(
             events(&notices(&r, &mut last)),
             [Event::Changes, Event::Errors]
         );
+    }
+
+    #[test]
+    fn file_change_without_client_change_sends_no_changes_notice() {
+        // For example the first write of libreqos_network.json: no client was added, updated or removed.
+        let r = CycleReport {
+            changed: true,
+            ..Default::default()
+        };
+        assert!(notices(&r, &mut BTreeSet::new()).is_empty());
     }
 
     #[test]
