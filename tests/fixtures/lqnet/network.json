@@ -1,0 +1,25 @@
+{
+    "S-coord": {
+        "children": {},
+        "downloadBandwidthMbps": 100.0,
+        "id": "lq3-0000000000000001",
+        "latitude": 12.236199459585354,
+        "longitude": 122.02419129509887,
+        "type": "site",
+        "uploadBandwidthMbps": 100.0
+    },
+    "S-nocoord": {
+        "children": {},
+        "downloadBandwidthMbps": 50.0,
+        "id": "lq3-0000000000000002",
+        "type": "site",
+        "uploadBandwidthMbps": 50.0
+    },
+    "S-small": {
+        "children": {},
+        "downloadBandwidthMbps": 0.2,
+        "id": "lq3-0000000000000003",
+        "type": "site",
+        "uploadBandwidthMbps": 0.2
+    }
+}
