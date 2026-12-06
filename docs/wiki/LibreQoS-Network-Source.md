@@ -107,4 +107,4 @@ CAUTION: DO NOT EDIT SITES OR CIRCUITS ON THE LIBREQOS NETWORK PAGE OF THE WEB U
 | Which import does LibreQoS write for `libreqos_network`? | `topology_import.json` with `source` `libreqos_network` and `writer` `watcher`. It has all devices with the same columns as before. The comment is empty. `compatibility_network_json` is empty. |
 | What happens to `network.json` and `ShapedDevices.csv`? | LibreQoS moves them to `/opt/libreqos/state/quarantine/legacy/` at each scheduler reload. |
 | Does the shaping change? | No. The runtime was ready with the same 32 circuits. |
-| Does the `lqosd` watcher apply a new `libreqos_network.json` without a restart? | Not confirmed yet. If it does not, the control-plane check stays `waiting` and Telegram sends `apply_failed`. |
+| Does the `lqosd` watcher apply a new `libreqos_network.json` without a restart? | Yes. A write of `lqosync` at 10:45:54 was in the import at 10:45:57. The control-plane and dataplane checks passed in the next cycle. |
