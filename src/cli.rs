@@ -1107,6 +1107,22 @@ mod tests {
     }
 
     #[test]
+    fn files_dir_follows_the_libreqos_source() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Paths {
+            state: d.path().join("state"),
+            lqos_dir: d.path().join("lq"),
+            lqos_state: d.path().join("lqstate"),
+            socket: d.path().join("sock"),
+            lqos_conf: d.path().join("lqos.conf"),
+        };
+        std::fs::write(&p.lqos_conf, "[topology]\nsource = \"libreqos_network\"\n").unwrap();
+        assert_eq!(files_dir(&p), d.path().join("state/classic"));
+        std::fs::write(&p.lqos_conf, "[topology]\nsource = \"shaped_devices\"\n").unwrap();
+        assert_eq!(files_dir(&p), d.path().join("lq"));
+    }
+
+    #[test]
     fn status_shows_libreqos_source() {
         let mut r = report();
         r.lqos_source = Some(crate::lqnet::Source::Network);
