@@ -74,7 +74,7 @@ A client that agrees with a rule is not shaped and gets no `via-` entry.
 |---|---|
 | `enabled` | `true` to send messages |
 | `bot_token`, `chat_id` | The bot and the chat |
-| `notify` | Events to send: `start`, `changes`, `errors`, `apply_failed`, `wan` |
+| `notify` | Events to send: `start`, `changes`, `errors`, `apply_failed`, `wan`. `changes` goes only when a circuit is added, updated or removed. A file change without a client change (for example a node rate) sends no message. |
 
 ## `[[router]]`
 

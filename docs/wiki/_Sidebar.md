@@ -9,6 +9,7 @@
 - [Settings reference](Settings-Reference.md)
 - [Cutover from lqosync3](Cutover-from-lqosync3.md)
 - [WAN lists (Phase 2)](WAN-Lists-Phase-2.md)
+- [LibreQoS network source](LibreQoS-Network-Source.md)
 - [Security](Security.md)
 
 **Operate**

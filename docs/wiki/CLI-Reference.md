@@ -11,8 +11,8 @@ All commands need root. Put `sudo` before each command.
 | `lqosync start` | Starts the service. Use it after `stop`. | `sudo lqosync start` |
 | `lqosync stop` | Stops the service after the current cycle. The files and the lists stay as they are. | `sudo lqosync stop` |
 | `lqosync restart` | Stops and starts the service. Use it after each change to `settings.toml` and after each install. | `sudo lqosync restart` |
-| `lqosync status` | Shows the warnings, the service, the routers, the WANs, the files, the exclusions, the control plane, the dataplane with DPDK, and the last error. It reads `status.json` and the live system. It changes nothing. | `sudo lqosync status` |
-| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the node table, the circuits that change, and the WAN list changes with the `balance moves:` and `writer:` lines. | `sudo lqosync check` |
+| `lqosync status` | Shows the warnings, the service, the routers, the WANs, the files, the exclusions, the LibreQoS topology source, the control plane, the dataplane with DPDK, and the last error. It reads `status.json` and the live system. It changes nothing. | `sudo lqosync status` |
+| `lqosync check` | Does one cycle without writes. Shows the routers, `changed`, the LibreQoS topology source, the node table, the circuits that change, and the WAN list changes with the `balance moves:` and `writer:` lines. | `sudo lqosync check` |
 | `lqosync validate` | Reads `settings.toml` and checks its owner and mode. Logs in to each router and reads `/system/identity` one time. | `sudo lqosync validate` |
 | `lqosync nodes` | Shows the group nodes in `network.json`: name, ID, type, rates and client count. | `sudo lqosync nodes` |
 | `lqosync devices` | Shows all rows of `ShapedDevices.csv`. | `sudo lqosync devices` |

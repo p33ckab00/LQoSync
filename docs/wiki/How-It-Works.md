@@ -20,7 +20,7 @@ MikroTik routers --read--> lqosync --write--> network.json + ShapedDevices.csv +
    FSE-CORE <--via- lists-----+<-------------------check (control plane, dataplane)-+
 ```
 
-lqosync writes the two formats in each write cycle. LibreQoS reads only the format of its topology source: `shaped_devices` reads `network.json` and `ShapedDevices.csv`, `libreqos_network` reads `libreqos_network.json`. Thus a source change in the LibreQoS web UI (Topology Source) always finds a current file. A client without an IPv4 address is not in `libreqos_network.json`, because LibreQoS rejects all of the file for one device without an address. The cycle gives a warning for that client.
+lqosync writes the two formats in each write cycle. LibreQoS reads only the format of its topology source: `shaped_devices` reads `network.json` and `ShapedDevices.csv`, `libreqos_network` reads `libreqos_network.json`. Thus, after a source change in the LibreQoS web UI, LibreQoS always finds a current file. A client without an IPv4 address is not in `libreqos_network.json`, because LibreQoS rejects all of the file for one device without an address. The cycle gives a warning for that client.
 
 A cycle with a change starts the next cycle after `scan_interval_active` (20 s). A cycle without a change starts the next cycle after `scan_interval_idle` (120 s).
 

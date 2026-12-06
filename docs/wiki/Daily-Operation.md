@@ -30,7 +30,7 @@ The sections come in this order:
   - Below are the WAN events of the last cycle. If the writer did not write the change, an event ends with `(writer <state>)`.
 - **Files.** The node count, the device count and the time of the last change.
 - **Exclusions.** The number of clients that each `[exclude]` rule removed.
-- **Control plane.** `ok` means that LibreQoS imported the files that `lqosync` wrote.
+- **Control plane.** The first line shows the LibreQoS topology source (`LibreQoS source: shaped_devices`). Read [LibreQoS network source](LibreQoS-Network-Source.md). `ok` means that LibreQoS imported the files that `lqosync` wrote.
 - **Dataplane.** `cycle check` is the result of the dataplane check. `runtime` shows if LibreQoS is ready and its generation. `bridge` shows the generation that the bridge applied, its circuit count and its capacity. The `DPDK` line shows the engine, the queue mode and the hugepages. One line shows each NIC and its driver.
 - **Last error.** The error of the last cycle, if there is one.
 
@@ -54,6 +54,7 @@ balance moves: 0
 writer: written 1
 
 Control plane
+  LibreQoS source: shaped_devices
   not needed
 
 Dataplane
@@ -94,6 +95,7 @@ The output has these parts:
 
 - **Router table.** The same as in `status`.
 - **`changed: yes` or `changed: no`.** `yes` means that the next cycle writes new files.
+- **`LibreQoS source:`** The LibreQoS topology source in `/etc/libreqos/lqos.conf`.
 - **Nodes.** Each group node with its ID, rates and client count.
 - **Added, Updated, Removed.** The circuits that change. An `Updated` line names the changed columns. A rate column shows the old and the new value, for example `Download Max Mbps 15 -> 25`.
 - **WAN list changes (N).** The `via-` entries that the next cycle adds, moves, changes or removes, then the `balance moves:` and `writer:` lines.

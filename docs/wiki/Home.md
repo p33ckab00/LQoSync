@@ -2,7 +2,7 @@
 
 `lqosync` is a service and a CLI on the LibreQoS shaper. It reads the clients from the MikroTik routers and keeps LibreQoS and the core router up to date.
 
-- **Phase 1 (shaping):** it writes `network.json` and `ShapedDevices.csv`, asks LibreQoS to import them, and checks that the DPDK bridge applied them.
+- **Phase 1 (shaping):** it writes `network.json`, `ShapedDevices.csv` and `libreqos_network.json`, asks LibreQoS to import them, and checks that the DPDK bridge applied them. LibreQoS reads the files of its topology source.
 - **Phase 2 (WAN lists):** it writes one `via-` address-list entry for each online client on the core router. The entry sets the WAN of the client. It balances the clients over the WANs and moves them when a WAN fails.
 
 All commands need root: put `sudo` before each `lqosync` command.
@@ -18,6 +18,7 @@ All commands need root: put `sudo` before each `lqosync` command.
 | [Daily operation](Daily-Operation.md) | Read `status` and `check`, find a client |
 | [Common changes](Common-Changes.md) | Change a speed, a node rate, an exclusion, a router |
 | [WAN lists (Phase 2)](WAN-Lists-Phase-2.md) | Configure, check or roll back the core router writer |
+| [LibreQoS network source](LibreQoS-Network-Source.md) | Understand `libreqos_network.json` or change the LibreQoS topology source |
 | [Security](Security.md) | Set the users, the passwords and the file modes correctly |
 | [Backup and recovery](Backup-and-Recovery.md) | Restore the LibreQoS files or the state files |
 | [CLI reference](CLI-Reference.md) | Find a command, its options and its exit codes |

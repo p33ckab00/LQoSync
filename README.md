@@ -27,13 +27,14 @@
 
 | Phase | What `lqosync` does | State |
 |---|---|---|
-| **1. Shaping** | Writes `network.json` and `ShapedDevices.csv`, requests the LibreQoS import, and proves the control plane and the DPDK dataplane apply | Live |
+| **1. Shaping** | Writes `network.json`, `ShapedDevices.csv` and `libreqos_network.json`, requests the LibreQoS import, and proves the control plane and the DPDK dataplane apply | Live |
 | **2. WAN lists** | Writes one `via-` address-list entry for each online client on the core router: one WAN for each client, balance by capacity, failover and failback | Live |
 
 ## Features
 
 - **Client sources:** PPPoE, DHCP and Hotspot, with speed sources in a set order (comments, profile `rate-limit`, profile name, defaults).
 - **Stable IDs:** circuit IDs stay the same over restarts and short outages. The first run takes them from the live `ShapedDevices.csv`.
+- **Two LibreQoS sources:** `lqosync` writes the files for the topology sources `shaped_devices` and `libreqos_network` in each write cycle. It reads the active source from `/etc/libreqos/lqos.conf`.
 - **Proof of apply:** `lqosync` checks each write in the LibreQoS import file and in the DPDK bridge.
 - **WAN control:** each client has a home WAN, and the WANs stay in balance by capacity. Failover uses the PPPoE state and the netwatch probes. Failback waits for a stable period. A removal hold stops mass removals.
 - **Safe changes:** atomic file writes, backups, a dry run (`lqosync check`), and a writer switch for the core router.
@@ -120,6 +121,7 @@ src/
   routeros.rs, mikrotik.rs      RouterOS API sessions
   collect.rs, speed.rs          clients, groups and speeds
   build.rs, memory.rs           network.json, ShapedDevices.csv and stable IDs
+  lqnet.rs                      libreqos_network.json and the LibreQoS source
   apply.rs, proof.rs            atomic writes, import request, control plane and dataplane checks
   cycle.rs, status.rs           service loop and status.json
   corerouter.rs, wan.rs         core router reads, WAN planner (Phase 2)

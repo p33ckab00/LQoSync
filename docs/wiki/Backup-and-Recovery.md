@@ -2,7 +2,7 @@
 
 ## Restore the LibreQoS files from a backup
 
-Each folder in `/var/lib/lqosync/backups/` has the name of a Unix time. It has the two files before that change.
+Each folder in `/var/lib/lqosync/backups/` has the name of a Unix time. It has the files before that change: `network.json`, `ShapedDevices.csv` and, from version `94b8592`, `libreqos_network.json`.
 
 1. Stop the service:
 
@@ -16,14 +16,22 @@ Each folder in `/var/lib/lqosync/backups/` has the name of a Unix time. It has t
    sudo ls /var/lib/lqosync/backups/
    ```
 
-3. Copy the two files:
+3. Copy the files of the LibreQoS topology source. `sudo lqosync status` shows the source.
+
+   If the source is `shaped_devices`, copy the two files:
 
    ```
    sudo cp /var/lib/lqosync/backups/<folder>/network.json /opt/libreqos/src/network.json
    sudo cp /var/lib/lqosync/backups/<folder>/ShapedDevices.csv /opt/libreqos/src/ShapedDevices.csv
    ```
 
-4. Reload LibreQoS from the LibreQoS web UI.
+   If the source is `libreqos_network`, copy one file. The `lqosd` file watcher applies it.
+
+   ```
+   sudo cp /var/lib/lqosync/backups/<folder>/libreqos_network.json /opt/libreqos/src/libreqos_network.json
+   ```
+
+4. If the source is `shaped_devices`, reload LibreQoS from the LibreQoS web UI.
 
 NOTE: When the service starts again, it writes new files from the routers.
 

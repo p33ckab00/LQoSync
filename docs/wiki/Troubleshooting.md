@@ -221,6 +221,21 @@ Fix: find the two clients on the router. Remove the old lease or correct the sta
 Cause: a comment has a speed of zero, for example `0M/0M`.
 Fix: correct the comment on the router.
 
+### `LibreQoS topology source is <name>: LibreQoS does not read the lqosync files`
+
+Cause: a CRM integration (for example `uisp`) is the LibreQoS topology source. LibreQoS does not use the files of `lqosync`.
+Fix: in the LibreQoS web UI, select "Shaped devices" in Configuration, Integration, Topology Source. Read [LibreQoS network source](LibreQoS-Network-Source.md).
+
+### `LibreQoS topology source is unknown: <reason>`
+
+Cause: `lqosync` cannot read `[topology] source` from `/etc/libreqos/lqos.conf`. The reason tells why: the file does not exist, the file is not TOML, or the key is not in the file. The cycle continues and writes the files.
+Fix: make sure that the file exists and has a `[topology]` section with `source`. If the LibreQoS configuration is in a different file, set `lqos_conf` in `[libreqos]`.
+
+### `circuit <name> (<id>) has no IPv4 or a bad rate; it is not in libreqos_network.json`
+
+Cause: the client has no IPv4 address, or a rate is not a number. LibreQoS rejects all of `libreqos_network.json` for one such circuit. Thus `lqosync` does not put the client in that file. The client stays in `ShapedDevices.csv`.
+Fix: find the client on the router with `sudo lqosync devices <name>`. Give it an address.
+
 ### `the service has not run a cycle yet (no status.json)`
 
 Cause: the service did not finish its first cycle.
