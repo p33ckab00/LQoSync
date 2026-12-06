@@ -222,7 +222,7 @@ pub struct Exclude {
     pub macs: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Telegram {
     pub enabled: bool,

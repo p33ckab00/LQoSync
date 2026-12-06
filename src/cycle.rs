@@ -515,12 +515,37 @@ fn notices(r: &CycleReport, last: &mut BTreeSet<String>) -> Vec<(Event, Summary)
     out
 }
 
-async fn notify(s: &Settings, ev: Event, sum: &Summary) {
-    if should_send(&s.telegram, ev)
-        && let Err(e) = send(&s.telegram, &message(ev, sum)).await
-    {
-        eprintln!("<3>lqosync: telegram {}: {e}", ev.name());
+/// Messages that wait for the Telegram task. More are dropped: a long Telegram outage must
+/// not fill the memory.
+const TELEGRAM_QUEUE: usize = 32;
+
+type TelegramQueue = tokio::sync::mpsc::Sender<(&'static str, String)>;
+
+/// Send the Telegram messages in a task, in queue order. A slow or dead Telegram (10 s for
+/// each send) then does not delay the cycles.
+fn spawn_sender<F, Fut>(send: F) -> (TelegramQueue, tokio::task::JoinHandle<()>)
+where
+    F: Fn(String) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(&'static str, String)>(TELEGRAM_QUEUE);
+    let task = tokio::spawn(async move {
+        while let Some((label, text)) = rx.recv().await {
+            if let Err(e) = send(text).await {
+                eprintln!("<3>lqosync: telegram {label}: {e}");
+            }
+        }
+    });
+    (tx, task)
+}
+
+/// Put a message in the Telegram queue. False when the queue is full: the message is dropped.
+fn queue(tx: &TelegramQueue, label: &'static str, text: String) -> bool {
+    let ok = tx.try_send((label, text)).is_ok();
+    if !ok {
+        eprintln!("<4>lqosync: telegram {label}: the queue is full; the message is dropped");
     }
+    ok
 }
 
 pub fn unix_now() -> u64 {
@@ -576,7 +601,17 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
         "{}",
         crate::journal::with_priority(&crate::journal::start_line(&s))
     );
-    notify(&s, Event::Start, &Summary::default()).await;
+    let telegram = s.telegram.clone();
+    let (tg, sender) = spawn_sender(move |text: String| {
+        let t = telegram.clone();
+        async move { send(&t, &text).await }
+    });
+    let notify = |ev: Event, sum: &Summary| {
+        if should_send(&s.telegram, ev) {
+            queue(&tg, ev.name(), message(ev, sum));
+        }
+    };
+    notify(Event::Start, &Summary::default());
     loop {
         let now = unix_now();
         let report = run_cycle(&s, &MikrotikConnector, &mut sessions, &p, now, true).await;
@@ -584,13 +619,10 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             eprintln!("<3>lqosync: cycle error: {e}");
         }
         for (ev, sum) in notices(&report, &mut last_errors) {
-            notify(&s, ev, &sum).await;
+            notify(ev, &sum);
         }
-        if !report.wans.events.is_empty()
-            && should_send(&s.telegram, Event::Wan)
-            && let Err(e) = send(&s.telegram, &wan_message(&report.wans.events)).await
-        {
-            eprintln!("<3>lqosync: telegram wan: {e}");
+        if !report.wans.events.is_empty() && should_send(&s.telegram, Event::Wan) {
+            queue(&tg, "wan", wan_message(&report.wans.events));
         }
         let wait = wait_secs(&s.runtime, &report);
         let every = s.runtime.log_every_cycle;
@@ -613,6 +645,9 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             _ = int.recv() => break,
         }
     }
+    // Give the last messages a short time to go out.
+    drop(tg);
+    let _ = tokio::time::timeout(Duration::from_secs(15), sender).await;
     Ok(())
 }
 
@@ -919,6 +954,44 @@ mod tests {
             ids(&read(&e.p.lqos_dir.join("libreqos_network.json"))),
             ids(&lqnet)
         );
+    }
+
+    #[tokio::test]
+    async fn telegram_queue_does_not_wait_and_keeps_the_order() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let (tx, task) = spawn_sender(move |text: String| {
+            let g = g.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                g.lock().unwrap().push(text);
+                Ok(())
+            }
+        });
+        let t0 = std::time::Instant::now();
+        for i in 0..3 {
+            assert!(queue(&tx, "x", format!("m{i}")));
+        }
+        assert!(t0.elapsed() < Duration::from_millis(40));
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(*got.lock().unwrap(), ["m0", "m1", "m2"]);
+    }
+
+    #[tokio::test]
+    async fn full_telegram_queue_drops_the_message() {
+        // A send that never ends: the queue fills up.
+        let (tx, _task) =
+            spawn_sender(|_text: String| std::future::pending::<Result<(), String>>());
+        assert!(queue(&tx, "x", "first".into()));
+        // Let the task take the first message into its stuck send.
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        let sent = (0..TELEGRAM_QUEUE + 5)
+            .filter(|i| queue(&tx, "x", i.to_string()))
+            .count();
+        assert_eq!(sent, TELEGRAM_QUEUE);
     }
 
     #[test]
