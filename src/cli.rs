@@ -11,7 +11,7 @@ use crate::status::Status;
 use crate::table::render_table;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 const SERVICE: &str = "lqosync.service";
@@ -193,6 +193,11 @@ pub fn filter_rows<'a>(
         .collect()
 }
 
+/// The folder of `network.json` and `ShapedDevices.csv` for the current LibreQoS source.
+fn files_dir(p: &Paths) -> PathBuf {
+    crate::cycle::classic_dir(p, &crate::lqnet::read_source(&p.lqos_conf))
+}
+
 pub fn paths(s: &Settings) -> Paths {
     Paths {
         state: STATE_DIR.into(),
@@ -260,14 +265,15 @@ async fn exec(cmd: Command) -> Result<i32> {
         }
         Command::Nodes => {
             let s = settings()?;
-            let net = read_network(&paths(&s).lqos_dir)?;
-            let rows = read_rows(&paths(&s).lqos_dir)?;
+            let dir = files_dir(&paths(&s));
+            let net = read_network(&dir)?;
+            let rows = read_rows(&dir)?;
             print!("{}", nodes_table(&net, &rows));
             Ok(0)
         }
         Command::Devices { text, kind, node } => {
             let s = settings()?;
-            let rows = read_rows(&paths(&s).lqos_dir)?;
+            let rows = read_rows(&files_dir(&paths(&s)))?;
             let shown = filter_rows(&rows, text.as_deref(), kind, node.as_deref());
             let cells: Vec<Vec<String>> = shown
                 .iter()
@@ -554,7 +560,8 @@ async fn status(s: &Settings) -> String {
         ),
         None => "no topology_runtime_status.json".into(),
     };
-    let csv = p.lqos_dir.join("ShapedDevices.csv");
+    let dir = files_dir(&p);
+    let csv = dir.join("ShapedDevices.csv");
     let live = Live {
         services: vec![
             service_info(SERVICE).await,
@@ -568,10 +575,10 @@ async fn status(s: &Settings) -> String {
         ),
         dataplane,
         runtime,
-        nodes: read_network(&p.lqos_dir)
+        nodes: read_network(&dir)
             .ok()
             .and_then(|n| n.as_object().map(|o| o.len())),
-        devices: read_rows(&p.lqos_dir).ok().map(|r| r.len()),
+        devices: read_rows(&dir).ok().map(|r| r.len()),
         csv_mtime: std::fs::metadata(csv)
             .and_then(|m| m.modified())
             .ok()

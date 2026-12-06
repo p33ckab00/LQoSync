@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "source": "libreqos_network",
+  "compile_mode": "full",
+  "writer": "watcher",
+  "imported": {
+    "source": "libreqos_network",
+    "compatibility_network_json": {},
+    "circuit_matches": {},
+    "shaped_devices": [
+      {"circuit_id": "C", "circuit_name": "Client", "device_id": "D", "device_name": "Device",
+       "parent_node": "P", "parent_node_id": "node-id", "mac": "AA:BB:CC:DD:EE:FF",
+       "ipv4": [["100.64.0.1", 24], ["100.64.0.2", 32]], "ipv6": [["2001:db8::1", 128]],
+       "download_min_mbps": 1.0, "upload_min_mbps": 2.0, "download_max_mbps": 20.0, "upload_max_mbps": 10.0,
+       "comment": ""}
+    ]
+  }
+}

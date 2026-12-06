@@ -96,6 +96,16 @@ pub struct CycleReport {
     pub rows: Vec<Row>,
 }
 
+/// The folder of `network.json` and `ShapedDevices.csv`. With the LibreQoS source
+/// `libreqos_network`, LibreQoS moves these files to its quarantine at each reload
+/// (LibreQoS 3.0.11), so lqosync keeps them in its own state folder.
+pub fn classic_dir(p: &Paths, source: &Source) -> PathBuf {
+    match source {
+        Source::Network => p.state.join("classic"),
+        _ => p.lqos_dir.clone(),
+    }
+}
+
 /// One cycle. `write = false` (`lqosync check`) reads and renders, and saves nothing.
 pub async fn run_cycle<C: Connector>(
     s: &Settings,
@@ -203,7 +213,10 @@ async fn cycle<C: Connector>(
             .push(format!("{defaulted} clients use the default speed"));
     }
 
-    let csv_path = p.lqos_dir.join("ShapedDevices.csv");
+    let cdir = classic_dir(p, rep.lqos_source.as_ref().expect("set at the cycle start"));
+    let csv_path = cdir.join("ShapedDevices.csv");
+    let net_path = cdir.join("network.json");
+    let lqnet_path = p.lqos_dir.join(LQNET_FILE);
     let old_csv = read_or_empty(&csv_path)?;
     // First run: keep the IDs of the live file. `check` does this on its own copy of memory.
     if first {
@@ -229,8 +242,8 @@ async fn cycle<C: Connector>(
         ));
     }
     rep.changed = old_csv != csv
-        || read_or_empty(&p.lqos_dir.join("network.json"))? != network
-        || read_or_empty(&p.lqos_dir.join(LQNET_FILE))? != lqnet;
+        || read_or_empty(&net_path)? != network
+        || read_or_empty(&lqnet_path)? != lqnet;
     // After the build (memory is final), before the check return: `check` shows the WAN plan.
     rep.wans = wan_step(s, c, sessions, p, &mem, &down, now, write).await;
     // `check` only shows what would change: no proof checks.
@@ -256,12 +269,12 @@ async fn cycle<C: Connector>(
         };
         save_pending(&pending_path, &new)?;
         let backups = p.state.join("backups");
+        std::fs::create_dir_all(&cdir).with_context(|| format!("make {}", cdir.display()))?;
         write_files(
-            &p.lqos_dir,
             &[
-                ("network.json", &network),
-                ("ShapedDevices.csv", &csv),
-                (LQNET_FILE, &lqnet),
+                (&net_path, &network),
+                (&csv_path, &csv),
+                (&lqnet_path, &lqnet),
             ],
             &backups,
             s.runtime.keep_backups,
@@ -818,6 +831,69 @@ mod tests {
         assert_eq!(doc["circuits"].as_array().unwrap().len(), r.devices);
         let ours = |w: &&String| w.contains("LibreQoS") || w.contains("libreqos_network");
         assert!(!r.warnings.iter().any(|w| ours(&w)), "{:?}", r.warnings);
+    }
+
+    #[tokio::test]
+    async fn network_source_puts_only_libreqos_network_in_the_lqos_dir() {
+        let e = env(None);
+        std::fs::write(
+            &e.p.lqos_conf,
+            "[topology]\nsource = \"libreqos_network\"\n",
+        )
+        .unwrap();
+        let r = run_cycle(
+            &settings(),
+            &connector(&[]),
+            &mut BTreeMap::new(),
+            &e.p,
+            T0,
+            true,
+        )
+        .await;
+        assert_eq!(r.error, None);
+        assert_eq!(r.lqos_source, Some(Source::Network));
+        assert!(e.p.lqos_dir.join("libreqos_network.json").exists());
+        // LibreQoS moves the classic pair to its quarantine in this mode: lqosync keeps it in its state.
+        assert!(!e.p.lqos_dir.join("network.json").exists());
+        assert!(!e.p.lqos_dir.join("ShapedDevices.csv").exists());
+        let classic = e.p.state.join("classic");
+        assert!(read(&classic.join("ShapedDevices.csv")).contains("DHCP-pc1"));
+        assert!(read(&classic.join("network.json")).contains("DHCP-LAN-FSEHub-Distro"));
+    }
+
+    #[tokio::test]
+    async fn network_source_second_cycle_has_no_change() {
+        let e = env(None);
+        std::fs::write(
+            &e.p.lqos_conf,
+            "[topology]\nsource = \"libreqos_network\"\n",
+        )
+        .unwrap();
+        let (s, c) = (settings(), connector(&[]));
+        let mut sessions = BTreeMap::new();
+        run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
+        let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20, true).await;
+        assert_eq!(r.error, None);
+        assert!(!r.changed);
+        assert!(r.summary.added.is_empty());
+    }
+
+    #[test]
+    fn classic_dir_follows_the_source() {
+        let e = env(None);
+        assert_eq!(classic_dir(&e.p, &Source::Classic), e.p.lqos_dir);
+        assert_eq!(
+            classic_dir(&e.p, &Source::Other("uisp".into())),
+            e.p.lqos_dir
+        );
+        assert_eq!(
+            classic_dir(&e.p, &Source::Unknown("x".into())),
+            e.p.lqos_dir
+        );
+        assert_eq!(
+            classic_dir(&e.p, &Source::Network),
+            e.p.state.join("classic")
+        );
     }
 
     #[tokio::test]

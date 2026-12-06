@@ -82,8 +82,10 @@ impl Device {
 type Devices = BTreeMap<(String, String), Device>;
 
 /// True when `<lqos_state>/topology/topology_import.json` holds exactly this pair.
+/// For the LibreQoS source `libreqos_network` (LibreQoS 3.0.11), the import has no network
+/// and no device comment: only the devices without the comment are compared.
 pub fn control_plane_ok(lqos_state: &Path, network: &str, rows: &[Row]) -> bool {
-    let Ok((network, devices)) = expected(network, rows) else {
+    let Ok((network, mut devices)) = expected(network, rows) else {
         return false;
     };
     let Some(artifact) = std::fs::read_to_string(lqos_state.join("topology/topology_import.json"))
@@ -93,8 +95,12 @@ pub fn control_plane_ok(lqos_state: &Path, network: &str, rows: &[Row]) -> bool 
         return false;
     };
     let imported = &artifact["imported"];
+    let lqnet = artifact["source"] == "libreqos_network";
+    if lqnet {
+        devices.values_mut().for_each(|d| d.comment.clear());
+    }
     compare(
-        &network,
+        (!lqnet).then_some(&network),
         &devices,
         &imported["compatibility_network_json"],
         &imported["shaped_devices"],
@@ -144,13 +150,13 @@ fn expected(network: &str, rows: &[Row]) -> anyhow::Result<(Value, Devices)> {
 }
 
 fn compare(
-    want_net: &Value,
+    want_net: Option<&Value>,
     want: &Devices,
     network: &Value,
     devices: &Value,
 ) -> anyhow::Result<bool> {
     let list = devices.as_array().context("imported devices missing")?;
-    if list.len() != want.len() || !same_json(network, want_net) {
+    if list.len() != want.len() || want_net.is_some_and(|w| !same_json(network, w)) {
         return Ok(false);
     }
     let mut seen = HashSet::with_capacity(list.len());
@@ -540,6 +546,55 @@ pub(crate) mod tests {
         }
         let node = r#"{"P":{"downloadBandwidthMbps":21}}"#;
         assert!(!control_plane_ok(d.path(), node, &[row("C")]));
+    }
+
+    /// The import form of LibreQoS 3.0.11 for the source `libreqos_network` (probe of 2026-12-06):
+    /// `compatibility_network_json` is empty and each device `comment` is empty.
+    fn lqnet_state_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("topology")).unwrap();
+        std::fs::copy(
+            "tests/fixtures/lqnet/topology_import.json",
+            d.path().join("topology/topology_import.json"),
+        )
+        .unwrap();
+        d
+    }
+
+    fn commented(circuit: &str) -> Row {
+        let mut r = row(circuit);
+        r.comment = "PPP".into();
+        r
+    }
+
+    #[test]
+    fn libreqos_network_import_proves_devices() {
+        let d = lqnet_state_dir();
+        assert!(control_plane_ok(d.path(), NET, &[commented("C")]));
+    }
+
+    #[test]
+    fn libreqos_network_import_with_other_rate_fails() {
+        let d = lqnet_state_dir();
+        let mut r = commented("C");
+        r.down_max = "25".into();
+        assert!(!control_plane_ok(d.path(), NET, &[r]));
+    }
+
+    #[test]
+    fn libreqos_network_import_with_missing_circuit_fails() {
+        let d = lqnet_state_dir();
+        assert!(!control_plane_ok(
+            d.path(),
+            NET,
+            &[commented("C"), commented("X")]
+        ));
+    }
+
+    #[test]
+    fn legacy_import_still_compares_the_comment() {
+        let d = state_dir();
+        assert!(!control_plane_ok(d.path(), NET, &[commented("C")]));
     }
 
     fn applied(generation: &str, circuits: &[&str]) -> Dataplane {

@@ -58,28 +58,21 @@ pub fn backup(dir: &Path, files: &[&Path], stamp: u64, keep: usize) -> Result<()
     Ok(())
 }
 
-/// Back up when a file changes, then write the files in list order (file name, text).
+/// Back up when a file changes, then write the files in list order (path, text).
 /// False (no write, no backup) when every file has the same text.
-pub fn write_files(
-    lqos_dir: &Path,
-    files: &[(&str, &str)],
-    backups: &Path,
-    keep: usize,
-    now: u64,
-) -> Result<bool> {
-    let paths: Vec<_> = files.iter().map(|(n, _)| lqos_dir.join(n)).collect();
+/// The backup keeps the file names, so the names must be different.
+pub fn write_files(files: &[(&Path, &str)], backups: &Path, keep: usize, now: u64) -> Result<bool> {
     // Each file is read once: the changed ones are written without a second compare.
-    let changed: Vec<_> = paths
+    let changed: Vec<_> = files
         .iter()
-        .zip(files)
-        .filter(|(p, (_, t))| !same(p, t.as_bytes()))
+        .filter(|(p, t)| !same(p, t.as_bytes()))
         .collect();
     if changed.is_empty() {
         return Ok(false);
     }
-    let all: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    let all: Vec<&Path> = files.iter().map(|(p, _)| *p).collect();
     backup(backups, &all, now, keep)?;
-    for (p, (_, t)) in changed {
+    for (p, t) in changed {
         write_atomic(p, t.as_bytes())?;
     }
     Ok(true)
@@ -100,12 +93,14 @@ pub fn request_import(lqos_state: &Path, now: u64, nonce: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn three<'a>(n: &'a str, c: &'a str, l: &'a str) -> [(&'static str, &'a str); 3] {
-        [
-            ("network.json", n),
-            ("ShapedDevices.csv", c),
-            ("libreqos_network.json", l),
-        ]
+    /// Write the three files into `lq`.
+    fn write3(lq: &Path, (n, c, l): (&str, &str, &str), bk: &Path, now: u64) -> bool {
+        let (pn, pc, pl) = (
+            lq.join("network.json"),
+            lq.join("ShapedDevices.csv"),
+            lq.join("libreqos_network.json"),
+        );
+        write_files(&[(&pn, n), (&pc, c), (&pl, l)], bk, 3, now).unwrap()
     }
 
     #[test]
@@ -113,8 +108,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
         std::fs::create_dir(&lq).unwrap();
-        assert!(write_files(&lq, &three("{}", "a\n", "l"), &bk, 3, 100).unwrap());
-        assert!(!write_files(&lq, &three("{}", "a\n", "l"), &bk, 3, 200).unwrap());
+        assert!(write3(&lq, ("{}", "a\n", "l"), &bk, 100));
+        assert!(!write3(&lq, ("{}", "a\n", "l"), &bk, 200));
         // The first write had no old files, so its folder is empty; the second made none.
         let names: Vec<_> = std::fs::read_dir(&bk).unwrap().collect();
         assert_eq!(names.len(), 1);
@@ -131,7 +126,7 @@ mod tests {
         std::fs::create_dir(&lq).unwrap();
         std::fs::write(lq.join("network.json"), "old-n").unwrap();
         std::fs::write(lq.join("ShapedDevices.csv"), "old-c").unwrap();
-        assert!(write_files(&lq, &three("new-n", "new-c", "new-l"), &bk, 3, 42).unwrap());
+        assert!(write3(&lq, ("new-n", "new-c", "new-l"), &bk, 42));
         let b = bk.join("000000000042");
         assert_eq!(
             std::fs::read_to_string(b.join("network.json")).unwrap(),
@@ -156,8 +151,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (lq, bk) = (d.path().join("lq"), d.path().join("bk"));
         std::fs::create_dir(&lq).unwrap();
-        assert!(write_files(&lq, &three("n", "c", "l1"), &bk, 3, 1).unwrap());
-        assert!(write_files(&lq, &three("n", "c", "l2"), &bk, 3, 2).unwrap());
+        assert!(write3(&lq, ("n", "c", "l1"), &bk, 1));
+        assert!(write3(&lq, ("n", "c", "l2"), &bk, 2));
         let b = bk.join("000000000002");
         assert_eq!(
             std::fs::read_to_string(b.join("libreqos_network.json")).unwrap(),

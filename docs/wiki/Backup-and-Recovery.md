@@ -25,7 +25,7 @@ Each folder in `/var/lib/lqosync/backups/` has the name of a Unix time. It has t
    sudo cp /var/lib/lqosync/backups/<folder>/ShapedDevices.csv /opt/libreqos/src/ShapedDevices.csv
    ```
 
-   If the source is `libreqos_network`, copy one file. The `lqosd` file watcher applies it.
+   If the source is `libreqos_network`, copy one file. The `lqosd` file watcher applies it. Do not copy `network.json` or `ShapedDevices.csv` to `/opt/libreqos/src`: LibreQoS moves them to its quarantine.
 
    ```
    sudo cp /var/lib/lqosync/backups/<folder>/libreqos_network.json /opt/libreqos/src/libreqos_network.json
@@ -44,7 +44,7 @@ NOTE: When the service starts again, it writes new files from the routers.
 3. Make sure that all routers are online. The first run stops when a router is offline.
 4. Run `sudo lqosync start`.
 
-The first run takes the IDs from the live `ShapedDevices.csv` again. A client that is offline at that time gets new IDs when it comes back.
+The first run takes the IDs from the live `ShapedDevices.csv` again. With the LibreQoS source `libreqos_network`, this file is `/var/lib/lqosync/classic/ShapedDevices.csv`. A client that is offline at that time gets new IDs when it comes back.
 
 ## Recover a corrupt `wan.json`
 

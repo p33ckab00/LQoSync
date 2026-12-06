@@ -236,6 +236,16 @@ Fix: make sure that the file exists and has a `[topology]` section with `source`
 Cause: the client has no IPv4 address, or a rate is not a number. LibreQoS rejects all of `libreqos_network.json` for one such circuit. Thus `lqosync` does not put the client in that file. The client stays in `ShapedDevices.csv`.
 Fix: find the client on the router with `sudo lqosync devices <name>`. Give it an address.
 
+### The LibreQoS web UI shows "Complete Setup" with `NETWORK.JSON Missing`
+
+Cause: the LibreQoS source is `shaped_devices`, but LibreQoS moved `network.json` and `ShapedDevices.csv` to `/opt/libreqos/state/quarantine/legacy/`. This occurred after a return from the source `libreqos_network`.
+Fix: select "LibreQoS network" again in Configuration, Integration, Topology Source. Then run `sudo systemctl restart libreqos-lqosd libreqos-scheduler`. Read [LibreQoS network source](LibreQoS-Network-Source.md).
+
+### `changes: added N` in each cycle, with a Telegram message each time
+
+Cause: LibreQoS moves `network.json` and `ShapedDevices.csv` to its quarantine, and the `lqosync` version is older than the version that knows the source `libreqos_network`.
+Fix: install the current `lqosync` version. Read [Install and upgrade](Install-and-Upgrade.md).
+
 ### `the service has not run a cycle yet (no status.json)`
 
 Cause: the service did not finish its first cycle.
