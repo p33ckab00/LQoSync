@@ -2,7 +2,9 @@
 use crate::apply::{request_import, write_files, write_if_changed};
 use crate::build::{HEADER, Row, build, render_csv, render_network};
 use crate::collect::{Kind, collect};
-use crate::lqnet::{LQNET_FILE, Source, read_source, render_libreqos_network};
+use crate::lqnet::{
+    LQNET_FILE, Source, read_source, render_libreqos_network, rows_from_libreqos_network,
+};
 use crate::memory::{Memory, random_id, seed_from_csv};
 use crate::mikrotik::MikrotikConnector;
 use crate::proof::{Pending, control_plane_ok, dataplane_ok, read_dataplane, read_runtime};
@@ -217,7 +219,15 @@ async fn cycle<C: Connector>(
     let csv_path = cdir.join("ShapedDevices.csv");
     let net_path = cdir.join("network.json");
     let lqnet_path = p.lqos_dir.join(LQNET_FILE);
-    let old_csv = read_or_empty(&csv_path)?;
+    let mut old_csv = read_or_empty(&csv_path)?;
+    // Source libreqos_network without the classic copy (a lost state folder): the IDs and the
+    // change summary come from the LibreQoS file, so the circuits keep their IDs.
+    if old_csv.is_empty() && cdir != p.lqos_dir {
+        let rows = rows_from_libreqos_network(&read_or_empty(&lqnet_path)?);
+        if !rows.is_empty() {
+            old_csv = render_csv(&rows);
+        }
+    }
     // First run: keep the IDs of the live file. `check` does this on its own copy of memory.
     if first {
         seed_from_csv(&mut mem, &old_csv, &clients);
@@ -876,6 +886,39 @@ mod tests {
         assert_eq!(r.error, None);
         assert!(!r.changed);
         assert!(r.summary.added.is_empty());
+    }
+
+    #[tokio::test]
+    async fn network_source_without_state_keeps_ids_from_libreqos_network() {
+        // The IDs that an earlier install gave, in the LibreQoS file only.
+        let old = env(None);
+        let (s, c) = (settings(), connector(&[]));
+        run_cycle(&s, &c, &mut BTreeMap::new(), &old.p, T0, true).await;
+        let lqnet = read(&old.p.lqos_dir.join("libreqos_network.json"));
+        let ids = |text: &str| -> Vec<String> {
+            let v: Value = serde_json::from_str(text).unwrap();
+            v["circuits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].to_string())
+                .collect()
+        };
+        // A new state folder (no ids.json, no classic copy) and the source libreqos_network.
+        let e = env(None);
+        std::fs::write(
+            &e.p.lqos_conf,
+            "[topology]\nsource = \"libreqos_network\"\n",
+        )
+        .unwrap();
+        std::fs::write(e.p.lqos_dir.join("libreqos_network.json"), &lqnet).unwrap();
+        let r = run_cycle(&s, &c, &mut BTreeMap::new(), &e.p, T0 + 60, true).await;
+        assert_eq!(r.error, None);
+        assert!(r.summary.added.is_empty(), "{:?}", r.summary.added);
+        assert_eq!(
+            ids(&read(&e.p.lqos_dir.join("libreqos_network.json"))),
+            ids(&lqnet)
+        );
     }
 
     #[test]

@@ -140,6 +140,51 @@ pub fn render_libreqos_network(network: &Value, rows: &[Row]) -> (String, Vec<St
     (String::from_utf8(buf).expect("json is utf-8"), warnings)
 }
 
+/// The rows of a `libreqos_network.json` text: the reverse of `render_libreqos_network`.
+/// It gives the IDs when lqosync has no other copy. Text that is not a document gives no rows.
+pub fn rows_from_libreqos_network(text: &str) -> Vec<Row> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let num = |v: &Value| v.as_f64().map(crate::speed::fmt_rate).unwrap_or_default();
+    let names: std::collections::HashMap<&str, &str> = (doc["topology"].as_array().into_iter())
+        .flatten()
+        .filter_map(|n| Some((n["id"].as_str()?, n["name"].as_str()?)))
+        .collect();
+    (doc["circuits"].as_array().into_iter())
+        .flatten()
+        .filter_map(|c| {
+            let d = c["devices"].get(0)?;
+            let parent = c["parent"].as_str().unwrap_or_default();
+            let ipv4: Vec<&str> = (d["ipv4"].as_array().into_iter())
+                .flatten()
+                .filter_map(|p| p.as_str())
+                .map(|p| p.strip_suffix("/32").unwrap_or(p))
+                .collect();
+            let plan = &c["plan"];
+            Some(Row {
+                circuit_id: s(&c["id"]),
+                circuit_name: s(&c["display_name"]),
+                device_id: s(&d["id"]),
+                device_name: s(&d["name"]),
+                parent_node: names.get(parent).copied().unwrap_or_default().to_string(),
+                parent_node_id: parent.to_string(),
+                anchor_node_id: String::new(),
+                mac: s(&d["mac"]),
+                ipv4: ipv4.join(", "),
+                ipv6: String::new(),
+                down_min: num(&plan["commit_down_mbps"]),
+                up_min: num(&plan["commit_up_mbps"]),
+                down_max: num(&plan["ceil_down_mbps"]),
+                up_max: num(&plan["ceil_up_mbps"]),
+                comment: s(&d["comment"]),
+                kind: None,
+            })
+        })
+        .collect()
+}
+
 /// The IPv4 prefixes of a row (`/32` added to a bare address). None when there is none:
 /// LibreQoS rejects a device without IPs, and with it the whole file.
 fn prefixes(r: &Row) -> Option<Vec<String>> {
@@ -316,6 +361,32 @@ mod tests {
         let got: Value = serde_json::from_str(&text).unwrap();
         assert!(got["circuits"].as_array().unwrap().is_empty(), "{text}");
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn rows_come_back_from_the_document() {
+        let (net, rows) = fixture();
+        let (text, _) = render_libreqos_network(&net, &rows);
+        let mut back = rows_from_libreqos_network(&text);
+        let mut want = rows.clone();
+        back.sort_by(|a, b| a.circuit_id.cmp(&b.circuit_id));
+        want.sort_by(|a, b| a.circuit_id.cmp(&b.circuit_id));
+        assert_eq!(back.len(), want.len());
+        for (b, w) in back.iter().zip(&want) {
+            assert_eq!(
+                (&b.circuit_id, &b.circuit_name, &b.device_id, &b.device_name),
+                (&w.circuit_id, &w.circuit_name, &w.device_id, &w.device_name)
+            );
+            assert_eq!(
+                (&b.parent_node, &b.parent_node_id),
+                (&w.parent_node, &w.parent_node_id)
+            );
+            assert_eq!((&b.mac, &b.ipv4, &b.comment), (&w.mac, &w.ipv4, &w.comment));
+            let num = |s: &str| s.parse::<f64>().unwrap();
+            assert_eq!(num(&b.down_max), num(&w.down_max));
+            assert_eq!(num(&b.up_min), num(&w.up_min));
+        }
+        assert!(rows_from_libreqos_network("not json").is_empty());
     }
 
     #[test]
