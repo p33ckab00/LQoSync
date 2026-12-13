@@ -24,6 +24,16 @@ lqosync writes the two formats in each write cycle. LibreQoS reads only the form
 
 A cycle with a change starts the next cycle after `scan_interval_active` (20 s). A cycle without a change starts the next cycle after `scan_interval_idle` (120 s).
 
+### Router events
+
+`lqosync` also keeps one `listen` session to each router that it reads. The router sends a message when a client connects or gets a new address. Then the next cycle starts after 2 s, and it does not wait for the idle interval.
+
+- An event is only a signal. The cycle always reads the full tables, so a lost or a repeated event cannot put wrong data in the files.
+- Two cycles are never nearer than `scan_interval_active`. Thus many events at the same time (for example after a router restart) use few cycles.
+- A disconnect does not start a cycle. The grace time handles it.
+- A changed speed, comment or profile does not start a cycle. The timer finds it.
+- `lqosync` examines each session every 30 s and connects again after a failure. During the failure, the timer still reads the router.
+
 ## Groups and nodes
 
 Each group is one top-level node in `network.json`:

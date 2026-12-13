@@ -251,7 +251,7 @@ pub enum Role {
     Core,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Router {
     pub name: String,

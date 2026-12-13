@@ -271,6 +271,7 @@ mod tests {
     fn priorities() {
         assert_eq!(with_priority("cycle: x"), "<6>cycle: x");
         assert_eq!(with_priority("warning: y"), "<4>warning: y");
+        assert_eq!(with_priority("events of R: on"), "<6>events of R: on");
         assert_eq!(with_priority("router R: timeout"), "<4>router R: timeout");
         assert_eq!(
             with_priority("wan event: WAN1 down"),

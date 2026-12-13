@@ -6,6 +6,7 @@ pub mod corerouter;
 pub mod cycle;
 pub mod dpdk;
 pub mod journal;
+pub mod listen;
 pub mod lqnet;
 pub mod memory;
 pub mod mikrotik;

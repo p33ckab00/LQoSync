@@ -76,6 +76,9 @@ The service writes one line for each event. With `log_every_cycle = true` (the d
 | `start: 2 routers, 2 WANs, writer on, telegram on, every cycle logged` | The service started | info |
 | `cycle: FSEHub-Distro online (PPP 23, DHCP 6, HS 0), FSE-CORE not read, 29 devices, 4 nodes, no change, next in 120 s` | One cycle | info |
 | `router Tower2: timeout: ...` | A router did not answer | warning |
+| `events of FSEHub-Distro: on` | The router sends its events. A new address starts a cycle after 2 s. | info |
+| `warning: events of FSEHub-Distro stopped (...); the timer still reads the router` | The event session ended. `lqosync` connects again without help. | warning |
+| `warning: events of FSEHub-Distro /ip/hotspot/active refused: ...` | The router refused the events of one table. The timer still reads this table. | warning |
 | `changes: added 1 (DHCP-phone2), updated 0, removed 0` | Circuits that changed. The first 5 names show. | info |
 | `write: network.json, ShapedDevices.csv and libreqos_network.json, import requested` | The files changed and LibreQoS got the import request | info |
 | `proof: control plane ok, dataplane waiting` | The result of the two checks | info, error if `failed` |

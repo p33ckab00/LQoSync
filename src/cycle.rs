@@ -2,6 +2,7 @@
 use crate::apply::{request_import, write_files, write_if_changed};
 use crate::build::{HEADER, Row, build, render_csv, render_network};
 use crate::collect::{Kind, collect};
+use crate::listen::{SETTLE, TIMING, wait_next, watch};
 use crate::lqnet::{
     LQNET_FILE, Source, read_source, render_libreqos_network, rows_from_libreqos_network,
 };
@@ -612,6 +613,14 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
         }
     };
     notify(Event::Start, &Summary::default());
+    let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+    for r in &s.router {
+        let src = r.sources();
+        if src.pppoe || src.dhcp || src.hotspot {
+            tokio::spawn(watch(r.clone(), wake.clone(), TIMING));
+        }
+    }
+    let gap = Duration::from_secs(s.runtime.scan_interval_active);
     loop {
         let now = unix_now();
         let report = run_cycle(&s, &MikrotikConnector, &mut sessions, &p, now, true).await;
@@ -640,7 +649,7 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             eprintln!("<3>lqosync: {e:#}");
         }
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            _ = wait_next(&wake, Duration::from_secs(wait), gap, SETTLE) => {}
             _ = term.recv() => break,
             _ = int.recv() => break,
         }

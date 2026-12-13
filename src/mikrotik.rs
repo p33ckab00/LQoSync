@@ -1,10 +1,11 @@
-//! The real router session on `mikrotik-rs` 0.9. It only sends `print` commands.
+//! The real router session on `mikrotik-rs` 0.9. Reads use `print` and `listen`.
 
 use crate::routeros::{CONNECT_TIMEOUT, Connector, ReadError, RosRow, RouterSession};
 use crate::settings::Router;
 use mikrotik_rs::{CommandBuilder, DeviceError, Event, MikrotikDevice};
 use rustls::pki_types::ServerName;
 use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct MikrotikConnector;
 
@@ -115,6 +116,21 @@ impl Connector for MikrotikConnector {
     }
 }
 
+impl MikrotikSession {
+    /// Start `<path>/listen`: the router sends each change until the receiver is dropped.
+    pub(crate) async fn listen(
+        &self,
+        path: &str,
+        proplist: &str,
+    ) -> Result<UnboundedReceiver<Event>, ReadError> {
+        let command = CommandBuilder::new()
+            .command(&format!("{path}/listen"))
+            .attribute(".proplist", Some(proplist))
+            .build();
+        self.device.send_command(command).await.map_err(map_err)
+    }
+}
+
 impl RouterSession for MikrotikSession {
     fn print(
         &mut self,
@@ -183,6 +199,24 @@ fn print_where_command(
     b.build()
 }
 
+pub(crate) fn to_row(response: mikrotik_rs::ReplyResponse) -> RosRow {
+    let raw = response.attributes_raw;
+    response
+        .attributes
+        .into_iter()
+        .map(|(k, v)| {
+            let v = v.unwrap_or_else(|| {
+                // shortcut: a value that is not UTF-8 is read as Latin-1; CP1252
+                // differs only in 0x80-0x9F. Use a codepage crate if that matters.
+                raw.get(&k)
+                    .and_then(|b| b.as_ref())
+                    .map_or(String::new(), |b| b.iter().map(|&c| c as char).collect())
+            });
+            (k, v)
+        })
+        .collect()
+}
+
 /// Send one command and collect its rows; `!trap` becomes `ReadError::Trap`.
 async fn run(
     device: MikrotikDevice,
@@ -192,27 +226,7 @@ async fn run(
     let mut rows = Vec::new();
     while let Some(event) = rx.recv().await {
         match event {
-            Event::Reply { response, .. } => {
-                let raw = response.attributes_raw;
-                rows.push(
-                    response
-                        .attributes
-                        .into_iter()
-                        .map(|(k, v)| {
-                            let v = v.unwrap_or_else(|| {
-                                // shortcut: a value that is not UTF-8 is read as Latin-1; CP1252
-                                // differs only in 0x80-0x9F. Use a codepage crate if that matters.
-                                raw.get(&k)
-                                    .and_then(|b| b.as_ref())
-                                    .map_or(String::new(), |b| {
-                                        b.iter().map(|&c| c as char).collect()
-                                    })
-                            });
-                            (k, v)
-                        })
-                        .collect(),
-                )
-            }
+            Event::Reply { response, .. } => rows.push(to_row(response)),
             Event::Done { .. } | Event::Empty { .. } => return Ok(rows),
             Event::Trap { response, .. } => return Err(ReadError::Trap(response.message)),
             Event::Fatal { reason } => {
