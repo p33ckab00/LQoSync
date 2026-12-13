@@ -15,6 +15,7 @@
 **Operate**
 
 - [Daily operation](Daily-Operation.md)
+- [Live page](Live-Page.md)
 - [Common changes](Common-Changes.md)
 - [Backup and recovery](Backup-and-Recovery.md)
 - [CLI reference](CLI-Reference.md)

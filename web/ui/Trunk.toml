@@ -1,0 +1,4 @@
+[build]
+release = true
+# Fixed names: the server has the files in its binary.
+filehash = false

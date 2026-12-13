@@ -100,7 +100,7 @@ The documentation is a wiki in [`docs/wiki`](docs/wiki/Home.md). A copy is on th
 | [Install and upgrade](docs/wiki/Install-and-Upgrade.md) | [Daily operation](docs/wiki/Daily-Operation.md) | [Troubleshooting](docs/wiki/Troubleshooting.md) |
 | [Settings reference](docs/wiki/Settings-Reference.md) | [Common changes](docs/wiki/Common-Changes.md) | [Backup and recovery](docs/wiki/Backup-and-Recovery.md) |
 | [Cutover from lqosync3](docs/wiki/Cutover-from-lqosync3.md) | [CLI reference](docs/wiki/CLI-Reference.md) | |
-| [WAN lists (Phase 2)](docs/wiki/WAN-Lists-Phase-2.md) | [How it works](docs/wiki/How-It-Works.md) | |
+| [WAN lists (Phase 2)](docs/wiki/WAN-Lists-Phase-2.md) | [How it works](docs/wiki/How-It-Works.md) | [Live page](docs/wiki/Live-Page.md) |
 | [Security](docs/wiki/Security.md) | | |
 
 ## Cutover from lqosync3 (short form)

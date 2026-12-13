@@ -1,0 +1,12 @@
+[package]
+name = "live"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# The real writer of the journal lines: a format change there fails a test here.
+lqosync = { path = "../.." }
