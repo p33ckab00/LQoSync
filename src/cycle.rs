@@ -13,7 +13,7 @@ use crate::routeros::{Connector, read_router};
 use crate::settings::{Role, Settings};
 use crate::speed::SpeedParser;
 use crate::status::Status;
-use crate::telegram::{Event, Summary, message, send, should_send, wan_message};
+use crate::telegram::{Event, Summary, local_time, message, send, should_send, wan_message};
 use crate::wanstep::{WanReport, wan_step};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -345,7 +345,11 @@ async fn prove(
         _ => None,
     })
     .collect();
-    rep.summary.waiting = Some(format!("{} since {}", open.join(", "), pd.since));
+    rep.summary.waiting = Some(format!(
+        "{} since {}",
+        open.join(", "),
+        local_time(pd.since)
+    ));
     if !fresh && !pd.notified {
         pd.cycles += 1;
         if pd.cycles >= MAX_WAIT_CYCLES {
@@ -607,12 +611,12 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
         let t = telegram.clone();
         async move { send(&t, &text).await }
     });
-    let notify = |ev: Event, sum: &Summary| {
+    let notify = |ev: Event, sum: &Summary, now: u64| {
         if should_send(&s.telegram, ev) {
-            queue(&tg, ev.name(), message(ev, sum));
+            queue(&tg, ev.name(), message(ev, sum, now));
         }
     };
-    notify(Event::Start, &Summary::default());
+    notify(Event::Start, &Summary::default(), started);
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
     for r in &s.router {
         let src = r.sources();
@@ -628,10 +632,10 @@ pub async fn run(s: Settings, p: Paths) -> Result<()> {
             eprintln!("<3>lqosync: cycle error: {e}");
         }
         for (ev, sum) in notices(&report, &mut last_errors) {
-            notify(ev, &sum);
+            notify(ev, &sum, now);
         }
         if !report.wans.events.is_empty() && should_send(&s.telegram, Event::Wan) {
-            queue(&tg, "wan", wan_message(&report.wans.events));
+            queue(&tg, "wan", wan_message(&report.wans.events, now));
         }
         let wait = wait_secs(&s.runtime, &report);
         let every = s.runtime.log_every_cycle;
@@ -1241,6 +1245,8 @@ mod tests {
         let mut nonces = Vec::new();
         for i in 1..=6 {
             let r = run_cycle(&s, &c, &mut sessions, &e.p, T0 + 20 * i, true).await;
+            let since = format!("since {}", local_time(T0));
+            assert!(r.summary.waiting.unwrap().ends_with(&since));
             failed.push(r.apply_failed);
             nonces.push(pending(&e.p).nonce);
         }

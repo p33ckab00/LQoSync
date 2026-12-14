@@ -95,3 +95,5 @@ Set `latitude` and `longitude` in the `[[router]]` block. All nodes of the route
 2. Set `enabled = true`.
 3. Keep the events that you want in `notify`: `start`, `changes`, `errors`, `apply_failed`, `wan`.
 4. Run `sudo lqosync restart`.
+
+Each message shows the time of the event in the time zone of the host. To see the time zone, run `timedatectl`.

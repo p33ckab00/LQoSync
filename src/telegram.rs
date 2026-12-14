@@ -6,8 +6,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const HOST: &str = "api.telegram.org";
 const MAX_LIST: usize = 15;
-/// Telegram limit for one message.
-const MAX_CHARS: usize = 4096;
+/// Telegram limit for one message: 4096 UTF-16 units. An icon is one char but two units,
+/// so some space stays free for the icons.
+const MAX_CHARS: usize = 4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -29,6 +30,41 @@ impl Event {
             Event::Wan => "wan",
         }
     }
+
+    /// The icon and the title of the message.
+    fn title(self) -> (&'static str, &'static str) {
+        match self {
+            Event::Start => ("🚀", "started"),
+            Event::Changes => ("👥", "client changes"),
+            Event::Errors => ("❌", "errors"),
+            Event::ApplyFailed => ("⚠️", "apply failed"),
+            Event::Wan => ("🌐", "WAN"),
+        }
+    }
+}
+
+/// `Dec 14, 8:22 AM` in the time zone of the host.
+pub fn local_time(t: u64) -> String {
+    let t = t as libc::time_t;
+    let mut buf = [0u8; 64];
+    // SAFETY: `localtime_r` writes only to `tm`, and zero is a valid `tm`. `strftime` writes
+    // at most `buf.len()` bytes and returns the count without the end byte.
+    let n = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let format = c"%b %-d, %-I:%M %p".as_ptr();
+        libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format, &tm)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// The first lines of each message: the title and the time of the event.
+fn head(ev: Event, now: u64) -> Vec<String> {
+    let (icon, title) = ev.title();
+    vec![
+        format!("{icon} <b>lqosync: {title}</b>"),
+        format!("🕒 {}", local_time(now)),
+    ]
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -55,39 +91,47 @@ pub fn esc(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn section(out: &mut Vec<String>, title: &str, items: &[String]) {
+fn section(out: &mut Vec<String>, icon: &str, title: &str, items: &[String]) {
     if items.is_empty() {
         return;
     }
-    out.push(format!("\n<b>{title} ({})</b>", items.len()));
-    out.extend(items.iter().take(MAX_LIST).map(|i| format!("- {}", esc(i))));
+    out.push(format!("\n{icon} <b>{title} ({})</b>", items.len()));
+    out.extend(items.iter().take(MAX_LIST).map(|i| format!("• {}", esc(i))));
     if items.len() > MAX_LIST {
         out.push(format!("… and {} more", items.len() - MAX_LIST));
     }
 }
 
-/// The HTML text for one event.
-pub fn message(ev: Event, s: &Summary) -> String {
-    let mut out = vec![format!("<b>lqosync: {}</b>", ev.name())];
-    section(&mut out, "Added", &s.added);
-    section(&mut out, "Updated", &s.updated);
-    section(&mut out, "Removed", &s.removed);
-    section(&mut out, "Errors", &s.errors);
+/// The HTML text for one event. `now`: the time of the event.
+pub fn message(ev: Event, s: &Summary, now: u64) -> String {
+    let mut out = head(ev, now);
+    section(&mut out, "🟢", "Added", &s.added);
+    section(&mut out, "🔵", "Updated", &s.updated);
+    section(&mut out, "🔴", "Removed", &s.removed);
+    section(&mut out, "❌", "Errors", &s.errors);
     if let Some(w) = &s.waiting {
-        out.push(format!("\nWaiting: {}", esc(w)));
+        out.push(format!("\n⏳ Waiting: {}", esc(w)));
     }
     out.join("\n")
 }
 
 /// The text of the `wan` event: one line for each WAN event.
-pub fn wan_message(lines: &[String]) -> String {
-    let mut out = vec!["<b>lqosync: wan</b>".to_string()];
-    out.extend(lines.iter().map(|l| esc(l)));
+pub fn wan_message(lines: &[String], now: u64) -> String {
+    let mut out = head(Event::Wan, now);
+    out.push(String::new());
+    out.extend(lines.iter().map(|l| {
+        let icon = if l.contains(" down: ") {
+            "🔴"
+        } else {
+            "🟢"
+        };
+        format!("{icon} {}", esc(l))
+    }));
     out.join("\n")
 }
 
 /// Cut `text` into parts of at most `max` characters, at line ends where possible.
-// shortcut: counts chars, Telegram counts UTF-16 units; upgrade if long text with emoji fails.
+// shortcut: counts chars, Telegram counts UTF-16 units; upgrade if names with many emoji fail.
 pub fn split(text: &str, max: usize) -> Vec<String> {
     let max = max.max(1);
     let mut parts = Vec::new();
@@ -236,8 +280,9 @@ mod tests {
             updated: names(1),
             ..Summary::default()
         };
-        let m = message(Event::Changes, &s);
-        assert!(m.starts_with("<b>lqosync: changes</b>"), "{m}");
+        let m = message(Event::Changes, &s, 0);
+        let head = format!("👥 <b>lqosync: client changes</b>\n🕒 {}\n", local_time(0));
+        assert!(m.starts_with(&head), "{m}");
         assert!(m.contains("Added (20)") && m.contains("Updated (1)"), "{m}");
         assert!(m.contains("c14") && !m.contains("c15"), "{m}");
         assert!(m.contains("… and 5 more"), "{m}");
@@ -251,11 +296,39 @@ mod tests {
             waiting: Some("a<b".into()),
             ..Summary::default()
         };
-        let m = message(Event::Errors, &s);
+        let m = message(Event::Errors, &s, 0);
         assert!(
             m.contains("&lt;b&gt;&amp;x") && m.contains("Waiting: a&lt;b"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn local_time_is_the_time_of_the_host() {
+        // `date` uses the same time zone, so the test passes in each zone.
+        for t in [0, 1_797_207_730, 1_797_230_000] {
+            let out = std::process::Command::new("date")
+                .env("LC_ALL", "C")
+                .args(["-d", &format!("@{t}"), "+%b %-d, %-I:%M %p"])
+                .output()
+                .unwrap();
+            assert_eq!(local_time(t), String::from_utf8(out.stdout).unwrap().trim());
+        }
+    }
+
+    #[test]
+    fn wan_lines_have_the_icon_of_their_state() {
+        let m = wan_message(
+            &[
+                "WAN1 down: 13 clients moved to WAN2".into(),
+                "WAN1 up: 13 clients moved back".into(),
+                "all WANs down: no client moved".into(),
+            ],
+            0,
+        );
+        assert!(m.contains("\n🔴 WAN1 down: 13"), "{m}");
+        assert!(m.contains("\n🟢 WAN1 up: 13"), "{m}");
+        assert!(m.contains("\n🔴 all WANs down"), "{m}");
     }
 
     #[test]

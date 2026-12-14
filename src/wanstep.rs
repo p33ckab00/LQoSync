@@ -589,8 +589,8 @@ mod tests {
         let r = step(&settings(true), &c, &p, &memory(), true).await;
         assert_eq!(r.events, ["WAN1 down: 1 clients moved to WAN2"]);
         assert!(r.busy);
-        let text = wan_message(&r.events);
-        assert!(text.starts_with("<b>lqosync: wan</b>"), "{text}");
+        let text = wan_message(&r.events, NOW);
+        assert!(text.starts_with("🌐 <b>lqosync: WAN</b>"), "{text}");
         assert!(text.contains("WAN1 down"), "{text}");
     }
 
