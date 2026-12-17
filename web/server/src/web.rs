@@ -26,14 +26,24 @@ const FONT: &[u8] = include_bytes!("../../ui/dist/atkinson-next.woff2");
 const ICON: &[u8] = include_bytes!("../../ui/dist/favicon.svg");
 
 /// Trunk puts the start script into the page. Move it to a file, so that the page allows no inline script.
+/// Each address gets the version of the build. Cloudflare keeps `.js` and `.css` files but not
+/// `.wasm`, so without it a new install could give an old `ui.js` with a new `ui_bg.wasm`.
 fn split(index: &str) -> (String, String) {
+    let mut h = DefaultHasher::new();
+    (JS, WASM, CSS).hash(&mut h);
+    let v = format!("{:016x}", h.finish());
+    let mut index = index.to_string();
+    for f in ["/ui.js", "/ui_bg.wasm", "/style.css"] {
+        index = index.replace(&format!("'{f}'"), &format!("'{f}?v={v}'"));
+        index = index.replace(&format!("\"{f}\""), &format!("\"{f}?v={v}\""));
+    }
     let open = "<script type=\"module\">";
     let parts = index
         .split_once(open)
         .and_then(|(a, r)| r.split_once("</script>").map(|(js, b)| (a, js, b)));
     let (a, js, b) = parts.expect("the index of Trunk has a start script");
     (
-        format!("{a}<script type=\"module\" src=\"/boot.js\"></script>{b}"),
+        format!("{a}<script type=\"module\" src=\"/boot.js?v={v}\"></script>{b}"),
         js.to_string(),
     )
 }
@@ -177,7 +187,21 @@ mod tests {
         let tag = r.headers()[header::ETAG].to_str().unwrap().to_string();
         let body = r.into_body().collect().await.unwrap().to_bytes();
         let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("/boot.js") && !body.contains("import init"));
+        assert!(body.contains("/boot.js?v=") && !body.contains("import init"));
+        assert!(body.contains("/style.css?v="), "{body}");
+        let boot = call(&app, "/boot.js", None)
+            .await
+            .into_body()
+            .collect()
+            .await
+            .unwrap();
+        let boot = String::from_utf8(boot.to_bytes().to_vec()).unwrap();
+        assert!(
+            boot.contains("'/ui.js?v=") && boot.contains("'/ui_bg.wasm?v="),
+            "{boot}"
+        );
+        // The version is only for the caches: the address with it gives the same file.
+        assert_eq!(call(&app, "/ui.js?v=1", None).await.status(), 200);
         // Every file that the page and its scripts name is here.
         for f in [
             "/boot.js",
