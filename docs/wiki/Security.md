@@ -13,6 +13,7 @@
 
 4. Never put an admin user (for example `FSE`) in `settings.toml`.
 5. Never commit `settings.toml`, a `*.pem` file or a state file. `.gitignore` blocks `settings.toml` and `*.pem`. The GitHub repository is public.
+6. Keep the Live page behind Cloudflare Access. `lqosync-web` refuses each request without a good Access token, also on the LAN (see [Live page](Live-Page.md)).
 
 WARNING: DO NOT PUT AN ADMIN USER IN `settings.toml`. A PERSON WHO CAN READ THE FILE OR A HOST BACKUP GETS FULL CONTROL OF THE ROUTER.
 

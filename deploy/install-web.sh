@@ -15,6 +15,12 @@ if [ ! -x "$bin" ]; then
     exit 1
 fi
 
+env=/etc/default/lqosync-web
+if [ ! -f "$env" ]; then
+    echo "install-web.sh: $env not found. Make it first (docs/wiki/Live-Page.md)." >&2
+    exit 1
+fi
+
 install -m 0755 "$bin" /usr/local/bin/lqosync-web
 install -m 0644 "$repo/deploy/lqosync-web.service" /etc/systemd/system/lqosync-web.service
 systemctl daemon-reload

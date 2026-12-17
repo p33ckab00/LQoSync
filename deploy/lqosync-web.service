@@ -7,6 +7,8 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/lqosync-web
+# The Cloudflare Access settings. Without this file the service does not start.
+EnvironmentFile=/etc/default/lqosync-web
 Restart=always
 RestartSec=5
 # No root and no fixed user. The journal group is the only extra right.

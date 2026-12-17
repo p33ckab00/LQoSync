@@ -71,7 +71,7 @@ pub fn headline(s: &Snap, now: u64, linked: bool) -> Headline {
         return bad(
             "No connection to the box".into(),
             format!(
-                "The last news came at {}. This page tries again by itself.",
+                "The last news came at {}. This page tries again by itself. If your login ended, reload the page.",
                 at(s.now)
             ),
         );

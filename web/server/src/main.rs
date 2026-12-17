@@ -1,4 +1,5 @@
 //! `lqosync-web`: the read-only Live page of lqosync. It writes nothing and needs no root.
+mod access;
 mod source;
 mod web;
 
@@ -30,6 +31,49 @@ fn zone(t: u64) -> i64 {
         libc::localtime_r(&t, &mut tm);
         tm.tm_gmtoff
     }
+}
+
+/// Get the signing keys of Cloudflare Access now, and again each 5 minutes.
+/// Cloudflare changes the keys each 6 weeks.
+async fn refresh_keys(access: access::Access, team: String) {
+    let url = format!("https://{team}/cdn-cgi/access/certs");
+    loop {
+        let wait = match fetch_keys(&url).await {
+            Ok(set) if access.set_keys(&set) > 0 => 300,
+            Ok(_) => {
+                eprintln!("lqosync-web: {url}: no usable key");
+                30
+            }
+            Err(e) => {
+                eprintln!("lqosync-web: {url}: {e:#}");
+                30
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+}
+
+async fn fetch_keys(url: &str) -> Result<jsonwebtoken::jwk::JwkSet> {
+    // `-4`: the service has no IPv6 sockets.
+    let out = tokio::process::Command::new("curl")
+        .args(["-4fsS", "--max-time", "10", url])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("start curl")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "curl: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+fn env(name: &str) -> Result<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .with_context(|| format!("{name} is not set (see docs/wiki/Live-Page.md)"))
 }
 
 /// `None`: journalctl started again and sends the last day again.
@@ -123,6 +167,10 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let listen = args.next().unwrap_or_else(|| LISTEN.into());
     let status = args.next().unwrap_or_else(|| STATUS.into());
+    // No Access settings: the program does not start, so the page is never open.
+    let team = access::team(&env("LQOSYNC_WEB_ACCESS_TEAM")?).to_string();
+    let access = access::Access::new(&team, &env("LQOSYNC_WEB_ACCESS_AUD")?);
+    tokio::spawn(refresh_keys(access.clone(), team));
     let (tx, rx) = watch::channel(Arc::from(""));
     tokio::spawn(watch_sources(status.into(), tx));
     let socket = tokio::net::TcpListener::bind(&listen)
@@ -132,7 +180,7 @@ async fn main() -> Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     // The streams do not end by themselves, so a stop does not wait for them.
     tokio::select! {
-        r = axum::serve(socket, web::app(rx)) => r?,
+        r = axum::serve(socket, web::app(rx, access)) => r?,
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }

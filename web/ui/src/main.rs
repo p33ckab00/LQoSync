@@ -74,7 +74,7 @@ fn App() -> impl IntoView {
             view! {
                 <div class="lv"><p class="load" role="status">
                     {move || if late.get() {
-                        "No connection to the box. This page tries again by itself."
+                        "No connection to the box. This page tries again by itself. If your login ended, reload the page."
                     } else { "Connecting to lqosync" }}
                 </p></div>
             }.into_any()

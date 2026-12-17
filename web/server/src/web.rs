@@ -1,7 +1,9 @@
 //! The page, its files and the event stream.
+use crate::access::{self, Access};
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -11,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, watch};
 
-/// The page is public. More viewers than this get 503, so they cannot use all memory.
+/// More viewers than this get 503, so they cannot use all memory.
 const VIEWERS: usize = 200;
 /// Cloudflare closes a stream that is silent for 100 s. The page sees a lost stream after 45 s.
 const PING: Duration = Duration::from_secs(15);
@@ -93,6 +95,19 @@ async fn live(State(app): State<App>) -> Response {
     Sse::new(stream).into_response()
 }
 
+/// No valid token of Cloudflare Access: 403, also for the files of the page.
+async fn guard(State(access): State<Access>, req: Request, next: Next) -> Response {
+    let token = req
+        .headers()
+        .get(access::HEADER)
+        .and_then(|v| v.to_str().ok());
+    if token.is_some_and(|t| access.allows(t)) {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "Log in through Cloudflare Access.").into_response()
+    }
+}
+
 async fn headers(mut r: Response) -> Response {
     let h = r.headers_mut();
     for (k, v) in [
@@ -110,7 +125,7 @@ async fn headers(mut r: Response) -> Response {
     r
 }
 
-pub fn app(state: watch::Receiver<Arc<str>>) -> Router {
+pub fn app(state: watch::Receiver<Arc<str>>, access: Access) -> Router {
     let (index, boot) = split(INDEX);
     Router::new()
         .route("/", file("text/html; charset=utf-8", index.into_bytes()))
@@ -121,6 +136,7 @@ pub fn app(state: watch::Receiver<Arc<str>>) -> Router {
         .route("/atkinson-next.woff2", file("font/woff2", FONT.into()))
         .route("/favicon.svg", file("image/svg+xml", ICON.into()))
         .route("/live", get(live))
+        .layer(axum::middleware::from_fn_with_state(access, guard))
         .layer(axum::middleware::map_response(headers))
         .with_state(App {
             state,
@@ -136,8 +152,12 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    fn app(rx: watch::Receiver<Arc<str>>) -> Router {
+        super::app(rx, crate::access::tests::access())
+    }
+
     async fn call(r: &Router, path: &str, tag: Option<&str>) -> Response {
-        let mut q = Request::get(path);
+        let mut q = Request::get(path).header(access::HEADER, crate::access::tests::token());
         if let Some(t) = tag {
             q = q.header(header::IF_NONE_MATCH, t);
         }
@@ -174,9 +194,33 @@ mod tests {
         );
         assert_eq!(call(&app, "/settings.toml", None).await.status(), 404);
         for m in ["POST", "PUT", "DELETE"] {
-            let q = Request::builder().method(m).uri("/live");
+            let q = Request::builder()
+                .method(m)
+                .uri("/live")
+                .header(access::HEADER, crate::access::tests::token());
             let r = app.clone().oneshot(q.body(Body::empty()).unwrap()).await;
             assert_eq!(r.unwrap().status(), 405);
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_a_request_without_a_good_token() {
+        let (_tx, rx) = watch::channel(Arc::from("{}"));
+        let app = app(rx);
+        for path in ["/", "/live", "/ui.js", "/ui_bg.wasm"] {
+            for t in [None, Some("a.b.c")] {
+                let mut q = Request::get(path);
+                if let Some(t) = t {
+                    q = q.header(access::HEADER, t);
+                }
+                let r = app
+                    .clone()
+                    .oneshot(q.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 403, "{path} {t:?}");
+                assert!(r.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+            }
         }
     }
 
