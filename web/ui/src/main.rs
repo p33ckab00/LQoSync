@@ -3,6 +3,7 @@ mod feed;
 
 use leptos::prelude::*;
 use live::chart::{Chart, chart, readout};
+use live::journal::{Client, Line, parse};
 use live::text::{clock, count, headline, hm, steps};
 use live::{Bridge, Icon, Kind, LATE_LIMIT, PROOF_LIMIT, Row, Snap, Writer};
 use std::collections::HashSet;
@@ -79,6 +80,37 @@ fn App() -> impl IntoView {
                 </p></div>
             }.into_any()
         }}
+    }
+}
+
+/// The added and removed clients of one history row.
+#[component]
+fn Who(who: Vec<Client>) -> impl IntoView {
+    let rows = who
+        .into_iter()
+        .map(|c| {
+            let (class, what) = if c.added {
+                ("in", "Added")
+            } else {
+                ("out", "Removed")
+            };
+            view! {
+                <tr class=class>
+                    <td>{what}</td><td>{c.name}</td><td>{c.ip}</td><td class="mac">{c.mac}</td><td>{c.wan}</td>
+                </tr>
+            }
+        })
+        .collect::<Vec<_>>();
+    view! {
+        <div class="who">
+            <table>
+                <thead><tr>
+                    <th scope="col">Change</th><th scope="col">Name</th><th scope="col">IP</th>
+                    <th scope="col">MAC</th><th scope="col">WAN</th>
+                </tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+        </div>
     }
 }
 
@@ -485,7 +517,16 @@ fn Activity(snap: Memo<Arc<Snap>>, look: Look) -> impl IntoView {
                 if new { " fresh" } else { "" }
             )
         };
-        let raw = r.raw.clone();
+        // Added and removed clients go in a table, the other lines stay text.
+        let (who, raw): (Vec<_>, Vec<_>) = r.raw.iter().partition(|l| l.starts_with("client "));
+        let who: Vec<Client> = who
+            .iter()
+            .filter_map(|l| match parse(l) {
+                Some(Line::Client(c)) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let raw: Vec<String> = raw.into_iter().cloned().collect();
         let quiet = (r.kind == Kind::Quiet).then(|| {
             view! { <div class="ticks" style=format!("width:{}px", r.n * 5)></div> }
         });
@@ -499,7 +540,10 @@ fn Activity(snap: Memo<Arc<Snap>>, look: Look) -> impl IntoView {
                     <div><b>{r.title.clone()}</b>{text}{quiet}</div>
                 </button>
                 {move || is_open.get().then(|| view! {
-                    <div class="raw">{raw.iter().map(|l| view! { <p>{l.clone()}</p> }).collect::<Vec<_>>()}</div>
+                    <div class="raw">
+                        {(!who.is_empty()).then(|| view! { <Who who=who.clone()/> })}
+                        {raw.iter().map(|l| view! { <p>{l.clone()}</p> }).collect::<Vec<_>>()}
+                    </div>
                 })}
             </li>
         }

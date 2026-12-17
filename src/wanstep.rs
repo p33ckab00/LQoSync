@@ -28,6 +28,10 @@ pub struct WanReport {
     pub moves: usize,
     /// A WAN event or a written new address: the next cycle comes after the active interval.
     pub busy: bool,
+    /// Circuit ID to WAN name: the planned lists, else the lists on the core router now.
+    /// A removed client is only in the lists on the router.
+    #[serde(skip)]
+    pub circuit_wan: BTreeMap<String, String>,
 }
 
 /// `offline`: the routers that were not read in this cycle. `mem` is the memory after the build.
@@ -71,6 +75,14 @@ pub async fn wan_step<C: Connector>(
     );
     let lp = list_plan(&snap.owned, &planned.entries);
     r.changes = describe(&lp, &snap.owned);
+    let wan = |list: &str| {
+        let w = s.wan.iter().find(|w| w.list == list);
+        w.map_or(list, |w| w.name.as_str()).to_string()
+    };
+    // Later pairs win: the plan comes after the router.
+    r.circuit_wan = (snap.owned.iter().map(|o| (o.circuit.clone(), wan(&o.list))))
+        .chain(planned.entries.values().map(|(l, c)| (c.clone(), wan(l))))
+        .collect();
     r.events = planned.events.iter().map(|e| e.text()).collect();
     r.busy = !r.events.is_empty();
     r.warnings.extend(planned.warnings);
@@ -414,6 +426,8 @@ mod tests {
             ["add 10.0.1.5 via-WAN1 (C1)", "add 10.0.2.5 via-WAN2 (C2)"]
         );
         assert_eq!(r.lines.len(), 2);
+        assert_eq!(r.circuit_wan["C1"], "WAN1");
+        assert_eq!(r.circuit_wan["C2"], "WAN2");
         assert!(r.events.is_empty());
         assert!(!r.busy, "a list change that is not written is not busy");
         assert!(

@@ -11,7 +11,7 @@
 
 The program does not run as root, and it cannot read `settings.toml`. It does not connect to a router.
 
-NOTE: The page shows counts, router names and WAN names. It drops subscriber names, addresses, MACs and circuit IDs on the box, before it sends data.
+NOTE: The page shows counts, router names and WAN names. Open a history row with added or removed devices to see a table of these clients: name, IPv4, MAC and WAN. The page drops all other subscriber data and the circuit IDs on the box, before it sends data. Because of the client table, keep the page behind Cloudflare Access.
 
 ## Login
 

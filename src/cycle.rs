@@ -66,6 +66,18 @@ pub struct RouterReport {
     pub error: Option<String>,
 }
 
+/// A client that the cycle added or removed, for the journal.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClientChange {
+    pub added: bool,
+    pub name: String,
+    pub circuit: String,
+    pub ipv4: String,
+    pub mac: String,
+    /// The WAN of the client from the lists of the core router. Empty: not known.
+    pub wan: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CycleReport {
     pub routers: Vec<RouterReport>,
@@ -92,6 +104,9 @@ pub struct CycleReport {
     /// For each name in `summary.updated`: the changed CSV columns.
     #[serde(skip)]
     pub updated_columns: Vec<String>,
+    /// The added and removed clients. Not in `status.json`, because all users can read that file.
+    #[serde(skip)]
+    pub clients: Vec<ClientChange>,
     /// `check` only: the rendered network and rows.
     #[serde(skip)]
     pub network: serde_json::Value,
@@ -242,8 +257,9 @@ async fn cycle<C: Connector>(
     rep.warnings.extend(lqnet_warnings);
     rep.nodes = out.network.as_object().map_or(0, |m| m.len());
     rep.devices = out.rows.len();
-    let (summary, columns, bad) = diff(&old_csv, &out.rows);
+    let (summary, columns, bad, clients) = diff(&old_csv, &out.rows);
     rep.summary = summary;
+    rep.clients = clients;
     rep.updated_columns = columns;
     if bad > 0 {
         rep.warnings.push(format!(
@@ -257,6 +273,14 @@ async fn cycle<C: Connector>(
         || read_or_empty(&lqnet_path)? != lqnet;
     // After the build (memory is final), before the check return: `check` shows the WAN plan.
     rep.wans = wan_step(s, c, sessions, p, &mem, &down, now, write).await;
+    for x in &mut rep.clients {
+        x.wan = rep
+            .wans
+            .circuit_wan
+            .get(&x.circuit)
+            .cloned()
+            .unwrap_or_default();
+    }
     // `check` only shows what would change: no proof checks.
     if !write {
         (rep.network, rep.rows) = (out.network, out.rows);
@@ -398,7 +422,7 @@ fn read_or_empty(p: &Path) -> Result<String> {
 
 /// Changes by Circuit ID between the CSV on disk and the new rows, the changed columns
 /// of each updated row, and the count of unreadable old rows.
-fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize) {
+fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize, Vec<ClientChange>) {
     let mut bad = 0;
     let old: BTreeMap<String, Row> = csv::Reader::from_reader(old_csv.as_bytes())
         .deserialize::<Row>()
@@ -408,6 +432,15 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize) {
     let mut s = Summary::default();
     let mut columns = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut clients = Vec::new();
+    let change = |added, r: &Row| ClientChange {
+        added,
+        name: r.circuit_name.clone(),
+        circuit: r.circuit_id.clone(),
+        ipv4: r.ipv4.clone(),
+        mac: r.mac.clone(),
+        wan: String::new(),
+    };
     for r in new {
         seen.insert(r.circuit_id.as_str());
         // `kind` is not in the CSV, so it is not compared.
@@ -416,7 +449,10 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize) {
             ..r.clone()
         };
         match old.get(&r.circuit_id) {
-            None => s.added.push(r.circuit_name.clone()),
+            None => {
+                s.added.push(r.circuit_name.clone());
+                clients.push(change(true, r));
+            }
             Some(o) if *o != plain => {
                 s.updated.push(r.circuit_name.clone());
                 columns.push(changed_columns(o, &plain));
@@ -424,12 +460,14 @@ fn diff(old_csv: &str, new: &[Row]) -> (Summary, Vec<String>, usize) {
             Some(_) => {}
         }
     }
-    s.removed = old
+    for o in old
         .values()
         .filter(|o| !seen.contains(o.circuit_id.as_str()))
-        .map(|o| o.circuit_name.clone())
-        .collect();
-    (s, columns, bad)
+    {
+        s.removed.push(o.circuit_name.clone());
+        clients.push(change(false, o));
+    }
+    (s, columns, bad, clients)
 }
 
 /// The changed CSV columns, with `old -> new` for the rate columns.
@@ -1503,6 +1541,16 @@ mod tests {
         let r = run_cycle(&s, &c, &mut sessions, &e.p, T0, false).await;
         assert_eq!(r.wans.writer, "planned (check)");
         assert_eq!(r.wans.changes.len(), 2, "{:?}", r.wans);
+        let names: Vec<_> = r
+            .clients
+            .iter()
+            .map(|c| (c.added, c.name.as_str()))
+            .collect();
+        assert_eq!(names, [(true, "DHCP-pc1"), (true, "DHCP-pc2")]);
+        for c in &r.clients {
+            assert!(!c.ipv4.is_empty() && !c.mac.is_empty(), "{c:?}");
+            assert!(c.wan.starts_with("WAN"), "{c:?}");
+        }
         assert!(!e.p.state.exists());
         let r = run_cycle(&s, &c, &mut sessions, &e.p, T0, true).await;
         assert_eq!(r.wans.writer, "off");

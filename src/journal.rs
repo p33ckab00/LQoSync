@@ -1,10 +1,31 @@
 //! Activity lines for the systemd journal: one line for each event of a cycle.
-use crate::cycle::{Check, CycleReport};
+use crate::cycle::{Check, ClientChange, CycleReport};
 use crate::settings::Settings;
 use std::collections::BTreeSet;
 
 /// Names shown in one line before `… N more`.
 const MAX_NAMES: usize = 5;
+/// `client` lines in one cycle. A first run can add all clients.
+const MAX_CLIENTS: usize = 50;
+
+/// `client added: <name>, <IPv4>, <MAC>, <WAN>`. The name can have `, `, so readers split from the end.
+fn client_line(c: &ClientChange) -> String {
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    format!(
+        "client {}: {}, {}, {}, {}",
+        if c.added { "added" } else { "removed" },
+        dash(&c.name),
+        dash(&c.ipv4),
+        dash(&c.mac),
+        dash(&c.wan)
+    )
+}
 
 /// The line at the start of `run`.
 pub fn start_line(s: &Settings) -> String {
@@ -86,6 +107,13 @@ pub fn cycle_lines(
             names(&r.summary.updated),
             names(&r.summary.removed)
         ));
+        out.extend(r.clients.iter().take(MAX_CLIENTS).map(client_line));
+        if r.clients.len() > MAX_CLIENTS {
+            out.push(format!(
+                "client: {} more not shown",
+                r.clients.len() - MAX_CLIENTS
+            ));
+        }
         out.push(
             "write: network.json, ShapedDevices.csv and libreqos_network.json, import requested"
                 .into(),
@@ -197,6 +225,43 @@ mod tests {
                 "proof: control plane waiting, dataplane ok",
             ]
         );
+    }
+
+    #[test]
+    fn a_line_for_each_added_or_removed_client() {
+        let mut r = quiet();
+        r.changed = true;
+        r.summary.added = vec!["DHCP-pc1".into()];
+        r.summary.removed = vec!["PPP, Old".into()];
+        let client = |added, name: &str, wan: &str| ClientChange {
+            added,
+            name: name.into(),
+            circuit: "C1".into(),
+            ipv4: "10.0.0.2".into(),
+            mac: "AA:BB:CC:DD:EE:01".into(),
+            wan: wan.into(),
+        };
+        r.clients = vec![
+            client(true, "DHCP-pc1", "WAN1"),
+            client(false, "PPP, Old", ""),
+        ];
+        let l = cycle_lines(&r, 20, false, &mut BTreeSet::new());
+        assert_eq!(
+            &l[1..3],
+            [
+                "client added: DHCP-pc1, 10.0.0.2, AA:BB:CC:DD:EE:01, WAN1",
+                "client removed: PPP, Old, 10.0.0.2, AA:BB:CC:DD:EE:01, -",
+            ]
+        );
+        r.clients = (0..MAX_CLIENTS + 3)
+            .map(|_| client(true, "C", "WAN1"))
+            .collect();
+        let l = cycle_lines(&r, 20, false, &mut BTreeSet::new());
+        assert_eq!(
+            l.iter().filter(|x| x.starts_with("client added: ")).count(),
+            MAX_CLIENTS
+        );
+        assert!(l.contains(&"client: 3 more not shown".to_string()), "{l:?}");
     }
 
     #[test]

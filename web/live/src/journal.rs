@@ -1,5 +1,6 @@
-//! Journal lines as types. A type holds counts, router names and WAN names only.
-//! The page shows text that comes from these types, so a subscriber name or an address cannot pass.
+//! Journal lines as types. A type holds counts, router names and WAN names. Only `Client`
+//! holds a subscriber: its name, address and MAC. The page is behind Cloudflare Access.
+//! The page shows text that comes from these types, so other subscriber data cannot pass.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Proof {
@@ -14,6 +15,16 @@ pub enum Read {
     Online { ppp: u32, dhcp: u32, hs: u32 },
     Offline,
     NotRead,
+}
+
+/// A client that lqosync added or removed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Client {
+    pub added: bool,
+    pub name: String,
+    pub ip: String,
+    pub mac: String,
+    pub wan: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +42,9 @@ pub enum Line {
         updated: u32,
         removed: u32,
     },
+    Client(Client),
+    /// Clients that lqosync did not put in the journal, after the first 50.
+    ClientsMore(u32),
     Write,
     Proof {
         control: Proof,
@@ -205,6 +219,19 @@ pub fn parse(msg: &str) -> Option<Line> {
             updated: after(b, "updated ")?,
             removed: after(b, "removed ")?,
         },
+        "client added" | "client removed" => {
+            // The name can have `, `: split from the end.
+            let mut f = b.rsplitn(4, ", ");
+            let (wan, mac, ip) = (f.next()?, f.next()?, f.next()?);
+            Line::Client(Client {
+                added: key == "client added",
+                name: f.next()?.into(),
+                ip: ip.into(),
+                mac: mac.into(),
+                wan: wan.into(),
+            })
+        }
+        "client" => Line::ClientsMore(num(b)?),
         "write" => Line::Write,
         "proof" => {
             let (c, d) = b.split_once(", dataplane ")?;
@@ -272,6 +299,16 @@ impl std::fmt::Display for Line {
                 f,
                 "changes: added {added}, updated {updated}, removed {removed}"
             ),
+            Line::Client(c) => write!(
+                f,
+                "client {}: {}, {}, {}, {}",
+                if c.added { "added" } else { "removed" },
+                c.name,
+                c.ip,
+                c.mac,
+                c.wan
+            ),
+            Line::ClientsMore(n) => write!(f, "client: {n} more not shown"),
             Line::Write => write!(f, "write: new files, import requested"),
             Line::Proof { control, data } => {
                 write!(f, "proof: control plane {control}, dataplane {data}")
@@ -347,6 +384,18 @@ mod tests {
         };
         r.summary.added = vec!["JuanCruz".into(), "MariaCruz".into()];
         r.summary.removed = vec!["PedroCruz".into()];
+        let client = |added, name: &str, wan: &str| lqosync::cycle::ClientChange {
+            added,
+            name: name.into(),
+            circuit: "TEST0005".into(),
+            ipv4: "10.0.0.1".into(),
+            mac: "AA:BB:CC:00:00:01".into(),
+            wan: wan.into(),
+        };
+        r.clients = vec![
+            client(true, "Cruz, Juan", "WAN2"),
+            client(false, "PedroCruz", ""),
+        ];
         r.wans.writer = "held: 8 removals (other changes written)".into();
         r.wans.changes = vec![
             "add 10.0.0.1 via-WAN2 (TEST0005)".into(),
@@ -393,7 +442,28 @@ mod tests {
                 changed: true
             }
         );
+        assert_eq!(
+            parse("client: 3 more not shown"),
+            Some(Line::ClientsMore(3))
+        );
+        // A client line comes back as the same text.
+        let clients: Vec<&String> = lines.iter().filter(|l| l.starts_with("client ")).collect();
+        assert_eq!(clients.len(), 2);
+        for l in clients {
+            assert_eq!(&parse(l).unwrap().to_string(), l);
+        }
+        let client = |added, name: &str, wan: &str| {
+            Line::Client(Client {
+                added,
+                name: name.into(),
+                ip: "10.0.0.1".into(),
+                mac: "AA:BB:CC:00:00:01".into(),
+                wan: wan.into(),
+            })
+        };
         for want in [
+            client(true, "Cruz, Juan", "WAN2"),
+            client(false, "PedroCruz", "-"),
             Line::Router("Tower2".into()),
             Line::Changes {
                 added: 2,
@@ -449,6 +519,10 @@ mod tests {
         );
         for l in lines {
             let Some(p) = parse(&l) else { continue };
+            // The only line that shows a subscriber, on purpose.
+            if matches!(p, Line::Client(_)) {
+                continue;
+            }
             let text = format!("{p} {p:?}");
             for bad in [
                 "Cruz", "10.", "AA:BB", "TEST0003", "TEST0005", "TEST0004", "8729",

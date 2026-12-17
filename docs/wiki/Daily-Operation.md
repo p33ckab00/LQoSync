@@ -80,6 +80,8 @@ The service writes one line for each event. With `log_every_cycle = true` (the d
 | `warning: events of FSEHub-Distro stopped (...); the timer still reads the router` | The event session ended. `lqosync` connects again without help. | warning |
 | `warning: events of FSEHub-Distro /ip/hotspot/active refused: ...` | The router refused the events of one table. The timer still reads this table. | warning |
 | `changes: added 1 (DHCP-phone2), updated 0, removed 0` | Circuits that changed. The first 5 names show. | info |
+| `client added: DHCP-phone2, 10.0.0.2, AA:BB:CC:DD:EE:01, WAN1` | One line for each added or removed circuit: name, IPv4, MAC and WAN. `-` shows a value that is not known. The WAN comes from the `via-` lists of the core router. | info |
+| `client: 3 more not shown` | A cycle shows the first 50 `client` lines only. | info |
 | `write: network.json, ShapedDevices.csv and libreqos_network.json, import requested` | The files changed and LibreQoS got the import request | info |
 | `proof: control plane ok, dataplane waiting` | The result of the two checks | info, error if `failed` |
 | `wan: add 10.17.0.20 via-WAN2 (C1)` | A `via-` entry that `lqosync` wrote | info |
